@@ -268,7 +268,7 @@ machine before manually permitting a retry in the queue.
 - [ ] Improve discovery, reconnection, device model mapping and storage display.
 - [x] Inspector sequence simulation: play/pause, seek, single-command stepping,
   visual speed presets, current color block, optional jump/trim markers and hoop overlay.
-- [ ] Add inspector zoom/pan, custom thread colors and color-block navigation.
+- [x] Inspector zoom/pan and color-block navigation.\n- [ ] Decode custom thread colors from PES and verify thread charts.
 - [x] Selectable hoop preset above the main preview, highlighted usable boundary,
   and expandable comparison of all three presets. The inspector stays in
   place when selection changes; multi-selection shows cached document details.
@@ -309,3 +309,13 @@ single-step and queued-snapshot simulation with a real 5,200-command PES.
 The raster regression verifies jumps are omitted from the normal stitch layer.
 The optional jump/cut UI switch and hoop changes during playback still need
 manual visual validation. No hardware upload was initiated.
+
+The inspector now supports zoom from 100% to 800%, Ctrl+scroll, drag pan
+and fit reset in both static preview and simulation. Static previews use
+a 1024px raster; simulation rerenders its cached prefix when the camera
+changes. The color picker shows the current block and its stitch count,
+and seeks to the selected block boundary. Repeated RGB values remain
+separate blocks. 46 tests passed and Clippy was clean. Desktop checks
+confirmed zoom buttons in both modes; pointer-anchored zoom, drag pan and
+color-picker interaction still need manual confirmation. No upload was
+initiated.
