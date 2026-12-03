@@ -1,10 +1,11 @@
+mod machine_panel;
 use crate::{
-    devices::{self, Device},
     library::{self, Entry, Library},
     queue::{self, JobView, Queue},
 };
 use adw::prelude::*;
 use gtk::{gdk, gdk_pixbuf, gio, glib};
+use machine_panel::MachinePanel;
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -92,7 +93,6 @@ struct State {
     thumbnail: i32,
     sort: u32,
     jobs: Vec<i64>,
-    devices: Vec<Device>,
     last_folder: PathBuf,
 }
 #[derive(Clone)]
@@ -104,10 +104,8 @@ struct Ui {
     search: gtk::SearchEntry,
     heading: gtk::Label,
     status: gtk::Label,
-    address: gtk::Entry,
-    device_picker: gtk::DropDown,
+    machines: MachinePanel,
     pathbar: gtk::Entry,
-    machine: gtk::Label,
     tray: gtk::FlowBox,
     queue_title: gtk::Label,
     count: gtk::Label,
@@ -325,84 +323,6 @@ impl Ui {
         });
         row.append(&remove);
         self.folders.append(&row);
-    }
-    fn reload_devices(&self, preferred: Option<String>) {
-        let u = self.clone();
-        work(
-            || result((|| Ok((devices::list()?, devices::selected()?)))()),
-            move |r| match r {
-                Ok((devices, selected)) => {
-                    let preferred = preferred.or(selected);
-                    let position = preferred
-                        .and_then(|id| devices.iter().position(|d| d.id == id))
-                        .unwrap_or(0);
-                    let names = devices
-                        .iter()
-                        .map(|d| format!("{} · {}", d.name, d.host))
-                        .collect::<Vec<_>>();
-                    let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
-                    u.state.borrow_mut().devices = devices;
-                    u.device_picker
-                        .set_model(Some(&gtk::StringList::new(&refs)));
-                    u.device_picker.set_selected(if refs.is_empty() {
-                        gtk::INVALID_LIST_POSITION
-                    } else {
-                        position as u32
-                    });
-                    u.device_changed();
-                }
-                Err(e) => u.report(&e),
-            },
-        );
-    }
-    fn device(&self) -> Option<Device> {
-        self.state
-            .borrow()
-            .devices
-            .get(self.device_picker.selected() as usize)
-            .cloned()
-    }
-    fn device_changed(&self) {
-        if let Some(d) = self.device() {
-            self.address.set_text(&d.host.to_string());
-            self.machine
-                .set_text("Máquina cadastrada · conexão não verificada");
-            let id = d.id;
-            if let Err(e) = devices::select(&id) {
-                self.report(&e.to_string());
-            }
-        } else {
-            self.machine.set_text("Nenhuma máquina selecionada");
-        }
-    }
-    fn discover(&self) {
-        self.report("Buscando máquinas na rede local…");
-        let u = self.clone();
-        work(
-            || result(devices::discover_local()),
-            move |r| match r {
-                Ok(n) => {
-                    u.report(&format!(
-                        "{n} máquinas encontradas. Cadastros anteriores preservados."
-                    ));
-                    u.reload_devices(None);
-                }
-                Err(e) => u.report(&e),
-            },
-        );
-    }
-    fn forget_device(&self) {
-        let Some(d) = self.device() else {
-            return;
-        };
-        let u = self.clone();
-        work(
-            move || result(devices::forget(&d.id)),
-            move |r| match r {
-                Ok(()) => u.reload_devices(None),
-                Err(e) => u.report(&e),
-            },
-        );
     }
     fn folder_button(&self, title: &str, source: Source) {
         let button = gtk::Button::new();
@@ -677,7 +597,7 @@ impl Ui {
             );
             return;
         }
-        let Some(device) = self.device() else {
+        let Some(device) = self.machines.selected() else {
             self.report("Cadastre e selecione uma máquina de destino.");
             return;
         };
@@ -703,27 +623,6 @@ impl Ui {
             ui.queue_action(|| result(Queue::open().and_then(|q| q.run(None))))
         });
         dialog.present(Some(&self.window));
-    }
-    fn check_machine(&self) {
-        let Ok(host) = self.address.text().parse() else {
-            self.report("Informe um endereço IPv4 válido.");
-            return;
-        };
-        self.machine.set_text("Consultando…");
-        let ui = self.clone();
-        work(
-            move || result(devices::verify(host)),
-            move |out| match out {
-                Ok(d) => {
-                    ui.report("Máquina identificada e cadastrada.");
-                    ui.reload_devices(Some(d.id));
-                }
-                Err(e) => {
-                    ui.machine.set_text("Não conectado");
-                    ui.report(&e);
-                }
-            },
-        );
     }
     fn pin(&self) {
         let Source::Files(path) = self.state.borrow().source.clone() else {
@@ -822,28 +721,8 @@ fn build(app: &adw::Application) {
     sidebar.append(&scroll(&folders));
     sidebar.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     sidebar.append(&label("Máquina de destino", "heading"));
-    let address = gtk::Entry::builder()
-        .placeholder_text("Endereço IPv4")
-        .build();
-    if let Ok(ip) = std::env::var("STITCHHUB_MACHINE") {
-        address.set_text(&ip);
-    }
-    sidebar.append(&address);
-    let connect = gtk::Button::with_label("Cadastrar / verificar IP");
-    sidebar.append(&connect);
-    let device_picker = gtk::DropDown::new(Some(gtk::StringList::new(&[])), gtk::Expression::NONE);
-    device_picker.set_hexpand(true);
-    sidebar.append(&device_picker);
-    let device_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let discover = gtk::Button::with_label("Descobrir");
-    discover.set_hexpand(true);
-    device_actions.append(&discover);
-    let forget = icon("list-remove-symbolic", "Esquecer máquina");
-    device_actions.append(&forget);
-    sidebar.append(&device_actions);
-    let machine = label("Não verificada", "dim-label");
-    machine.set_wrap(true);
-    sidebar.append(&machine);
+    let machines = MachinePanel::new(&window);
+    sidebar.append(&machines.widget);
     main.set_start_child(Some(&sidebar));
     let right = gtk::Paned::new(gtk::Orientation::Vertical);
     right.set_position(485);
@@ -997,7 +876,6 @@ fn build(app: &adw::Application) {
             thumbnail: 124,
             sort: 0,
             jobs: vec![],
-            devices: vec![],
             last_folder: start.clone(),
         })),
         folders,
@@ -1005,10 +883,8 @@ fn build(app: &adw::Application) {
         search,
         heading,
         status,
-        address,
-        device_picker,
+        machines,
         pathbar,
-        machine,
         tray,
         queue_title: title,
         count,
@@ -1077,8 +953,6 @@ fn build(app: &adw::Application) {
     }
     on!(ui.add, enqueue);
     on!(add_selected, enqueue);
-    on!(discover, discover);
-    on!(forget, forget_device);
     on!(remove_selected, remove_selected);
     {
         let u = ui.clone();
@@ -1103,21 +977,9 @@ fn build(app: &adw::Application) {
             }
         });
     }
-    {
-        let u = ui.clone();
-        ui.device_picker
-            .connect_selected_notify(move |_| u.device_changed());
-    }
-
     on!(ui.send, send);
     on!(ui.choose, choose);
     on!(ui.pin, pin);
-    on!(connect, check_machine);
-    {
-        let u = ui.clone();
-        ui.address
-            .connect_changed(move |_| u.machine.set_text("Não verificada"));
-    }
     on!(reload, reload_queue);
     {
         let u = ui.clone();
@@ -1209,7 +1071,6 @@ fn build(app: &adw::Application) {
     let start = ui.state.borrow().source.clone();
     ui.navigate(start);
     ui.reload_queue();
-    ui.reload_devices(None);
     window.present();
 }
 
@@ -1219,7 +1080,7 @@ pub fn run() -> std::process::ExitCode {
         .build();
     app.connect_startup(|_|{
         let css=gtk::CssProvider::new();
-        css.load_from_data(".sidebar { padding: 12px; background: @sidebar_bg_color; } .workspace { padding: 14px; } .queue-panel { padding: 12px; background: @view_bg_color; border-top: 1px solid @borders; } .statusbar { padding: 6px 12px; border-top: 1px solid @borders; } .design-card { padding: 8px; border-radius: 9px; } flowboxchild { border-radius: 10px; }");
+        css.load_from_data(".sidebar { padding: 12px; background: @sidebar_bg_color; } .workspace { padding: 14px; } .queue-panel { padding: 12px; background: @view_bg_color; border-top: 1px solid @borders; } .statusbar { padding: 6px 12px; border-top: 1px solid @borders; } .machine-card { padding: 10px; border-radius: 12px; background: @card_bg_color; } .design-card { padding: 8px; border-radius: 9px; } flowboxchild { border-radius: 10px; }");
         if let Some(display)=gdk::Display::default(){gtk::style_context_add_provider_for_display(&display,&css,gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);}
     });
     app.connect_activate(build);

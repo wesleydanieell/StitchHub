@@ -11,13 +11,37 @@ pub struct Device {
     pub id: String,
     pub name: String,
     pub host: Ipv4Addr,
+    pub firmware: String,
+    pub width: u32,
+    pub height: u32,
 }
 
 fn db() -> Result<Connection> {
-    let db = Connection::open(crate::data_dir()?.join("devices.sqlite3"))?;
+    let mut db = Connection::open(crate::data_dir()?.join("devices.sqlite3"))?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL);
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);")?;
+    for (column, definition) in [
+        ("firmware", "TEXT NOT NULL DEFAULT ''"),
+        ("width", "INTEGER NOT NULL DEFAULT 0"),
+        ("height", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('devices') WHERE name=?1)",
+            [column],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            tx.execute_batch(&format!(
+                "ALTER TABLE devices ADD COLUMN {column} {definition}"
+            ))?;
+        }
+    }
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS active_devices(id TEXT PRIMARY KEY);
+        INSERT OR IGNORE INTO active_devices SELECT value FROM settings WHERE key='selected' AND NOT EXISTS(SELECT 1 FROM settings WHERE key='active_initialized');
+        INSERT OR IGNORE INTO settings VALUES('active_initialized','1');")?;
+    tx.commit()?;
     Ok(db)
 }
 
@@ -26,18 +50,22 @@ fn remember(db: &Connection, host: Ipv4Addr, info: Info) -> Result<Device> {
         .machine_id
         .filter(|id| !id.is_empty())
         .ok_or("Machine did not report a stable ID")?;
-    db.execute("INSERT INTO devices VALUES (?1,?2,?3) ON CONFLICT(id) DO UPDATE SET name=excluded.name,host=excluded.host",
-        params![id,info.name,host.to_string()])?;
+    db.execute("INSERT INTO devices(id,name,host,firmware,width,height) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET name=excluded.name,host=excluded.host,firmware=excluded.firmware,width=excluded.width,height=excluded.height",
+        params![id,info.name,host.to_string(),info.version,info.features.embwidth,info.features.embheight])?;
     Ok(Device {
         id,
         name: info.name,
         host,
+        firmware: info.version,
+        width: info.features.embwidth,
+        height: info.features.embheight,
     })
 }
 
 pub fn list() -> Result<Vec<Device>> {
     let db = db()?;
-    let mut stmt = db.prepare("SELECT id,name,host FROM devices ORDER BY name,id")?;
+    let mut stmt =
+        db.prepare("SELECT id,name,host,firmware,width,height FROM devices ORDER BY name,id")?;
     let mut rows = stmt.query([])?;
     let mut devices = vec![];
     while let Some(r) = rows.next()? {
@@ -45,6 +73,9 @@ pub fn list() -> Result<Vec<Device>> {
             id: r.get(0)?,
             name: r.get(1)?,
             host: r.get::<_, String>(2)?.parse()?,
+            firmware: r.get(3)?,
+            width: r.get(4)?,
+            height: r.get(5)?,
         });
     }
     Ok(devices)
@@ -63,19 +94,61 @@ pub fn selected() -> Result<Option<String>> {
         .optional()?)
 }
 
-pub fn select(id: &str) -> Result<()> {
-    db()?.execute("INSERT INTO settings VALUES('selected',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[id])?;
-    Ok(())
+pub fn active() -> Result<Vec<String>> {
+    let db = db()?;
+    let mut stmt = db.prepare("SELECT id FROM active_devices ORDER BY id")?;
+    Ok(stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
-pub fn forget(id: &str) -> Result<()> {
-    let mut db = db()?;
-    let tx = db.transaction()?;
-    tx.execute("DELETE FROM devices WHERE id=?1", [id])?;
-    tx.execute(
+fn select_on(db: &mut Connection, id: &str) -> Result<()> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1)",
+        [id],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Err("Unknown machine".into());
+    }
+    tx.execute("INSERT OR IGNORE INTO active_devices VALUES(?1)", [id])?;
+    tx.execute("INSERT INTO settings VALUES('selected',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[id])?;
+    tx.commit()?;
+    Ok(())
+}
+pub fn select(id: &str) -> Result<()> {
+    select_on(&mut db()?, id)
+}
+
+fn deactivate(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()> {
+    tx.execute("DELETE FROM active_devices WHERE id=?1", [id])?;
+    let changed = tx.execute(
         "DELETE FROM settings WHERE key='selected' AND value=?1",
         [id],
     )?;
+    if changed > 0 {
+        tx.execute(
+            "INSERT INTO settings SELECT 'selected',id FROM active_devices ORDER BY id LIMIT 1",
+            [],
+        )?;
+    }
+    Ok(())
+}
+fn disconnect_on(db: &mut Connection, id: &str) -> Result<()> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    deactivate(&tx, id)?;
+    tx.commit()?;
+    Ok(())
+}
+pub fn disconnect(id: &str) -> Result<()> {
+    disconnect_on(&mut db()?, id)
+}
+pub fn forget(id: &str) -> Result<()> {
+    let mut db = db()?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    deactivate(&tx, id)?;
+    tx.execute("DELETE FROM devices WHERE id=?1", [id])?;
     tx.commit()?;
     Ok(())
 }
@@ -103,7 +176,7 @@ fn local_networks() -> Result<Vec<String>> {
     Ok(nets)
 }
 
-pub fn discover_local() -> Result<usize> {
+pub fn scan_local() -> Result<Vec<Device>> {
     let networks = local_networks()?;
     if networks.is_empty() {
         return Err("No private /24 route found; enter a machine IP manually".into());
@@ -127,15 +200,60 @@ pub fn discover_local() -> Result<usize> {
             found.insert(remember(&db, device.host, info)?.id);
         }
     }
-    Ok(found.len())
+    Ok(list()?
+        .into_iter()
+        .filter(|d| found.contains(&d.id))
+        .collect())
 }
+pub fn discover_local() -> Result<usize> {
+    Ok(scan_local()?.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn multiple_active_machines_keep_independent_selection() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE devices(id TEXT PRIMARY KEY); CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE active_devices(id TEXT PRIMARY KEY); INSERT INTO devices VALUES('a'),('b');").unwrap();
+        select_on(&mut db, "a").unwrap();
+        select_on(&mut db, "b").unwrap();
+        select_on(&mut db, "a").unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM active_devices", [], |r| r
+                .get::<_, u32>(0))
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            db.query_row("SELECT value FROM settings WHERE key='selected'", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "a"
+        );
+        disconnect_on(&mut db, "a").unwrap();
+        assert_eq!(
+            db.query_row("SELECT value FROM settings WHERE key='selected'", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "b"
+        );
+        disconnect_on(&mut db, "b").unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM settings WHERE key='selected'",
+                [],
+                |r| r.get::<_, u32>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert!(select_on(&mut db, "missing").is_err());
+    }
+    #[test]
     fn identity_updates_address() {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT,host TEXT)")
+        db.execute_batch("CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT,host TEXT,firmware TEXT,width INTEGER,height INTEGER)")
             .unwrap();
         let info = || {
             serde_json::from_str::<Info>(r#"{"model":56,"machine-id":"abc","name":"Brother","version":"1.73","apis":{"pedxml":{"version":1}},"features":{"embwidth":1600,"embheight":2600,"postsize":3000000}}"#).unwrap()
