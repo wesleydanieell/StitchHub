@@ -82,19 +82,30 @@ Libraries mode lists persistent indexed roots; use the pin button in Files
 mode to register a folder recursively. Refresh a selected fixed root to
 rescan it. Search filters the currently loaded designs.
 
-Select designs with Ctrl/Shift, enter a destination IPv4 address, and add
-them to the persistent queue. Enqueue validates the whole selection before
-inserting jobs in a single transaction. Sending requires explicit confirmation.
-The tray shows job snapshots and status, supports removal of safe states and
-operator resolution of uncertain results. Network and indexing operations
-run outside the GTK main thread. No actual upload was performed in UI testing.
+Select designs with Ctrl/Shift or select all. Add with the header or grid
+button, double-click a design, or drag the selection onto the lower tray.
+Register a machine by verifying its IP, or use Discover to scan private /24
+link routes and recheck saved devices. Saved machines are keyed by their
+reported ID and selectable across restarts. The selected registered machine
+can be used for offline queue preparation; actual sending revalidates its
+identity. Existing jobs retain their recorded destination IP.
 
-Initial limitations: manual IP, no offline enqueue, no automatic directory
-watching, no sort/filter controls beyond search, no queue reordering,
-no live progress per item, no persistent device configuration, and no detailed
-inspector. The folder navigation is one level at a time rather than a full
-expandable tree. The grid eagerly creates thumbnail widgets; virtualization
-and thumbnail scaling for large libraries are future work.
+The tray supports multi-selection, removal in a transaction, and moving
+pending selections earlier/later. The database migrates existing jobs to
+persistent positions. Sending still requires explicit confirmation and stops
+on an uncertain result. File navigation includes ancestors, an editable path
+and lazy expansion of child folders. Libraries can be registered, rescanned
+individually or together, and forgotten without modifying original files.
+The grid has size and sort controls. Network and indexing operations run
+outside the GTK main thread.
+
+Current limitations: discovery only covers private /24 link routes; the
+initial real scan found no machine, but manual verification registered
+a compatible machine successfully. Drag/drop and full UI queue flow need manual
+validation; no new uploads were initiated in this implementation session.
+No automatic directory watching, queue drag-reordering, live individual
+transfer progress, advanced filters, detailed inspector or virtualized grid
+yet. The full folder tree is reconstructed when navigating to a directory.
 
 ## Local design library
 
@@ -157,5 +168,10 @@ machine before manually permitting a retry in the queue.
   actual PES previews rendered in the grid. 23 tests passed and Clippy
   reported no warnings. The initial empty CSS class warning was fixed;
   the revised window was launched again. No UI-driven transfer tested.
-- Next: polish UI from operator feedback, improve large-library performance,
-  device configuration/discovery, and validate queued sends on hardware.
+- Device registry, discovery UI, folder navigation, library management and
+  batch queue controls implemented after operator feedback. 26 tests passed
+  including existing queue migration, ordering, atomic removal and identity
+  updates. Manual registration on actual BP1530L succeeded; subnet sweep
+  did not find it. Existing confirmed transfer history was preserved.
+- Next: validate UI interactions, improve discovery reliability and large
+  library performance, add inspector and live queue progress.
