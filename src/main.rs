@@ -105,9 +105,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 println!("Queued job {}", queue.add(host.parse()?, Path::new(file))?);
             }
             [command] if command == "list" => queue.list()?,
+            [command] if command == "history" => {
+                for r in queue::history()?{
+                    println!("{}\t{}\t{}\t{}\t{}\t{} bytes\t{}\t{}",r.id,r.state,r.host,r.machine_id,r.name,r.bytes,r.received_at.map_or_else(||"unknown date".into(),|t|t.to_string()),r.detail);
+                }
+            }
             [command] if command == "run" => queue.run(None)?,
             [command, id, resolution] if command == "resolve" => queue.resolve(id.parse()?, resolution)?,
-            _ => return Err("Usage: stitchhub queue add <IP> <file.pes> | list | run | resolve <id> <received|not-received>".into()),
+            _ => return Err("Usage: stitchhub queue add <IP> <file.pes> | list | history | run | resolve <id> <received|not-received>".into()),
         }
         return Ok(());
     }

@@ -31,7 +31,7 @@ pub fn views() -> Result<Vec<JobView>> {
     db.busy_timeout(std::time::Duration::from_secs(2))?;
     let devices = crate::devices::list()?;
     let mut stmt = db.prepare(
-        "SELECT id,name,host,state,pes,detail,machine_id FROM jobs ORDER BY position,id",
+        "SELECT id,name,host,state,pes,detail,machine_id FROM jobs WHERE state NOT IN ('confirmed','operator-confirmed') ORDER BY position,id",
     )?;
     let rows = stmt.query_map([], |r| {
         let pes: Vec<u8> = r.get(4)?;
@@ -53,6 +53,45 @@ pub fn views() -> Result<Vec<JobView>> {
                 (w, h, d.stitches, d.colors)
             }),
             detail: r.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+#[derive(Debug)]
+pub(crate) struct Receipt {
+    pub id: i64,
+    pub name: String,
+    pub host: String,
+    pub machine_id: String,
+    pub state: String,
+    pub detail: String,
+    pub received_at: Option<i64>,
+    pub bytes: i64,
+}
+
+pub(crate) fn history() -> Result<Vec<Receipt>> {
+    let path = crate::data_dir()?.join("queue.sqlite3");
+    if !path.exists() {
+        return Ok(vec![]);
+    }
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(std::time::Duration::from_secs(2))?;
+    read_history(&db)
+}
+
+fn read_history(db: &Connection) -> Result<Vec<Receipt>> {
+    let mut stmt=db.prepare("SELECT id,name,host,machine_id,state,detail,received_at,length(pes) FROM jobs WHERE state IN ('confirmed','operator-confirmed') ORDER BY received_at DESC,id DESC")?;
+    let rows = stmt.query_map([], |r| {
+        Ok(Receipt {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            host: r.get(2)?,
+            machine_id: r.get(3)?,
+            state: r.get(4)?,
+            detail: r.get(5)?,
+            received_at: r.get(6)?,
+            bytes: r.get(7)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -150,8 +189,12 @@ impl Queue {
     pub fn remove_many(&mut self, ids: &[i64]) -> Result<()> {
         let tx = self.db.transaction()?;
         for id in ids {
-            if tx.execute("DELETE FROM jobs WHERE id=?1 AND state IN ('pending','failed','confirmed','operator-confirmed')",[id])?!=1{
-                return Err("Resolve uncertain deliveries before removing them".into());
+            if tx.execute(
+                "DELETE FROM jobs WHERE id=?1 AND state IN ('pending','failed')",
+                [id],
+            )? != 1
+            {
+                return Err("Only pending or failed jobs can be removed; confirmed receipts remain in history".into());
             }
         }
         tx.commit()?;
@@ -237,7 +280,7 @@ impl Queue {
     }
     pub fn list(&self) -> Result<()> {
         let mut stmt = self.db.prepare(
-            "SELECT id, host, name, length(pes), state, detail FROM jobs ORDER BY position,id",
+            "SELECT id, host, name, length(pes), state, detail FROM jobs WHERE state NOT IN ('confirmed','operator-confirmed') ORDER BY position,id",
         )?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
@@ -286,14 +329,6 @@ impl Queue {
         })
     }
 
-    pub fn clear_completed(&self) -> Result<()> {
-        self.db.execute(
-            "DELETE FROM jobs WHERE state IN ('confirmed','operator-confirmed')",
-            [],
-        )?;
-        Ok(())
-    }
-
     pub fn resolve(&self, id: i64, resolution: &str) -> Result<()> {
         resolve(&self.db, id, resolution)
     }
@@ -315,6 +350,14 @@ fn initialize(db: &Connection) -> Result<()> {
     )?;
     if !has_position {
         db.execute_batch("BEGIN; ALTER TABLE jobs ADD COLUMN position INTEGER NOT NULL DEFAULT 0; UPDATE jobs SET position=id; COMMIT;")?;
+    }
+    let has_received_at: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='received_at')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_received_at {
+        db.execute("ALTER TABLE jobs ADD COLUMN received_at INTEGER", [])?;
     }
     Ok(())
 }
@@ -527,7 +570,7 @@ fn run_one(db: &Connection, id: i64, send: impl FnOnce(&Job) -> Result<Delivery>
         Err(error) => ("failed", error.to_string()),
     };
     db.execute(
-        "UPDATE jobs SET state=?1,detail=?2 WHERE id=?3",
+        "UPDATE jobs SET state=?1,detail=?2,received_at=CASE WHEN ?1='confirmed' THEN unixepoch() ELSE NULL END WHERE id=?3",
         params![state, detail, id],
     )?;
     println!("Job {id}: {state}: {detail}");
@@ -540,7 +583,7 @@ fn resolve(db: &Connection, id: i64, resolution: &str) -> Result<()> {
         "not-received" => "pending",
         _ => return Err("Use received or not-received after checking the machine".into()),
     };
-    let changed = db.execute("UPDATE jobs SET state=?1,detail='Operator reviewed delivery' WHERE id=?2 AND state IN ('acknowledged','uncertain','failed')", params![state,id])?;
+    let changed = db.execute("UPDATE jobs SET state=?1,detail='Operator reviewed delivery',received_at=CASE WHEN ?1='operator-confirmed' THEN unixepoch() ELSE NULL END WHERE id=?2 AND state IN ('acknowledged','uncertain','failed')", params![state,id])?;
     if changed != 1 {
         return Err("Job not found or not awaiting resolution".into());
     }
@@ -560,6 +603,46 @@ mod tests {
     fn state(db: &Connection, id: i64) -> String {
         db.query_row("SELECT state FROM jobs WHERE id=?1", [id], |row| row.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn history_retains_receipts_and_protects_unresolved_jobs() {
+        let db = database();
+        let a = insert(&db, "host", "machine", "a.pes", b"snapshot").unwrap();
+        let b = insert(&db, "host", "machine", "b.pes", b"other").unwrap();
+        let c = insert(&db, "host", "machine", "c.pes", b"third").unwrap();
+        run_one(&db, a, |_| Ok(Delivery::Confirmed("40001.PES".into()))).unwrap();
+        run_one(&db, b, |_| Ok(Delivery::Uncertain)).unwrap();
+        assert_eq!(read_history(&db).unwrap().len(), 1);
+        assert!(ensure_clear(&db).is_err());
+        resolve(&db, b, "received").unwrap();
+        let rows = read_history(&db).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.received_at.is_some()));
+        assert_eq!(rows.iter().find(|r| r.id == a).unwrap().detail, "40001.PES");
+        assert_eq!(state(&db, c), "pending");
+        let mut q = Queue {
+            db,
+            _lock: File::open("/dev/null").unwrap(),
+        };
+        assert!(q.remove_many(&[c, a]).is_err());
+        assert_eq!(state(&q.db, c), "pending");
+        assert_eq!(read_history(&q.db).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn legacy_receipt_keeps_unknown_timestamp() {
+        let db = database();
+        let a = insert(&db, "host", "machine", "a.pes", b"snapshot").unwrap();
+        db.execute(
+            "UPDATE jobs SET state='confirmed',detail='old.PES' WHERE id=?1",
+            [a],
+        )
+        .unwrap();
+        initialize(&db).unwrap();
+        let rows = read_history(&db).unwrap();
+        assert_eq!(rows[0].received_at, None);
+        assert_eq!(rows[0].detail, "old.PES");
     }
 
     #[test]

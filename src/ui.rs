@@ -1,4 +1,5 @@
 mod file_tree;
+mod history;
 mod hoop_preview;
 mod machine_panel;
 mod preferences;
@@ -134,7 +135,6 @@ struct State {
     pending_jobs: usize,
     pending_ids: HashSet<i64>,
     job_indicators: HashMap<i64, (gtk::Image, gtk::Label)>,
-    completed_jobs: usize,
     blocked: bool,
     batch_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     last_folder: PathBuf,
@@ -170,7 +170,6 @@ struct Ui {
     send: gtk::Button,
     send_selected: gtk::Button,
     change_destination: gtk::Button,
-    clear_completed: gtk::Button,
     batch_progress: gtk::ProgressBar,
     stop_batch: gtk::Button,
     files: gtk::ToggleButton,
@@ -868,10 +867,6 @@ impl Ui {
                 .map(|j| (j.id, hoop_preview::SelectionItem::queued(j)))
                 .collect();
             state.job_indicators.clear();
-            state.completed_jobs = jobs
-                .iter()
-                .filter(|j| matches!(j.state.as_str(), "confirmed" | "operator-confirmed"))
-                .count();
             state.pending_jobs = jobs.iter().filter(|j| j.state == "pending").count();
             state.pending_ids = jobs
                 .iter()
@@ -1004,8 +999,6 @@ impl Ui {
         self.queue_buttons[1].set_sensitive(pending);
         self.send_selected.set_sensitive(pending && !state.blocked);
         self.change_destination.set_sensitive(pending);
-        self.clear_completed
-            .set_sensitive(!state.busy && state.completed_jobs > 0);
     }
     fn clear_drag_feedback(&self) {
         self.queue_area.remove_css_class("drop-active");
@@ -1357,22 +1350,6 @@ impl Ui {
             self.report("Pausa solicitada. Aguardando confirmação do envio atual…");
         }
     }
-    fn clear_completed(&self) {
-        let dialog = adw::AlertDialog::new(
-            Some("Limpar transferências concluídas?"),
-            Some(
-                "Remove os registros locais de envios recebidos. Os arquivos originais e as matrizes na máquina não serão apagados.",
-            ),
-        );
-        dialog.add_response("cancel", "Cancelar");
-        dialog.add_response("clear", "Limpar");
-        dialog.set_response_appearance("clear", adw::ResponseAppearance::Destructive);
-        let u = self.clone();
-        dialog.connect_response(Some("clear"), move |_, _| {
-            u.queue_action(|| result(Queue::open().and_then(|q| q.clear_completed())))
-        });
-        dialog.present(Some(&self.window));
-    }
     fn register_library(&self, path: PathBuf) {
         let dialog = adw::AlertDialog::new(
             Some("Adicionar biblioteca"),
@@ -1689,13 +1666,15 @@ fn build(app: &adw::Application) {
     let actions = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let send_selected = gtk::Button::with_label("Enviar selecionadas");
     send_selected.add_css_class("flat");
-    let clear_completed = gtk::Button::with_label("Limpar concluídas");
-    clear_completed.add_css_class("flat");
+    let history = icon(
+        "document-open-recent-symbolic",
+        "Histórico de transferências",
+    );
+    controls.append(&history);
     let change_destination = gtk::Button::with_label("Alterar destino das selecionadas");
     change_destination.add_css_class("flat");
     actions.append(&send_selected);
     actions.append(&change_destination);
-    actions.append(&clear_completed);
     menu.set_child(Some(&actions));
     more.set_popover(Some(&menu));
     controls.append(&more);
@@ -1814,7 +1793,6 @@ fn build(app: &adw::Application) {
             pending_jobs: 0,
             pending_ids: HashSet::new(),
             job_indicators: HashMap::new(),
-            completed_jobs: 0,
             blocked: false,
             batch_stop: None,
             last_folder: start.clone(),
@@ -1846,7 +1824,6 @@ fn build(app: &adw::Application) {
         send,
         send_selected: send_selected.clone(),
         change_destination: change_destination.clone(),
-        clear_completed: clear_completed.clone(),
         batch_progress,
         stop_batch: stop_batch.clone(),
         files,
@@ -2111,10 +2088,7 @@ fn build(app: &adw::Application) {
     }
     {
         let u = ui.clone();
-        clear_completed.connect_clicked(move |_| {
-            menu.popdown();
-            u.clear_completed();
-        });
+        history.connect_clicked(move |_| history::show(&u));
     }
     {
         let u = ui.clone();
