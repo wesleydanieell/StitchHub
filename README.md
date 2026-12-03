@@ -17,6 +17,14 @@ the current diagnostic transport does not authenticate its identity cryptographi
 The diagnostic connection explicitly uses TLS 1.2 and OpenSSL security
 level 1 for compatibility. No system TLS settings are changed. Do not use over an untrusted network.
 
+## Unstable Wi-Fi
+
+Read-only diagnostics attempt each request at most three times on transient
+transport failures, with 1s and 2s backoff. Permanent HTTP/TLS errors and invalid
+responses fail without retrying. Each attempt has a 15s connection timeout and
+30s total timeout. Uploads must never inherit this automatic retry policy:
+a lost reply may mean that the machine already stored the design.
+
 ## References and status
 
 - https://github.com/tminichetti/brother-wifi-transfer/blob/main/PROTOCOL.md
