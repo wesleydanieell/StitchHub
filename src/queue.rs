@@ -158,6 +158,25 @@ impl Queue {
         self.remove_many(&[id])
     }
 
+    pub fn retarget(&mut self, ids: &[i64], host: Ipv4Addr, machine_id: &str) -> Result<()> {
+        Brother::new(host)?;
+        if ids.is_empty() || machine_id.is_empty() {
+            return Err("Choose pending jobs and a registered machine".into());
+        }
+        let tx = self.db.transaction()?;
+        for id in ids {
+            if tx.execute(
+                "UPDATE jobs SET host=?1,machine_id=?2 WHERE id=?3 AND state='pending'",
+                params![host.to_string(), machine_id, id],
+            )? != 1
+            {
+                return Err("Only pending jobs can change destination".into());
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn reorder(&mut self, ids: &[i64], direction: i32) -> Result<()> {
         self.reorder_pending(ids, |order| {
             if direction < 0 {
@@ -560,6 +579,45 @@ mod tests {
         assert!(q.reorder(&[c], -1).is_err());
         q.remove_many(&[a, b]).unwrap();
         assert_eq!(order(&q), vec![c]);
+    }
+
+    #[test]
+    fn retarget_pending_is_atomic_and_preserves_payload_and_order() {
+        let db = database();
+        let a = insert(&db, "10.42.1.10", "old", "same.pes", b"original").unwrap();
+        let b = insert(&db, "10.42.1.10", "old", "other.pes", b"other").unwrap();
+        db.execute("UPDATE jobs SET state='uncertain' WHERE id=?1", [b])
+            .unwrap();
+        let mut q = Queue {
+            db,
+            _lock: File::open("/dev/null").unwrap(),
+        };
+        let host = "10.42.1.20".parse().unwrap();
+        let read = |q: &Queue| {
+            q.db.query_row(
+                "SELECT host,machine_id,pes,position FROM jobs WHERE id=?1",
+                [a],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        let original = read(&q);
+        assert!(q.retarget(&[a, b], host, "new").is_err());
+        assert_eq!(read(&q), original);
+        q.retarget(&[a], host, "new").unwrap();
+        assert_eq!(
+            read(&q),
+            ("10.42.1.20".into(), "new".into(), original.2, original.3)
+        );
+        assert_eq!(state(&q.db, b), "uncertain");
+        assert!(q.retarget(&[a], "203.0.113.8".parse().unwrap(), "new").is_err());
     }
 
     #[test]

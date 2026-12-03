@@ -169,6 +169,7 @@ struct Ui {
     add: gtk::Button,
     send: gtk::Button,
     send_selected: gtk::Button,
+    change_destination: gtk::Button,
     clear_completed: gtk::Button,
     batch_progress: gtk::ProgressBar,
     stop_batch: gtk::Button,
@@ -991,6 +992,7 @@ impl Ui {
         self.queue_buttons[0].set_sensitive(pending);
         self.queue_buttons[1].set_sensitive(pending);
         self.send_selected.set_sensitive(pending && !state.blocked);
+        self.change_destination.set_sensitive(pending);
         self.clear_completed
             .set_sensitive(!state.busy && state.completed_jobs > 0);
     }
@@ -1035,6 +1037,72 @@ impl Ui {
         }
         self.queue_action(move || result(Queue::open().and_then(|mut q| q.remove_many(&ids))));
     }
+    fn change_destination(&self) {
+        let ids = self.selected_jobs();
+        if self.state.borrow().busy || ids.is_empty() {
+            return;
+        }
+        let u = self.clone();
+        work(
+            || result(crate::devices::list()),
+            move |out| {
+                let devices = match out {
+                    Ok(d) if !d.is_empty() => d,
+                    Ok(_) => {
+                        u.report("Cadastre uma máquina de destino primeiro.");
+                        return;
+                    }
+                    Err(e) => {
+                        u.report(&e);
+                        return;
+                    }
+                };
+                let dialog = adw::AlertDialog::new(
+                    Some("Alterar destino"),
+                    Some(&format!(
+                        "Escolha o destino para {} matriz(es) pendente(s). Nenhuma transferência será iniciada.",
+                        ids.len()
+                    )),
+                );
+                let names = devices
+                    .iter()
+                    .map(|d| format!("{} · {}", d.name, d.host))
+                    .collect::<Vec<_>>();
+                let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
+                let picker = gtk::DropDown::from_strings(&refs);
+                if let Some(selected) = u.machines.selected()
+                    && let Some(index) = devices.iter().position(|d| d.id == selected.id)
+                {
+                    picker.set_selected(index as u32);
+                }
+                dialog.set_extra_child(Some(&picker));
+                dialog.add_response("cancel", "Cancelar");
+                dialog.add_response("apply", "Alterar destino");
+                dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
+                dialog.set_close_response("cancel");
+                let window = u.window.clone();
+                dialog.connect_response(Some("apply"), move |_, _| {
+                    let Some(device) = devices.get(picker.selected() as usize) else {
+                        return;
+                    };
+                    let device_id = device.id.clone();
+                    let ids = ids.clone();
+                    u.queue_action(move || {
+                        result((|| {
+                            // Resolve the latest registered address for the chosen identity.
+                            let device = crate::devices::list()?
+                                .into_iter()
+                                .find(|d| d.id == device_id)
+                                .ok_or("Machine is no longer registered")?;
+                            Queue::open()?.retarget(&ids, device.host, &device.id)
+                        })())
+                    });
+                });
+                dialog.present(Some(&window));
+            },
+        );
+    }
+
     fn move_selected(&self, direction: i32) {
         let ids = self.selected_jobs();
         if ids.is_empty() {
@@ -1588,7 +1656,10 @@ fn build(app: &adw::Application) {
     send_selected.add_css_class("flat");
     let clear_completed = gtk::Button::with_label("Limpar concluídas");
     clear_completed.add_css_class("flat");
+    let change_destination = gtk::Button::with_label("Alterar destino das selecionadas");
+    change_destination.add_css_class("flat");
     actions.append(&send_selected);
+    actions.append(&change_destination);
     actions.append(&clear_completed);
     menu.set_child(Some(&actions));
     more.set_popover(Some(&menu));
@@ -1739,6 +1810,7 @@ fn build(app: &adw::Application) {
         add,
         send,
         send_selected: send_selected.clone(),
+        change_destination: change_destination.clone(),
         clear_completed: clear_completed.clone(),
         batch_progress,
         stop_batch: stop_batch.clone(),
@@ -1974,6 +2046,14 @@ fn build(app: &adw::Application) {
     }
     on!(ui.send, send);
     on!(stop_batch, stop_batch);
+    {
+        let u = ui.clone();
+        let m = menu.clone();
+        change_destination.connect_clicked(move |_| {
+            m.popdown();
+            u.change_destination();
+        });
+    }
     {
         let u = ui.clone();
         let m = menu.clone();
