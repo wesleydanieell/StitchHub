@@ -264,11 +264,14 @@ machine before manually permitting a retry in the queue.
 - [x] Compact scaled hoop previews and fit classification (fits, fits rotated
   90 degrees, too large), using declared dimensions and decoded stitch bounds.
 - [ ] Validate real selected/batch transfers and pause against the physical machine.
-- [ ] Drag reorder queue items, separate persistent history, change pending destinations.
+- [x] Drag reorder individual and grouped pending jobs.
+- [x] Explicit destination reassignment for pending jobs.
+- [ ] Separate persistent transfer history from the active queue.
 - [ ] Improve discovery, reconnection, device model mapping and storage display.
 - [x] Inspector sequence simulation: play/pause, seek, single-command stepping,
   visual speed presets, current color block, optional jump/trim markers and hoop overlay.
-- [x] Inspector zoom/pan and color-block navigation.\n- [ ] Decode custom thread colors from PES and verify thread charts.
+- [x] Inspector zoom/pan and color-block navigation.
+- [ ] Decode custom thread colors from PES and verify thread charts.
 - [x] Selectable hoop preset above the main preview, highlighted usable boundary,
   and expandable comparison of all three presets. The inspector stays in
   place when selection changes; multi-selection shows cached document details.
@@ -319,3 +322,21 @@ separate blocks. 46 tests passed and Clippy was clean. Desktop checks
 confirmed zoom buttons in both modes; pointer-anchored zoom, drag pan and
 color-picker interaction still need manual confirmation. No upload was
 initiated.
+
+Queue drag-and-drop now moves pending jobs before or after another pending
+job. Selected groups preserve their relative order; non-pending slots
+remain fixed. Dragging queued items uses a private in-process payload,
+separate from external PES file drops. The queue menu also allows explicit
+destination reassignment to a registered machine. The newest saved address
+is resolved by identity; only pending jobs can change destination. The
+payload and position remain unchanged and actual delivery still requires
+the existing machine identity and capacity checks.
+
+48 tests passed, Clippy was clean. GUI validation used a copy of the
+five-job queue: individual and grouped drag reorder persisted in SQLite;
+two selected jobs changed destination to a test-only registered machine.
+The original queue was not changed and no upload was initiated.
+
+Next priorities: improve discovery/reconnection and live machine storage
+status, validate preflight compatibility and real batch transfer recovery,
+then broaden format support and optimize large libraries.
