@@ -648,7 +648,7 @@ impl PreviewState {
         let panel = self.clone();
         let simulation_item = item.clone();
         let timing = item.timing;
-        let is_dst = item.format() == "DST";
+        let format = item.format();
         let profile = item.profile;
         let preview = preview.clone();
         let loading = label("Carregando matriz…", "dim-label");
@@ -786,7 +786,9 @@ impl PreviewState {
                             &format!("{stitches} pontos · {colors} cores"),
                             "dim-label",
                         ));
-                        let color_source = if is_dst {
+                        let color_source = if format == "JEF" {
+                            "Cores: paleta Janome JEF".into()
+                        } else if format == "DST" {
                             if custom_colors == 0 {
                                 "Cores: ilustrativas (DST)".into()
                             } else if custom_colors == colors {

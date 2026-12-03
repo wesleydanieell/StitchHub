@@ -1,0 +1,114 @@
+// Shared geometry construction for formats that encode relative movements.
+use crate::pec::{Command, Design, Step};
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+pub(crate) struct Builder {
+    design: Design,
+    position: (i32, i32),
+    bounds: (i32, i32, i32, i32),
+    path: Vec<(i32, i32)>,
+    color: u32,
+    commands: usize,
+    record: bool,
+}
+
+impl Builder {
+    pub fn new(color: u32, record: bool) -> Self {
+        Self {
+            design: Design {
+                width: 0,
+                height: 0,
+                colors: 1,
+                custom_colors: 0,
+                stitches: 0,
+                jumps: 0,
+                trims: 0,
+                paths: vec![],
+                sequence: vec![],
+            },
+            position: (0, 0),
+            bounds: (0, 0, 0, 0),
+            path: vec![],
+            color,
+            commands: 0,
+            record,
+        }
+    }
+    pub fn block(&self) -> usize {
+        self.design.colors - 1
+    }
+    fn flush(&mut self) {
+        if !self.path.is_empty() {
+            self.design
+                .paths
+                .push((self.color, std::mem::take(&mut self.path)));
+        }
+    }
+    pub fn push(&mut self, command: Command, dx: i32, dy: i32, next_color: u32) -> Result<()> {
+        self.commands += 1;
+        if self.commands > 2_000_000 {
+            return Err("Design exceeds command reader limit".into());
+        }
+        let (x, y) = (
+            self.position
+                .0
+                .checked_add(dx)
+                .ok_or("Coordinate overflow")?,
+            self.position
+                .1
+                .checked_add(dy)
+                .ok_or("Coordinate overflow")?,
+        );
+        if command == Command::Stitch {
+            if self.design.stitches >= 1_000_000 {
+                return Err("Design exceeds stitch reader limit".into());
+            }
+            if self.path.is_empty() {
+                self.path.push(self.position);
+            }
+            self.path.push((x, y));
+            self.design.stitches += 1;
+        } else {
+            self.flush();
+            match command {
+                Command::ColorChange => {
+                    self.design.colors += 1;
+                    self.color = next_color;
+                }
+                Command::Jump => self.design.jumps += 1,
+                Command::Trim => {
+                    self.design.trims += 1;
+                    self.design.jumps += usize::from(dx != 0 || dy != 0);
+                }
+                Command::Stop => {}
+                Command::Stitch => unreachable!(),
+            }
+        }
+        self.position = (x, y);
+        let (l, t, r, b) = self.bounds;
+        self.bounds = (l.min(x), t.min(y), r.max(x), b.max(y));
+        if self.record {
+            self.design.sequence.push(Step {
+                x,
+                y,
+                color: self.color,
+                block: self.block(),
+                command,
+            });
+        }
+        Ok(())
+    }
+    pub fn finish(mut self, custom_colors: usize) -> Result<Design> {
+        if self.design.stitches == 0 {
+            return Err("Design contains no stitches".into());
+        }
+        self.flush();
+        let (l, t, r, b) = self.bounds;
+        self.design.width =
+            u16::try_from(r.abs_diff(l)).map_err(|_| "Design width exceeds reader limit")?;
+        self.design.height =
+            u16::try_from(b.abs_diff(t)).map_err(|_| "Design height exceeds reader limit")?;
+        self.design.custom_colors = custom_colors.min(self.design.colors);
+        Ok(self.design)
+    }
+}

@@ -5,7 +5,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const DECODER_VERSION: i64 = 3;
+const DECODER_VERSION: i64 = 4;
 static SCAN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug)]
@@ -380,7 +380,7 @@ pub(crate) fn supported(path: &Path) -> bool {
 }
 pub(crate) fn preview_supported(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-        ["pes", "pec", "dst"]
+        ["pes", "pec", "dst", "jef"]
             .iter()
             .any(|ext| e.eq_ignore_ascii_case(ext))
     })
@@ -488,7 +488,7 @@ mod tests {
             }
         }
         let _cleanup = Cleanup(root.clone());
-        fs::write(root.join("a.JEF"), b"placeholder").unwrap();
+        fs::write(root.join("a.PXF"), b"placeholder").unwrap();
         fs::write(root.join("other.pdf"), b"not embroidery").unwrap();
         let mut lib = Library::new(Connection::open_in_memory().unwrap()).unwrap();
         let root = lib.register(&root, "Named").unwrap();

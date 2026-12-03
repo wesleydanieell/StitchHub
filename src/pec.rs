@@ -23,6 +23,7 @@ pub(crate) enum Command {
     Jump,
     Trim,
     ColorChange,
+    Stop,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -62,14 +63,15 @@ impl Design {
         if data.len() as u64 > MAX_FILE {
             return Err("Design exceeds 32 MiB reader limit".into());
         }
-        if path
+        match path
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("dst"))
+            .map(str::to_ascii_lowercase)
+            .as_deref()
         {
-            crate::dst::decode(&data, record)
-        } else {
-            decode_mode(&data, record)
+            Some("dst") => crate::dst::decode(&data, record),
+            Some("jef") => crate::jef::decode(&data, record),
+            _ => decode_mode(&data, record),
         }
     }
 

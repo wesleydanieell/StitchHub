@@ -1,6 +1,9 @@
 // Tajima DST uses balanced ternary movements in 0.1 mm units.
 // Record layout cross-checked with EmbroidePy/pyembroidery DstReader (MIT).
-use crate::pec::{Command, Design, Step};
+use crate::{
+    design_builder::Builder,
+    pec::{Command, Design},
+};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn difference(byte: u8, positive: u8, negative: u8, weight: i32) -> i32 {
@@ -52,33 +55,19 @@ pub(crate) fn decode(data: &[u8], record: bool) -> Result<Design> {
             .flatten()
             .unwrap_or(ILLUSTRATIVE[block % ILLUSTRATIVE.len()])
     };
-    let mut design = Design {
-        width: 0,
-        height: 0,
-        colors: 1,
-        custom_colors: 0,
-        stitches: 0,
-        jumps: 0,
-        trims: 0,
-        paths: vec![],
-        sequence: vec![],
-    };
-    let mut position = (0i32, 0i32);
-    let (mut left, mut top, mut right, mut bottom) = (0, 0, 0, 0);
-    let mut path = Vec::new();
-    let mut ended = false;
-    for (index, bytes) in data[512..].as_chunks::<3>().0.iter().enumerate() {
-        if index >= 2_000_000 {
-            return Err("Design exceeds DST command limit".into());
-        }
-        let bytes = *bytes;
+    let mut builder = Builder::new(rgb(0), record);
+    for bytes in data[512..].as_chunks::<3>().0 {
         let c = bytes[2];
         if c & 3 != 3 {
             return Err("Invalid DST command marker".into());
         }
         if c & 0xf3 == 0xf3 {
-            ended = true;
-            break;
+            let custom = chart
+                .iter()
+                .take(builder.block() + 1)
+                .filter(|c| c.is_some())
+                .count();
+            return builder.finish(custom);
         }
         let command = match c & 0xc0 {
             0xc0 => Command::ColorChange,
@@ -86,65 +75,10 @@ pub(crate) fn decode(data: &[u8], record: bool) -> Result<Design> {
             0x40 => return Err("DST sequin commands are not supported".into()),
             _ => Command::Stitch,
         };
-        let (dx, dy) = movement(bytes);
-        let next = (
-            position.0.checked_add(dx).ok_or("Coordinate overflow")?,
-            position.1.checked_add(dy).ok_or("Coordinate overflow")?,
-        );
-        let block = design.colors - 1;
-        if command == Command::Stitch {
-            if design.stitches >= 1_000_000 {
-                return Err("Design exceeds stitch reader limit".into());
-            }
-            if path.is_empty() {
-                path.push(position);
-            }
-            path.push(next);
-            design.stitches += 1;
-        } else {
-            if !path.is_empty() {
-                design.paths.push((rgb(block), std::mem::take(&mut path)));
-            }
-            if command == Command::ColorChange {
-                design.colors += 1;
-            } else {
-                design.jumps += 1;
-            }
-        }
-        position = next;
-        left = left.min(next.0);
-        right = right.max(next.0);
-        top = top.min(next.1);
-        bottom = bottom.max(next.1);
-        if record {
-            design.sequence.push(Step {
-                x: next.0,
-                y: next.1,
-                color: rgb(design.colors - 1),
-                block: design.colors - 1,
-                command,
-            });
-        }
+        let (dx, dy) = movement(*bytes);
+        builder.push(command, dx, dy, rgb(builder.block() + 1))?;
     }
-    if !ended {
-        return Err("Missing DST end command".into());
-    }
-    if design.stitches == 0 {
-        return Err("DST contains no stitches".into());
-    }
-    if !path.is_empty() {
-        design.paths.push((rgb(design.colors - 1), path));
-    }
-    design.width =
-        u16::try_from(right.abs_diff(left)).map_err(|_| "DST width exceeds reader limit")?;
-    design.height =
-        u16::try_from(bottom.abs_diff(top)).map_err(|_| "DST height exceeds reader limit")?;
-    design.custom_colors = chart
-        .iter()
-        .take(design.colors)
-        .filter(|c| c.is_some())
-        .count();
-    Ok(design)
+    Err("Missing DST end command".into())
 }
 
 #[cfg(test)]

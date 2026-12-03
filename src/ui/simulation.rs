@@ -370,6 +370,7 @@ pub(super) fn build(design: Design, picker: &gtk::DropDown, profile: Profile) ->
                         Command::Jump => "Salto",
                         Command::Trim => "Corte",
                         Command::ColorChange => "Troca de cor",
+                        Command::Stop => "Parada",
                     };
                     format!("{command} · Cor {}", step.block + 1)
                 });
