@@ -251,3 +251,36 @@ machine before manually permitting a retry in the queue.
   one root and five PES entries. No files were uploaded or deleted.
 - Next: validate UI interactions, improve discovery reliability and large
   library performance, add inspector and live queue progress.
+
+## Development roadmap (next milestones)
+
+- [x] Batch execution for all or selected pending jobs, preserving queue order.
+- [x] Overall confirmed-job progress and per-job sending/confirmed indicators.
+- [x] Safe pause between jobs; pending jobs remain available for later execution.
+- [x] Explicit cleanup of confirmed jobs only.
+- [x] Right-side resizable/collapsible inspector with PES/PEC preview and metadata.
+- [x] Initial BP1530L hoop presets (100 x 100, 130 x 180, 160 x 260 mm),
+  from https://www.brother.com.br/products/bp1530lbrdv .
+- [x] Compact scaled hoop previews and fit classification (fits, fits rotated
+  90 degrees, too large), using declared dimensions and decoded stitch bounds.
+- [ ] Validate real selected/batch transfers and pause against the physical machine.
+- [ ] Drag reorder queue items, separate persistent history, change pending destinations.
+- [ ] Improve discovery, reconnection, device model mapping and storage display.
+- [ ] Add interactive inspector zoom/pan, thread colors, stitch sequence simulation,
+  jumps and trims.
+- [ ] Integrate selectable hoop presets with positioning and simulation; verify
+  actual machine-supported optional frames, physical safe areas and origin.
+- [ ] Add hoop fit warnings before queuing/sending; a rotated preview does not
+  rotate the original file. Keep strict upload preflight unchanged.
+- [ ] Expand hoop profiles to more machine models based on documented compatibility.
+- [ ] Expand format readers, library watching and large-catalog virtualization.
+- [ ] Package, audit and test for public release.
+
+The inspector currently shows the explicitly labeled BP1530L reference
+profile, independent of the connected machine. It compares centered
+rectangular usable areas, not physical frame outlines or real positioning.
+It does not modify designs or guarantee that a rotated file can be sent as-is.
+The selected-batch and pause paths were tested with a simulated sender.
+The desktop inspector was checked with a real 49.0 x 48.6 mm PES; all three
+standard frames were shown as fitting. No physical upload was initiated in
+this session. 39 automated tests passed; Clippy was clean.
