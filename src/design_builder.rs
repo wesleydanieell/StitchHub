@@ -41,6 +41,9 @@ impl Builder {
             record,
         }
     }
+    pub fn position(&self) -> (i32, i32) {
+        self.position
+    }
     pub fn block(&self) -> usize {
         self.design.colors - 1
     }

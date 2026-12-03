@@ -786,7 +786,9 @@ impl PreviewState {
                             &format!("{stitches} pontos · {colors} cores"),
                             "dim-label",
                         ));
-                        let color_source = if format == "EXP" {
+                        let color_source = if format == "VP3" {
+                            "Cores: RGB original do VP3".into()
+                        } else if format == "EXP" {
                             "Cores: ilustrativas (EXP)".into()
                         } else if format == "JEF" {
                             "Cores: paleta Janome JEF".into()

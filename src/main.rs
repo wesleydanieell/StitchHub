@@ -12,6 +12,7 @@ mod pes_colors;
 mod queue;
 mod timing;
 mod ui;
+mod vp3;
 
 use brother::Brother;
 use queue::Queue;
@@ -79,7 +80,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             _ => {
                 return Err(
-                    "Usage: stitchhub inspect <file.pes|file.pec|file.dst|file.jef|file.exp> [new-preview.svg]"
+                    "Usage: stitchhub inspect <file.pes|file.pec|file.dst|file.jef|file.exp|file.vp3> [new-preview.svg]"
                         .into(),
                 );
             }
