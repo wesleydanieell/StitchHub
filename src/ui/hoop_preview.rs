@@ -462,7 +462,7 @@ impl Inspector {
         if !estimated.is_empty() {
             let text = label(
                 &format!(
-                    "Bordado: ~{} · {} de {} matrizes",
+                    "Bordado somado: ~{} · {} de {} matrizes",
                     crate::timing::duration(estimated.iter().copied().sum()),
                     estimated.len(),
                     items.len()
