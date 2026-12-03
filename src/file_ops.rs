@@ -41,10 +41,61 @@ fn apply(op: Operation, source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn rename_target(source: &Path, stem: &str) -> Result<PathBuf> {
-    if stem.trim().is_empty() || stem == "." || stem == ".." || stem.contains(['/', '\0']) {
-        return Err("Informe um nome de arquivo válido, sem barras.".into());
+fn validate_name(name: &str) -> Result<()> {
+    if name.trim().is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+        return Err("Informe um nome válido, sem barras.".into());
     }
+    Ok(())
+}
+
+fn directory(path: &Path) -> Result<PathBuf> {
+    if !path.is_absolute() || !fs::symlink_metadata(path)?.is_dir() {
+        return Err("Escolha uma pasta local existente, não um link simbólico.".into());
+    }
+    Ok(path.canonicalize()?)
+}
+
+pub(crate) fn create_folder(parent: &Path, name: &str) -> Result<PathBuf> {
+    validate_name(name)?;
+    let target = directory(parent)?.join(name);
+    fs::create_dir(&target)?;
+    Ok(target)
+}
+
+pub(crate) fn relocate_folder(
+    source: &Path,
+    parent: &Path,
+    name: &str,
+    roots: &[PathBuf],
+) -> Result<PathBuf> {
+    validate_name(name)?;
+    let source = directory(source)?;
+    let parent = directory(parent)?;
+    if source == Path::new("/")
+        || source == gtk::glib::home_dir()
+        || roots.iter().any(|r| r.starts_with(&source))
+    {
+        return Err("Não é possível mover ou renomear uma raiz de biblioteca, a pasta pessoal ou uma pasta que as contém.".into());
+    }
+    if parent.starts_with(&source) {
+        return Err("Não é possível mover uma pasta para dentro dela mesma.".into());
+    }
+    let target = parent.join(name);
+    if fs::symlink_metadata(&target).is_ok() {
+        return Err("Já existe um item com esse nome.".into());
+    }
+    // Directory moves must be native: never recursively copy/delete a tree.
+    gio::File::for_path(&source).move_(
+        &gio::File::for_path(&target),
+        gio::FileCopyFlags::NOFOLLOW_SYMLINKS | gio::FileCopyFlags::NO_FALLBACK_FOR_MOVE,
+        gio::Cancellable::NONE,
+        None,
+    )?;
+    Ok(target)
+}
+
+pub(crate) fn rename_target(source: &Path, stem: &str) -> Result<PathBuf> {
+    validate_name(stem)?;
     let ext = source.extension().ok_or("Arquivo sem extensão")?;
     let mut name = std::ffi::OsString::from(stem);
     name.push(".");
@@ -94,6 +145,38 @@ pub(crate) fn batch(op: Operation, sources: &[PathBuf], folder: &Path) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folders_preserve_nested_contents_and_protect_registered_roots() {
+        let root =
+            std::env::temp_dir().join(format!("stitchhub-folder-ops-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let a = create_folder(&root, "a").unwrap();
+        let nested = create_folder(&a, "nested").unwrap();
+        fs::write(nested.join("design.pes"), b"original").unwrap();
+        let b = create_folder(&root, "b").unwrap();
+        assert!(create_folder(&root, "a").is_err());
+        assert!(create_folder(&root, "../escape").is_err());
+        assert!(relocate_folder(&a, &root, "b", &[]).is_err());
+        assert!(relocate_folder(&a, &nested, "loop", &[]).is_err());
+        assert!(relocate_folder(&a, &root, "renamed", std::slice::from_ref(&nested)).is_err());
+        assert!(relocate_folder(&nested, &root, "renamed", std::slice::from_ref(&nested)).is_err());
+        let renamed = relocate_folder(&a, &root, "renamed", &[]).unwrap();
+        assert!(!a.exists());
+        let moved = relocate_folder(&renamed, &b, "renamed", &[]).unwrap();
+        assert_eq!(
+            fs::read(moved.join("nested/design.pes")).unwrap(),
+            b"original"
+        );
+        assert!(!renamed.exists());
+    }
+
     #[test]
     fn operations_preserve_bytes_and_reject_conflicts() {
         let root = std::env::temp_dir().join(format!("stitchhub-file-ops-{}", std::process::id()));

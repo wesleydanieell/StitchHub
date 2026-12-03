@@ -186,7 +186,8 @@ impl Ui {
                 }
             }
         });
-        if let Some(collection) = collection.as_ref().filter(|c| c.path == node.path).cloned() {
+        if node.directory {
+            let collection = collection.as_ref().filter(|c| c.path == node.path).cloned();
             let gesture = gtk::GestureClick::new();
             gesture.set_button(3);
             gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -204,26 +205,30 @@ impl Ui {
                 pop.set_parent(&anchor);
                 pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
                 let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
-                let rename = gtk::Button::with_label("Renomear biblioteca");
-                rename.add_css_class("flat");
-                let u_rename = u.clone();
-                let c = collection.clone();
-                let p_rename = pop.clone();
-                rename.connect_clicked(move |_| {
-                    p_rename.popdown();
-                    u_rename.rename_library(c.clone());
-                });
-                menu.append(&rename);
-                let remove = gtk::Button::with_label("Remover biblioteca");
-                remove.add_css_class("flat");
-                let u = u.clone();
-                let path = path.clone();
-                let p = pop.clone();
-                remove.connect_clicked(move |_| {
-                    p.popdown();
-                    u.remove_library(path.clone());
-                });
-                menu.append(&remove);
+                super::file_actions::folder_menu(&u, &menu, &pop, &path, collection.is_some());
+                if let Some(collection) = collection.as_ref() {
+                    menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+                    let rename = gtk::Button::with_label("Renomear biblioteca");
+                    rename.add_css_class("flat");
+                    let u_rename = u.clone();
+                    let c = collection.clone();
+                    let p_rename = pop.clone();
+                    rename.connect_clicked(move |_| {
+                        p_rename.popdown();
+                        u_rename.rename_library(c.clone());
+                    });
+                    menu.append(&rename);
+                    let remove = gtk::Button::with_label("Remover biblioteca");
+                    remove.add_css_class("flat");
+                    let u = u.clone();
+                    let path = path.clone();
+                    let p = pop.clone();
+                    remove.connect_clicked(move |_| {
+                        p.popdown();
+                        u.remove_library(path.clone());
+                    });
+                    menu.append(&remove);
+                }
                 pop.set_child(Some(&menu));
                 pop.connect_closed(|p| p.unparent());
                 pop.popup();

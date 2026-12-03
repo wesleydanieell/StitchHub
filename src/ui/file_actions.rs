@@ -5,7 +5,7 @@ use crate::{
 };
 use adw::prelude::*;
 use gtk::gio;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub(super) fn append(ui: &Ui, menu: &gtk::Box, pop: &gtk::Popover, paths: Vec<PathBuf>) {
     menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -123,7 +123,163 @@ fn choose(ui: &Ui, op: Operation, paths: Vec<PathBuf>) {
     dialog.present(Some(&ui.window));
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FolderAction {
+    Create,
+    Rename,
+    Move,
+}
+
+pub(super) fn folder_menu(
+    ui: &Ui,
+    menu: &gtk::Box,
+    pop: &gtk::Popover,
+    path: &Path,
+    library_root: bool,
+) {
+    for (title, action) in [
+        ("Nova pasta…", FolderAction::Create),
+        ("Renomear pasta…", FolderAction::Rename),
+        ("Mover pasta para…", FolderAction::Move),
+    ] {
+        if action != FolderAction::Create
+            && (library_root || path == Path::new("/") || path == gtk::glib::home_dir())
+        {
+            continue;
+        }
+        let button = gtk::Button::with_label(title);
+        button.add_css_class("flat");
+        let (u, p, path) = (ui.clone(), pop.clone(), path.to_path_buf());
+        button.connect_clicked(move |_| {
+            p.popdown();
+            folder_dialog(&u, path.clone(), action);
+        });
+        menu.append(&button);
+    }
+}
+
+pub(super) fn new_folder(ui: &Ui) {
+    let source = ui.state.borrow().source.clone();
+    let parent = match &source {
+        Source::Files(p) => Some(p.as_path()),
+        _ => source.collection().map(|(_, p)| p),
+    };
+    if let Some(p) = parent {
+        folder_dialog(ui, p.to_path_buf(), FolderAction::Create);
+    } else {
+        ui.report("Abra uma pasta específica para criar uma subpasta.");
+    }
+}
+
+fn folder_dialog(ui: &Ui, path: PathBuf, action: FolderAction) {
+    let (title, hint, verb) = match action {
+        FolderAction::Create => (
+            "Nova pasta",
+            "A pasta será criada dentro da pasta selecionada.",
+            "Criar",
+        ),
+        FolderAction::Rename => (
+            "Renomear pasta",
+            "Todo o conteúdo permanece intacto. Raízes de bibliotecas são protegidas.",
+            "Renomear",
+        ),
+        FolderAction::Move => (
+            "Mover pasta",
+            "Informe a pasta de destino. Todo o conteúdo será movido, sem substituir arquivos. Movimentos entre sistemas de arquivos não são permitidos.",
+            "Mover",
+        ),
+    };
+    let dialog = adw::AlertDialog::new(Some(title), Some(hint));
+    let entry = gtk::Entry::builder()
+        .hexpand(true)
+        .activates_default(true)
+        .build();
+    if action == FolderAction::Rename {
+        entry.set_text(&super::name(&path));
+    }
+    if action == FolderAction::Move {
+        entry.set_text(&path.parent().unwrap_or(Path::new("/")).to_string_lossy());
+    }
+    entry.set_placeholder_text(Some(if action == FolderAction::Move {
+        "Caminho absoluto do destino"
+    } else {
+        "Nome da pasta"
+    }));
+    dialog.set_extra_child(Some(&entry));
+    dialog.add_response("cancel", "Cancelar");
+    dialog.add_response("apply", verb);
+    dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("apply"));
+    dialog.set_close_response("cancel");
+    let u = ui.clone();
+    let value = entry.clone();
+    dialog.connect_response(Some("apply"), move |_, _| {
+        let input = value.text().to_string();
+        let path = path.clone();
+        execute_inner(&u, action != FolderAction::Create, move || {
+            let outcome = result((|| {
+                if action == FolderAction::Create {
+                    return file_ops::create_folder(&path, &input);
+                }
+                let roots = Library::open()?.roots()?;
+                let (parent, name) = if action == FolderAction::Rename {
+                    (
+                        path.parent()
+                            .ok_or("Pasta sem diretório superior")?
+                            .to_path_buf(),
+                        input,
+                    )
+                } else {
+                    (PathBuf::from(input), super::name(&path))
+                };
+                file_ops::relocate_folder(&path, &parent, &name, &roots)
+            })());
+            Ok(vec![FileResult {
+                source: path,
+                outcome,
+            }])
+        });
+    });
+    dialog.present(Some(&ui.window));
+    entry.grab_focus();
+    if action == FolderAction::Rename {
+        entry.select_region(0, -1);
+    }
+}
+
+fn relocated_source(source: &Source, old: &Path, new: &Path) -> Option<Source> {
+    match source {
+        Source::Files(path) => path
+            .strip_prefix(old)
+            .ok()
+            .map(|suffix| Source::Files(new.join(suffix))),
+        Source::LibraryFolder(root, path) => path.strip_prefix(old).ok().map(|suffix| {
+            let target = new.join(suffix);
+            if target.starts_with(root) {
+                Source::within(root, target)
+            } else {
+                Source::within(
+                    root,
+                    old.parent()
+                        .filter(|p| p.starts_with(root))
+                        .unwrap_or(root)
+                        .to_path_buf(),
+                )
+            }
+        }),
+        _ => None,
+    }
+}
+
 fn execute(ui: &Ui, task: impl FnOnce() -> super::Outcome<Vec<FileResult>> + Send + 'static) {
+    execute_inner(ui, false, task);
+}
+
+fn execute_inner(
+    ui: &Ui,
+    relocate: bool,
+    task: impl FnOnce() -> super::Outcome<Vec<FileResult>> + Send + 'static,
+) {
     if ui.state.borrow().busy {
         ui.report("Aguarde a operação atual.");
         return;
@@ -176,9 +332,23 @@ fn execute(ui: &Ui, task: impl FnOnce() -> super::Outcome<Vec<FileResult>> + Sen
             let title = format!("{success} de {} arquivos processados", rows.len());
             let source = u.state.borrow().source.clone();
             if success > 0 {
-                match &source {
-                    Source::Files(_) => u.navigate(source),
-                    _ => super::catalog_monitor::refresh(&u, &changed),
+                let relocated = if relocate {
+                    rows.iter().find_map(|r| {
+                        r.outcome
+                            .as_ref()
+                            .ok()
+                            .and_then(|target| relocated_source(&source, &r.source, target))
+                    })
+                } else {
+                    None
+                };
+                if let Some(new) = relocated {
+                    u.navigate(new);
+                } else {
+                    match &source {
+                        Source::Files(_) => u.navigate(source),
+                        _ => super::catalog_monitor::refresh(&u, &changed),
+                    }
                 }
             }
             let d = adw::AlertDialog::new(Some(&title), None);
@@ -215,4 +385,33 @@ fn execute(ui: &Ui, task: impl FnOnce() -> super::Outcome<Vec<FileResult>> + Sen
             d.present(Some(&u.window));
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn moved_folder_preserves_navigation_without_leaving_library_scope() {
+        let root = Path::new("/library");
+        let old = root.join("old");
+        let inside = Source::LibraryFolder(root.to_path_buf(), old.join("nested"));
+        assert!(
+            relocated_source(&inside, &old, &root.join("new"))
+                == Some(Source::LibraryFolder(
+                    root.to_path_buf(),
+                    root.join("new/nested")
+                ))
+        );
+        assert!(
+            relocated_source(&inside, &old, Path::new("/outside/new"))
+                == Some(Source::Fixed(Some(root.to_path_buf())))
+        );
+        assert!(
+            relocated_source(
+                &Source::Files(old.join("nested")),
+                &old,
+                Path::new("/outside/new")
+            ) == Some(Source::Files(PathBuf::from("/outside/new/nested")))
+        );
+    }
 }

@@ -181,6 +181,7 @@ struct Ui {
     parent: gtk::Button,
     pin: gtk::Button,
     refresh: gtk::Button,
+    new_folder: gtk::Button,
     choose: gtk::Button,
 }
 impl Ui {
@@ -220,6 +221,8 @@ impl Ui {
         self.parent
             .set_sensitive(is_files || task_source.collection().is_some());
         self.pin.set_visible(is_files);
+        self.new_folder
+            .set_sensitive(is_files || task_source.collection().is_some());
         self.choose.set_hexpand(!is_files);
         if is_files {
             self.choose.set_icon_name("folder-open-symbolic");
@@ -1672,6 +1675,9 @@ fn build(app: &adw::Application) {
         .build();
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     toolbar.append(&search);
+    let new_folder = icon("folder-new-symbolic", "Nova pasta");
+    new_folder.add_css_class("flat");
+    toolbar.append(&new_folder);
     let refresh = icon("view-refresh-symbolic", "Atualizar (F5)");
     refresh.add_css_class("flat");
     toolbar.append(&refresh);
@@ -1964,6 +1970,7 @@ fn build(app: &adw::Application) {
         parent,
         pin,
         refresh,
+        new_folder: new_folder.clone(),
         choose,
     };
     macro_rules! on {
@@ -2237,6 +2244,10 @@ fn build(app: &adw::Application) {
                 glib::Propagation::Proceed
             }
         });
+    }
+    {
+        let u = ui.clone();
+        new_folder.connect_clicked(move |_| file_actions::new_folder(&u));
     }
     on!(ui.choose, choose);
     on!(ui.pin, pin);
