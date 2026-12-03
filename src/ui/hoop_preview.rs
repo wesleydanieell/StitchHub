@@ -28,6 +28,16 @@ impl SelectionItem {
     }
 }
 
+fn retained_index(previous: &[SelectionItem], active: usize, next: &[SelectionItem]) -> usize {
+    previous
+        .get(active)
+        .and_then(|item| {
+            next.iter()
+                .position(|candidate| candidate.path == item.path)
+        })
+        .unwrap_or_else(|| active.min(next.len().saturating_sub(1)))
+}
+
 struct Preview {
     hoop: Hoop,
     fit: Fit,
@@ -70,6 +80,7 @@ fn set_status(image: &gtk::Image, status: &gtk::Label, fit: Option<Fit>) {
     } else {
         image.set_visible(false);
         status.set_text("Visualização livre");
+        status.set_tooltip_text(None);
         status.add_css_class("dim-label");
     }
 }
@@ -98,11 +109,16 @@ fn comparison_row(item: &Preview) -> gtk::Box {
 pub(super) struct Inspector {
     pub widget: gtk::Box,
     content: gtk::Box,
-    generation: Rc<Cell<u64>>,
-    current: Rc<RefCell<Vec<SelectionItem>>>,
+    state: Rc<PreviewState>,
+}
+
+struct PreviewState {
+    generation: Cell<u64>,
+    current: RefCell<Vec<SelectionItem>>,
+    active: Cell<usize>,
     preset: Rc<Cell<u32>>,
     compare: Rc<Cell<bool>>,
-    expander: Rc<RefCell<Option<gtk::Expander>>>,
+    expander: RefCell<Option<gtk::Expander>>,
 }
 
 impl Inspector {
@@ -119,18 +135,21 @@ impl Inspector {
         let panel = Self {
             widget,
             content,
-            generation: Rc::new(Cell::new(0)),
-            current: Rc::new(RefCell::new(vec![])),
-            preset: Rc::new(Cell::new(0)),
-            compare: Rc::new(Cell::new(false)),
-            expander: Rc::new(RefCell::new(None)),
+            state: Rc::new(PreviewState {
+                generation: Cell::new(0),
+                current: RefCell::new(vec![]),
+                active: Cell::new(0),
+                preset: Rc::new(Cell::new(0)),
+                compare: Rc::new(Cell::new(false)),
+                expander: RefCell::new(None),
+            }),
         };
         panel.message("Selecione uma matriz para visualizar suas propriedades.");
         panel
     }
 
     fn reset(&self) {
-        self.expander.borrow_mut().take();
+        self.state.expander.borrow_mut().take();
         clear(&self.content);
         self.content.append(&label("Visualizador", "title-4"));
     }
@@ -143,8 +162,8 @@ impl Inspector {
     }
 
     pub fn open_comparison(&self) {
-        self.compare.set(true);
-        if let Some(expander) = self.expander.borrow().as_ref() {
+        self.state.compare.set(true);
+        if let Some(expander) = self.state.expander.borrow().as_ref() {
             expander.set_expanded(true);
         }
     }
@@ -152,132 +171,86 @@ impl Inspector {
     fn select(&self, items: Vec<SelectionItem>, enabled: bool) {
         self.widget.set_visible(enabled);
         let items = if enabled { items } else { vec![] };
-        if *self.current.borrow() == items {
+        if *self.state.current.borrow() == items {
             return;
         }
-        *self.current.borrow_mut() = items.clone();
-        let request_id = self.generation.get() + 1;
-        self.generation.set(request_id);
+        let previous = self.state.current.borrow();
+        let active = retained_index(&previous, self.state.active.get(), &items);
+        drop(previous);
+        *self.state.current.borrow_mut() = items.clone();
+        self.state.active.set(active);
+        self.state.generation.set(self.state.generation.get() + 1);
+        self.reset();
         if items.is_empty() {
             self.message("Selecione uma matriz para visualizar suas propriedades.");
             return;
         }
-        if items.len() > 1 {
-            self.summary(&items);
-            return;
-        }
-        let item = &items[0];
-        if item.invalid {
-            self.message("Arquivo inválido.");
-            return;
-        }
-        if item.metadata.is_none() {
-            self.message("Este formato ainda não possui leitor de geometria.");
-            return;
-        }
-        let path = item.path.clone();
-        let title = name(&path);
-        let panel = self.clone();
-        self.message("Carregando matriz…");
-        work(
-            move || {
-                result((|| {
-                    let d = Design::read(&path)?;
-                    let (w, h) = d.checked_dimensions();
-                    let previews = BP1530L.map(|hoop| {
-                        let fit = hoop.fit(w, h);
-                        Preview {
-                            hoop,
-                            fit,
-                            svg: d.hoop_svg(hoop, fit),
-                        }
-                    });
-                    Ok((w, h, d.stitches, d.colors, d.svg(), previews))
-                })())
-            },
-            move |out| {
-                if panel.generation.get() != request_id {
-                    return;
-                }
-                match out {
-                    Ok((w, h, stitches, colors, svg, items)) => {
-                        panel.reset();
-                        let filename = label(&title, "heading");
-                        filename.set_wrap(true);
-                        panel.content.append(&filename);
-                        panel
-                            .content
-                            .append(&label("Bastidor · BP1530L", "dim-label"));
-                        let names = std::iter::once("Sem bastidor".to_owned())
-                            .chain(BP1530L.into_iter().map(hoop_name))
-                            .collect::<Vec<_>>();
-                        let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
-                        let picker = gtk::DropDown::from_strings(&refs);
-                        picker.set_hexpand(true);
-                        panel.content.append(&picker);
 
-                        let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
-                        panel.content.append(&main);
-                        let line = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-                        let image = gtk::Image::new();
-                        let status = label("", "");
-                        status.set_wrap(true);
-                        line.append(&image);
-                        line.append(&status);
-                        panel.content.append(&line);
-                        let items = Rc::new(items);
-                        let update = {
-                            let items = items.clone();
-                            let chosen = panel.preset.clone();
-                            move |index: u32| {
-                                chosen.set(index);
-                                let item = index.checked_sub(1).and_then(|i| items.get(i as usize));
-                                clear(&main);
-                                main.append(&picture(
-                                    Some(item.map_or(svg.as_str(), |p| p.svg.as_str())),
-                                    248,
-                                ));
-                                set_status(&image, &status, item.map(|p| p.fit));
-                            }
-                        };
-                        picker.set_selected(panel.preset.get());
-                        update(picker.selected());
-                        picker.connect_selected_notify(move |p| update(p.selected()));
-                        panel.content.append(&label(&dimensions(w, h), "heading"));
-                        panel.content.append(&label(
-                            &format!("{stitches} pontos · {colors} cores"),
-                            "dim-label",
-                        ));
-                        panel
-                            .content
-                            .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-                        let expander = gtk::Expander::new(Some("Comparar todos os bastidores"));
-                        let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
-                        list.set_margin_top(8);
-                        for item in items.iter() {
-                            list.append(&comparison_row(item));
-                        }
-                        let note = label(
-                            "Contorno destacado: limite da área útil. A matriz está centralizada na orientação original; a rotação sugerida não altera o arquivo.",
-                            "caption",
-                        );
-                        note.set_wrap(true);
-                        list.append(&note);
-                        expander.set_child(Some(&list));
-                        expander.set_expanded(panel.compare.get());
-                        let compare = panel.compare.clone();
-                        expander.connect_expanded_notify(move |e| compare.set(e.is_expanded()));
-                        panel.content.append(&expander);
-                        *panel.expander.borrow_mut() = Some(expander);
+        let preview = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        if items.len() > 1 {
+            let navigation = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let previous = super::icon("go-previous-symbolic", "Matriz anterior");
+            let next = super::icon("go-next-symbolic", "Próxima matriz");
+            previous.add_css_class("flat");
+            next.add_css_class("flat");
+            let counter = label("", "dim-label");
+            counter.set_hexpand(true);
+            counter.set_xalign(0.5);
+            navigation.append(&previous);
+            navigation.append(&counter);
+            navigation.append(&next);
+            self.content.append(&navigation);
+
+            let update = {
+                let panel = self.state.clone();
+                let preview = preview.downgrade();
+                // Button handlers hold weak references to their siblings.
+                let counter = counter.downgrade();
+                let previous = previous.downgrade();
+                let next = next.downgrade();
+                move |index: usize| {
+                    let count = panel.current.borrow().len();
+                    if index >= count {
+                        return;
                     }
-                    Err(e) => panel.message(&e),
+                    panel.active.set(index);
+                    if let Some(counter) = counter.upgrade() {
+                        counter.set_text(&format!("{} de {} matrizes", index + 1, count));
+                    }
+                    if let Some(previous) = previous.upgrade() {
+                        previous.set_sensitive(index > 0);
+                    }
+                    if let Some(next) = next.upgrade() {
+                        next.set_sensitive(index + 1 < count);
+                    }
+                    if let Some(preview) = preview.upgrade() {
+                        panel.show_active(&preview);
+                    }
                 }
-            },
-        );
+            };
+            update(active);
+            let update = Rc::new(update);
+            {
+                let update = update.clone();
+                let state = self.state.clone();
+                previous.connect_clicked(move |_| update(state.active.get().saturating_sub(1)));
+            }
+            {
+                let state = self.state.clone();
+                next.connect_clicked(move |_| update(state.active.get().saturating_add(1)));
+            }
+        } else {
+            self.state.show_active(&preview);
+        }
+        self.content.append(&preview);
+        if items.len() > 1 {
+            self.content
+                .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            self.summary(&items);
+        }
     }
 
     fn summary(&self, items: &[SelectionItem]) {
-        self.reset();
         self.content.append(&label(
             &format!("{} matrizes selecionadas", items.len()),
             "heading",
@@ -346,6 +319,132 @@ impl Inspector {
     }
 }
 
+impl PreviewState {
+    fn show_active(self: &Rc<Self>, preview: &gtk::Box) {
+        let request_id = self.generation.get() + 1;
+        self.generation.set(request_id);
+        self.expander.borrow_mut().take();
+        clear(preview);
+        let Some(item) = self.current.borrow().get(self.active.get()).cloned() else {
+            return;
+        };
+        let filename = label(&name(&item.path), "heading");
+        filename.set_wrap(true);
+        preview.append(&filename);
+        if item.invalid || item.metadata.is_none() {
+            let hint = label(
+                if item.invalid {
+                    "Arquivo inválido."
+                } else {
+                    "Este formato ainda não possui leitor de geometria."
+                },
+                "dim-label",
+            );
+            hint.set_wrap(true);
+            preview.append(&hint);
+            return;
+        }
+        let path = item.path.clone();
+        let panel = self.clone();
+        let preview = preview.clone();
+        let loading = label("Carregando matriz…", "dim-label");
+        preview.append(&loading);
+        work(
+            move || {
+                result((|| {
+                    let d = Design::read(&path)?;
+                    let (w, h) = d.checked_dimensions();
+                    let previews = BP1530L.map(|hoop| {
+                        let fit = hoop.fit(w, h);
+                        Preview {
+                            hoop,
+                            fit,
+                            svg: d.hoop_svg(hoop, fit),
+                        }
+                    });
+                    Ok((w, h, d.stitches, d.colors, d.svg(), previews))
+                })())
+            },
+            move |out| {
+                if panel.generation.get() != request_id {
+                    return;
+                }
+                match out {
+                    Ok((w, h, stitches, colors, svg, items)) => {
+                        preview.remove(&loading);
+                        preview.append(&label("Bastidor · BP1530L", "dim-label"));
+                        let names = std::iter::once("Sem bastidor".to_owned())
+                            .chain(BP1530L.into_iter().map(hoop_name))
+                            .collect::<Vec<_>>();
+                        let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
+                        let picker = gtk::DropDown::from_strings(&refs);
+                        picker.set_hexpand(true);
+                        preview.append(&picker);
+
+                        let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                        preview.append(&main);
+                        let line = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+                        let image = gtk::Image::new();
+                        let status = label("", "");
+                        status.set_wrap(true);
+                        line.append(&image);
+                        line.append(&status);
+                        preview.append(&line);
+                        let items = Rc::new(items);
+                        let update = {
+                            let items = items.clone();
+                            let chosen = panel.preset.clone();
+                            move |index: u32| {
+                                chosen.set(index);
+                                let item = index.checked_sub(1).and_then(|i| items.get(i as usize));
+                                clear(&main);
+                                main.append(&picture(
+                                    Some(item.map_or(svg.as_str(), |p| p.svg.as_str())),
+                                    248,
+                                ));
+                                set_status(&image, &status, item.map(|p| p.fit));
+                            }
+                        };
+                        picker.set_selected(panel.preset.get());
+                        update(picker.selected());
+                        picker.connect_selected_notify(move |p| update(p.selected()));
+                        preview.append(&label(&dimensions(w, h), "heading"));
+                        preview.append(&label(
+                            &format!("{stitches} pontos · {colors} cores"),
+                            "dim-label",
+                        ));
+                        preview.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+                        let expander = gtk::Expander::new(Some("Comparar todos os bastidores"));
+                        let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
+                        list.set_margin_top(8);
+                        for item in items.iter() {
+                            list.append(&comparison_row(item));
+                        }
+                        let note = label(
+                            "Contorno destacado: limite da área útil. A matriz está centralizada na orientação original; a rotação sugerida não altera o arquivo.",
+                            "caption",
+                        );
+                        note.set_wrap(true);
+                        list.append(&note);
+                        expander.set_child(Some(&list));
+                        expander.set_expanded(panel.compare.get());
+                        let compare = panel.compare.clone();
+                        expander.connect_expanded_notify(move |e| compare.set(e.is_expanded()));
+                        preview.append(&expander);
+                        *panel.expander.borrow_mut() = Some(expander);
+                    }
+                    Err(e) => {
+                        preview.remove(&loading);
+                        let hint = label(&e, "dim-label");
+                        hint.set_wrap(true);
+                        preview.append(&hint);
+                    }
+                }
+            },
+        );
+    }
+}
+
 impl Ui {
     pub(super) fn sync_inspector(&self) {
         let items = {
@@ -370,8 +469,8 @@ impl Ui {
             .select(items, self.inspector_toggle.is_active());
     }
     pub(super) fn inspect_hoops(&self) {
-        if self.grid.selected_children().len() != 1 {
-            self.report("Selecione uma única matriz para comparar bastidores.");
+        if self.grid.selected_children().is_empty() {
+            self.report("Selecione uma matriz para comparar bastidores.");
             return;
         }
         self.inspector_toggle.set_active(true);
@@ -388,5 +487,25 @@ impl Ui {
             self.grid.select_child(&child);
             self.inspect_hoops();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn item(path: &str) -> SelectionItem {
+        SelectionItem {
+            path: path.into(),
+            metadata: None,
+            invalid: false,
+        }
+    }
+    #[test]
+    fn keeps_active_document_when_selection_changes() {
+        let old = vec![item("a"), item("b"), item("c")];
+        assert_eq!(retained_index(&old, 1, &[item("b"), item("c")]), 0);
+        assert_eq!(retained_index(&old, 2, &[item("a"), item("b")]), 1);
+        assert_eq!(retained_index(&old, 2, &[]), 0);
+        assert_eq!(retained_index(&[], 0, &old), 0);
     }
 }
