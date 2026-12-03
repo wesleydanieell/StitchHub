@@ -670,7 +670,15 @@ impl PreviewState {
                             }
                         })
                         .collect::<Vec<_>>();
-                    Ok((w, h, d.stitches, d.colors, d.svg(), previews))
+                    Ok((
+                        w,
+                        h,
+                        d.stitches,
+                        d.colors,
+                        d.custom_colors,
+                        d.svg(),
+                        previews,
+                    ))
                 })()
             },
             move |out| {
@@ -678,7 +686,7 @@ impl PreviewState {
                     return;
                 }
                 match out {
-                    Ok((w, h, stitches, colors, svg, items)) => {
+                    Ok((w, h, stitches, colors, custom_colors, svg, items)) => {
                         preview.remove(&loading);
                         let title = label(profile.name(), "dim-label");
                         title.set_wrap(true);
@@ -777,6 +785,14 @@ impl PreviewState {
                             &format!("{stitches} pontos · {colors} cores"),
                             "dim-label",
                         ));
+                        let color_source = if custom_colors == 0 {
+                            "Cores: paleta PEC".to_owned()
+                        } else if custom_colors == colors {
+                            "Cores: RGB original do PES".to_owned()
+                        } else {
+                            format!("Cores: {custom_colors} de {colors} blocos com RGB original")
+                        };
+                        preview.append(&label(&color_source, "caption"));
                         let time = label(
                             &timing.map_or_else(
                                 || "Tempo estimado: configure a máquina de destino".into(),

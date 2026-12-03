@@ -4,6 +4,7 @@ mod discovery;
 mod hoops;
 mod library;
 mod pec;
+mod pes_colors;
 mod queue;
 mod timing;
 mod ui;

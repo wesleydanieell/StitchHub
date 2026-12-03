@@ -1,5 +1,5 @@
 // PEC layout reference: EmbroidePy/pyembroidery PecReader.py.
-// Thread RGB values are the standard PEC chart (approximate for custom PES threads).
+// PES custom RGB values take precedence; PEC chart is the fallback.
 use std::fmt::Write as _;
 use std::io::Read;
 use std::path::Path;
@@ -39,6 +39,7 @@ pub struct Design {
     pub width: u16,
     pub height: u16,
     pub colors: usize,
+    pub custom_colors: usize,
     pub stitches: usize,
     pub jumps: usize,
     pub trims: usize,
@@ -224,7 +225,11 @@ fn decode_mode(data: &[u8], record: bool) -> Result<Design> {
     } else {
         usize::from(p[48]) + 1
     };
-    let palette = &p[49..49 + colors];
+    let (palette, custom_colors) = crate::pes_colors::map(
+        &crate::pes_colors::chart(data).unwrap_or_default(),
+        &p[49..49 + colors],
+        &PALETTE,
+    );
     let block_len = u32::from_le_bytes([p[514], p[515], p[516], 0]) as usize;
     let end = 512usize
         .checked_add(block_len)
@@ -234,6 +239,7 @@ fn decode_mode(data: &[u8], record: bool) -> Result<Design> {
         width,
         height,
         colors,
+        custom_colors,
         stitches: 0,
         jumps: 0,
         trims: 0,
@@ -242,12 +248,7 @@ fn decode_mode(data: &[u8], record: bool) -> Result<Design> {
     };
     let (mut x, mut y, mut cursor, mut color) = (0i32, 0i32, 0usize, 0usize);
     let mut path = Vec::new();
-    let rgb = |i: usize| {
-        palette
-            .get(i)
-            .map(|v| PALETTE[usize::from(*v) % PALETTE.len()])
-            .unwrap_or(0x222222)
-    };
+    let rgb = |i: usize| palette.get(i).copied().unwrap_or(0x222222);
     let mut ended = false;
     while cursor < stream.len() {
         if record && design.sequence.len() >= 2_000_000 {
@@ -353,6 +354,7 @@ mod tests {
             width: 100,
             height: 100,
             colors: 1,
+            custom_colors: 0,
             stitches: 1,
             jumps: 0,
             trims: 0,
@@ -369,6 +371,7 @@ mod tests {
             width: 100,
             height: 100,
             colors: 1,
+            custom_colors: 0,
             stitches: 1,
             jumps: 0,
             trims: 0,
@@ -429,6 +432,60 @@ mod tests {
         assert!(decode(&fixture(&[0x80])).is_err());
         assert!(decode(&fixture(&[1, 2])).is_err());
         assert!(decode(&fixture(&[0xff])[..530]).is_err());
+    }
+    fn custom_fixture(version: &[u8; 8], before: usize, after: usize, hoop: bool) -> Vec<u8> {
+        let mut header = version.to_vec();
+        header.extend([0; 4]);
+        header.extend([0; 4]);
+        // Nonempty metadata strings ensure length prefixes are respected.
+        header.extend([3, b'a', b'b', b'c', 0, 0, 0, 0]);
+        if hoop {
+            header.extend([0; 14]);
+            header.extend([1, b'h']);
+        }
+        header.extend(vec![0; before]);
+        header.extend([2, b'i', b'm']);
+        header.extend(vec![0; after]);
+        header.extend([0; 6]);
+        header.extend(2u16.to_le_bytes());
+        for rgb in [[0x12, 0x34, 0x56], [0xab, 0xcd, 0xef]] {
+            header.extend([1, b'1']);
+            header.extend(rgb);
+            header.extend([0; 5]);
+            header.extend([1, b'd', 1, b'b', 1, b'c']);
+        }
+        let offset = header.len() as u32;
+        header[8..12].copy_from_slice(&offset.to_le_bytes());
+        header.extend(&fixture(&[1, 2, 0xfe, 0xb0, 1, 3, 4, 0xff])[8..]);
+        header
+    }
+
+    #[test]
+    fn custom_pes_charts_feed_preview_and_simulation() {
+        for (version, before, after, hoop) in [
+            (b"#PES0050", 24, 24, false),
+            (b"#PES0055", 24, 24, false),
+            (b"#PES0056", 24, 24, false),
+            (b"#PES0060", 36, 24, false),
+            (b"#PES0070", 36, 24, false),
+            (b"#PES0080", 38, 26, false),
+            (b"#PES0090", 30, 34, true),
+            (b"#PES0100", 38, 34, true),
+        ] {
+            let data = custom_fixture(version, before, after, hoop);
+            let d = decode_simulation(&data).unwrap();
+            assert_eq!(d.custom_colors, 2);
+            assert!(d.svg().contains("#123456"));
+            assert!(d.svg().contains("#abcdef"));
+            assert_eq!(d.sequence[0].color, 0x123456);
+            assert_eq!(d.sequence[2].color, 0xabcdef);
+            let mut invalid = data;
+            // Corrupt metadata length without affecting PEC offset.
+            invalid[16] = 255;
+            let d = decode(&invalid).unwrap();
+            assert_eq!(d.custom_colors, 0);
+            assert!(d.svg().contains("#ed171f"));
+        }
     }
     #[test]
     fn pes_uses_embedded_offset() {
