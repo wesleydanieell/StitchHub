@@ -65,44 +65,41 @@ impl Design {
         use crate::hoops::Fit;
         let (left, top, right, bottom) = self.bounds();
         let (w, h) = self.checked_dimensions();
-        let rotated = fit == Fit::Rotated;
-        let (w, h) = if rotated { (h, w) } else { (w, h) };
+        // Preserve the original orientation; rotation is advice, not an edit.
+        let overflows = fit != Fit::Fits;
         let scale =
             (216.0 / f64::from(w.max(hoop.width))).min(216.0 / f64::from(h.max(hoop.height)));
         let hw = f64::from(hoop.width) * scale;
         let hh = f64::from(hoop.height) * scale;
-        let border = if fit == Fit::TooLarge {
-            "#c01c28"
-        } else {
-            "#777777"
-        };
+        let border = if overflows { "#c01c28" } else { "#26744e" };
+        let hx = 128. - hw / 2.;
+        let hy = 128. - hh / 2.;
         let mut svg = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\" viewBox=\"0 0 256 256\"><rect x=\"{:.2}\" y=\"{:.2}\" width=\"{hw:.2}\" height=\"{hh:.2}\" rx=\"2\" fill=\"#f3f0e8\" stroke=\"{border}\" stroke-width=\"1.5\" stroke-dasharray=\"4 3\"/>",
-            128. - hw / 2.,
-            128. - hh / 2.
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\" viewBox=\"0 0 256 256\"><rect width=\"256\" height=\"256\" rx=\"8\" fill=\"#d2d0cb\"/><rect x=\"{hx:.2}\" y=\"{hy:.2}\" width=\"{hw:.2}\" height=\"{hh:.2}\" fill=\"#f3f0e8\"/>"
         );
         let cx = (f64::from(left) + f64::from(right)) / 2.;
         let cy = (f64::from(top) + f64::from(bottom)) / 2.;
         self.write_paths(&mut svg, |x, y| {
             let (x, y) = (f64::from(x) - cx, f64::from(y) - cy);
-            let (x, y) = if rotated { (-y, x) } else { (x, y) };
             (128. + x * scale, 128. + y * scale)
         });
-        // Outline of the effective design bounds; this also exposes declared
-        // dimensions that exceed the drawn stitches.
-        let dw = f64::from(w) * scale;
-        let dh = f64::from(h) * scale;
+        // Draw the hoop boundary above the stitches so its actual limit
+        // remains visible even when a design crosses it. The translucent
+        // outer band is a visual cue, not additional usable area.
         let _ = write!(
             svg,
-            "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{dw:.2}\" height=\"{dh:.2}\" fill=\"none\" stroke=\"{}\" stroke-width=\"0.75\" opacity=\"0.7\"/>",
-            128. - dw / 2.,
-            128. - dh / 2.,
-            if fit == Fit::TooLarge {
-                "#c01c28"
-            } else {
-                "#777777"
-            }
+            "<rect x=\"{hx:.2}\" y=\"{hy:.2}\" width=\"{hw:.2}\" height=\"{hh:.2}\" fill=\"none\" stroke=\"{border}\" stroke-width=\"7\" opacity=\"0.20\"/><rect x=\"{hx:.2}\" y=\"{hy:.2}\" width=\"{hw:.2}\" height=\"{hh:.2}\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"3.5\"/><rect x=\"{hx:.2}\" y=\"{hy:.2}\" width=\"{hw:.2}\" height=\"{hh:.2}\" fill=\"none\" stroke=\"{border}\" stroke-width=\"2\" stroke-dasharray=\"6 2\"/>"
         );
+        if overflows {
+            let dw = f64::from(w) * scale;
+            let dh = f64::from(h) * scale;
+            let _ = write!(
+                svg,
+                "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{dw:.2}\" height=\"{dh:.2}\" fill=\"none\" stroke=\"#c01c28\" stroke-width=\"0.75\" opacity=\"0.8\"/>",
+                128. - dw / 2.,
+                128. - dh / 2.
+            );
+        }
         svg.push_str("</svg>");
         svg
     }
@@ -311,6 +308,21 @@ mod tests {
         let svg = d.hoop_svg(BP1530L[1], Fit::Rotated);
         assert!(svg.contains("#123456"));
         assert!(svg.contains("stroke-dasharray"));
+        assert!(svg.contains("#c01c28")); // Original orientation still overflows.
+        let fitting = Design {
+            width: 100,
+            height: 100,
+            colors: 1,
+            stitches: 1,
+            jumps: 0,
+            trims: 0,
+            paths: vec![(0x123456, vec![(0, 0), (800, 600)])],
+        };
+        let (w, h) = fitting.checked_dimensions();
+        let svg = fitting.hoop_svg(BP1530L[0], BP1530L[0].fit(w, h));
+        assert!(svg.contains("#26744e"));
+        assert!(svg.contains("stroke-width=\"7\""));
+        assert!(!svg.contains("#c01c28"));
         assert!(d.hoop_svg(BP1530L[0], Fit::TooLarge).contains("#c01c28"));
     }
 

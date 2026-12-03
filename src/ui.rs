@@ -772,8 +772,7 @@ impl Ui {
                     let p = pop.clone();
                     action.connect_clicked(move |_| {
                         p.popdown();
-                        u.inspector_toggle.set_active(true);
-                        u.inspector.select(vec![path.clone()]);
+                        u.inspect_path(&path);
                     });
                     pop.set_child(Some(&action));
                     pop.connect_closed(|p| p.unparent());
@@ -1507,6 +1506,8 @@ fn build(app: &adw::Application) {
     workspace.set_resize_start_child(true);
     workspace.set_resize_end_child(false);
     workspace.set_shrink_end_child(false);
+    // Keep the layout stable as selection changes. Restore the last width
+    // when the inspector is manually reopened.
     workspace.add_tick_callback(|split, _| {
         if split.width() > 400 {
             split.set_position(split.width() - 305);
@@ -1515,6 +1516,27 @@ fn build(app: &adw::Application) {
             glib::ControlFlow::Continue
         }
     });
+    {
+        let weak = workspace.downgrade();
+        let width = Rc::new(std::cell::Cell::new(305));
+        inspector.widget.connect_visible_notify(move |widget| {
+            if let Some(split) = weak.upgrade() {
+                if widget.is_visible() {
+                    let width = width.get();
+                    split.add_tick_callback(move |split, _| {
+                        if split.width() > 400 {
+                            split.set_position((split.width() - width).max(0));
+                            glib::ControlFlow::Break
+                        } else {
+                            glib::ControlFlow::Continue
+                        }
+                    });
+                } else if widget.width() > 0 {
+                    width.set(widget.width());
+                }
+            }
+        });
+    }
     right.set_start_child(Some(&workspace));
     let queue = gtk::Box::new(gtk::Orientation::Vertical, 8);
     queue.add_css_class("queue-panel");
@@ -1888,21 +1910,14 @@ fn build(app: &adw::Application) {
     }
     {
         let u = ui.clone();
-        inspector_toggle.connect_toggled(move |button| {
-            u.inspector.widget.set_visible(button.is_active());
-            if button.is_active() {
-                u.inspector.select(u.selected());
-            }
-        });
+        inspector_toggle.connect_toggled(move |_| u.sync_inspector());
     }
     {
         let u = ui.clone();
         ui.grid.connect_selected_children_changed(move |_| {
             let u = u.clone();
             glib::idle_add_local_once(move || {
-                if u.inspector_toggle.is_active() {
-                    u.inspector.select(u.selected());
-                }
+                u.sync_inspector();
             });
         });
     }
