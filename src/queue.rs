@@ -159,6 +159,33 @@ impl Queue {
     }
 
     pub fn reorder(&mut self, ids: &[i64], direction: i32) -> Result<()> {
+        self.reorder_pending(ids, |order| {
+            if direction < 0 {
+                for i in 1..order.len() {
+                    if ids.contains(&order[i]) && !ids.contains(&order[i - 1]) {
+                        order.swap(i, i - 1);
+                    }
+                }
+            } else {
+                for i in (0..order.len().saturating_sub(1)).rev() {
+                    if ids.contains(&order[i]) && !ids.contains(&order[i + 1]) {
+                        order.swap(i, i + 1);
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub fn reorder_relative(&mut self, ids: &[i64], target: i64, after: bool) -> Result<()> {
+        self.reorder_pending(ids, |order| move_group(order, ids, target, after))
+    }
+
+    fn reorder_pending(
+        &mut self,
+        ids: &[i64],
+        update: impl FnOnce(&mut Vec<i64>) -> Result<()>,
+    ) -> Result<()> {
         let tx = self.db.transaction()?;
         let (positions, mut order): (Vec<i64>, Vec<i64>) = {
             let mut stmt = tx.prepare(
@@ -172,19 +199,10 @@ impl Queue {
         if ids.iter().any(|id| !order.contains(id)) {
             return Err("Only pending jobs can be reordered".into());
         }
-        if direction < 0 {
-            for i in 1..order.len() {
-                if ids.contains(&order[i]) && !ids.contains(&order[i - 1]) {
-                    order.swap(i, i - 1);
-                }
-            }
-        } else {
-            for i in (0..order.len().saturating_sub(1)).rev() {
-                if ids.contains(&order[i]) && !ids.contains(&order[i + 1]) {
-                    order.swap(i, i + 1);
-                }
-            }
+        if ids.is_empty() {
+            return Err("Select pending jobs to reorder".into());
         }
+        update(&mut order)?;
         for (position, id) in positions.into_iter().zip(order.iter()) {
             tx.execute(
                 "UPDATE jobs SET position=?1 WHERE id=?2",
@@ -264,6 +282,24 @@ fn initialize(db: &Connection) -> Result<()> {
     if !has_position {
         db.execute_batch("BEGIN; ALTER TABLE jobs ADD COLUMN position INTEGER NOT NULL DEFAULT 0; UPDATE jobs SET position=id; COMMIT;")?;
     }
+    Ok(())
+}
+
+fn move_group(order: &mut Vec<i64>, ids: &[i64], target: i64, after: bool) -> Result<()> {
+    if !order.contains(&target) {
+        return Err("Drop next to a pending job".into());
+    }
+    if ids.contains(&target) {
+        return Ok(());
+    }
+    let group = order
+        .iter()
+        .copied()
+        .filter(|id| ids.contains(id))
+        .collect::<Vec<_>>();
+    order.retain(|id| !ids.contains(id));
+    let index = order.iter().position(|id| *id == target).unwrap() + usize::from(after);
+    order.splice(index..index, group);
     Ok(())
 }
 
@@ -524,6 +560,41 @@ mod tests {
         assert!(q.reorder(&[c], -1).is_err());
         q.remove_many(&[a, b]).unwrap();
         assert_eq!(order(&q), vec![c]);
+    }
+
+    #[test]
+    fn relative_move_preserves_group_order_and_nonpending_positions() {
+        let db = database();
+        let ids = (0..5)
+            .map(|i| insert(&db, "host", "machine", &format!("{i}.pes"), b"snapshot").unwrap())
+            .collect::<Vec<_>>();
+        db.execute("UPDATE jobs SET state='confirmed' WHERE id=?1", [ids[2]])
+            .unwrap();
+        let mut q = Queue {
+            db,
+            _lock: File::open("/dev/null").unwrap(),
+        };
+        let read = |q: &Queue| {
+            let mut stmt =
+                q.db.prepare("SELECT id FROM jobs ORDER BY position,id")
+                    .unwrap();
+            stmt.query_map([], |r| r.get::<_, i64>(0))
+                .unwrap()
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        q.reorder_relative(&[ids[4], ids[1]], ids[0], false)
+            .unwrap();
+        assert_eq!(read(&q), vec![ids[1], ids[4], ids[2], ids[0], ids[3]]);
+        q.reorder_relative(&[ids[1], ids[4]], ids[3], true).unwrap();
+        let expected = vec![ids[0], ids[3], ids[2], ids[1], ids[4]];
+        assert_eq!(read(&q), expected);
+        assert!(q.reorder_relative(&[ids[0]], ids[2], false).is_err());
+        assert!(q.reorder_relative(&[ids[2]], ids[0], false).is_err());
+        assert!(q.reorder_relative(&[ids[0], 999], ids[3], true).is_err());
+        q.reorder_relative(&[ids[0], ids[3]], ids[0], false)
+            .unwrap();
+        assert_eq!(read(&q), expected);
     }
 
     #[test]
