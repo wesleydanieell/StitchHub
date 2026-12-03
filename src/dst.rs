@@ -38,10 +38,6 @@ fn thread_chart(header: &[u8]) -> Vec<Option<u32>> {
         .collect()
 }
 
-const ILLUSTRATIVE: [u32; 8] = [
-    0x2864ad, 0xc23d43, 0x258353, 0x9263bc, 0xd58a23, 0x238f9b, 0xb85d96, 0x60584e,
-];
-
 pub(crate) fn decode(data: &[u8], record: bool) -> Result<Design> {
     let header = data.get(..512).ok_or("Truncated DST header")?;
     if !header.starts_with(b"LA:") {
@@ -53,7 +49,7 @@ pub(crate) fn decode(data: &[u8], record: bool) -> Result<Design> {
             .get(block)
             .copied()
             .flatten()
-            .unwrap_or(ILLUSTRATIVE[block % ILLUSTRATIVE.len()])
+            .unwrap_or(crate::design_builder::illustrative_color(block))
     };
     let mut builder = Builder::new(rgb(0), record);
     for bytes in data[512..].as_chunks::<3>().0 {

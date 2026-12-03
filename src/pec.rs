@@ -71,6 +71,7 @@ impl Design {
         {
             Some("dst") => crate::dst::decode(&data, record),
             Some("jef") => crate::jef::decode(&data, record),
+            Some("exp") => crate::exp::decode(&data, record),
             _ => decode_mode(&data, record),
         }
     }

@@ -2,6 +2,13 @@
 use crate::pec::{Command, Design, Step};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+pub(crate) fn illustrative_color(block: usize) -> u32 {
+    const COLORS: [u32; 8] = [
+        0x2864ad, 0xc23d43, 0x258353, 0x9263bc, 0xd58a23, 0x238f9b, 0xb85d96, 0x60584e,
+    ];
+    COLORS[block % COLORS.len()]
+}
+
 pub(crate) struct Builder {
     design: Design,
     position: (i32, i32),
