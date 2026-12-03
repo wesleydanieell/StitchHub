@@ -97,8 +97,10 @@ Saved devices, active devices and the selected destination are independent.
 Discovery lists compatible devices without automatically selecting them.
 Manual verification or Connect registers/selects an identity; Disconnect
 only removes it from the active set. Firmware and embroidery area are
-cached from successful diagnostics. The status indicates the last
-verification, not a continuous connection or socket. Existing jobs
+cached from successful diagnostics. On startup and after switching the destination, the selected machine is
+checked asynchronously. The card shows a spinner, a green success icon or
+a red unavailable icon. Status reflects the last verification, not a
+continuous connection or socket. Existing jobs
 retain their original machine identity and are not reassigned by switching
 the card.
 
@@ -117,7 +119,14 @@ a compatible machine successfully. Drag/drop and full UI queue flow need manual
 validation; no new uploads were initiated in this implementation session.
 No automatic directory watching, queue drag-reordering, live individual
 transfer progress, advanced filters, detailed inspector or virtualized grid
-yet. The full folder tree is reconstructed when navigating to a directory.
+yet. The folder tree is reconstructed when navigating to a directory. It shows
+folders by default, with separate folder/file icons, lazy expansion and
+current-folder highlighting. Settings below the machine card allow showing
+files and hidden items; preferences persist locally. Click any breadcrumb
+to navigate, or Ctrl+L to edit the path. Grid/list, sorting and zoom are in
+a single view menu beside search. Shortcuts: Ctrl+scroll or Ctrl+plus/minus
+for thumbnail size, Ctrl+A to select, Ctrl+F to search, F5 to refresh,
+Ctrl+Enter to enqueue. No transfer is triggered by these view controls.
 
 ## Local design library
 
@@ -191,5 +200,9 @@ machine before manually permitting a retry in the queue.
   through AT-SPI and the management window opened. The latest hardware
   diagnostic timed out, so new metadata and multi-machine physical
   behavior have not been validated.
+- Refined tree, breadcrumbs, consolidated view menu and preferences. Startup
+  diagnostics verified the registered BP1530L and displayed 160 x 260 mm,
+  firmware 1.73. A local test directory was opened and five
+  designs rendered. 29 tests passed; no upload attempted in this session.
 - Next: validate UI interactions, improve discovery reliability and large
   library performance, add inspector and live queue progress.
