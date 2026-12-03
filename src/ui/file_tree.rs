@@ -25,7 +25,8 @@ fn children(
             continue;
         }
         let kind = entry.file_type()?;
-        if kind.is_dir() || show_files && kind.is_file() {
+        if kind.is_dir() || show_files && kind.is_file() && crate::library::supported(&entry.path())
+        {
             nodes.push(Node {
                 path: entry.path(),
                 directory: kind.is_dir(),
@@ -174,10 +175,7 @@ impl Ui {
             } else {
                 if let Some(c) = &scope {
                     if let Some(parent) = p.parent() {
-                        if !p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                            e.eq_ignore_ascii_case("pes") || e.eq_ignore_ascii_case("pec")
-                        }) {
-                            u.report("A grade exibe matrizes PES e PEC.");
+                        if !crate::library::supported(&p) {
                             return;
                         }
                         u.state.borrow_mut().pending_file = Some(p.clone());
@@ -313,15 +311,17 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         std::fs::create_dir(dir.join("folder")).unwrap();
         std::fs::write(dir.join("a.pes"), b"x").unwrap();
+        std::fs::write(dir.join("a.pxf"), b"x").unwrap();
+        std::fs::write(dir.join("a.pdf"), b"x").unwrap();
         std::fs::create_dir(dir.join(".hidden")).unwrap();
         let only = children(&dir, false, false, &dir).unwrap();
         assert_eq!(only.len(), 1);
         assert!(only[0].directory);
         let all = children(&dir, true, false, &dir).unwrap();
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 3);
         assert!(all[0].directory);
         assert!(!all[1].directory);
-        assert_eq!(children(&dir, true, true, &dir).unwrap().len(), 3);
+        assert_eq!(children(&dir, true, true, &dir).unwrap().len(), 4);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

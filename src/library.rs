@@ -1,11 +1,12 @@
 use crate::pec::Design;
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, params};
 use std::fs::{self, Metadata};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const DECODER_VERSION: i64 = 1;
+static SCAN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug)]
 pub struct Entry {
@@ -20,6 +21,17 @@ pub struct Entry {
 
 impl Entry {
     pub fn read(path: std::path::PathBuf) -> Self {
+        if !preview_supported(&path) {
+            return Self {
+                path,
+                width: 0,
+                height: 0,
+                stitches: 0,
+                colors: 0,
+                preview: None,
+                error: None,
+            };
+        }
         match Design::read(&path) {
             Ok(d) => Self {
                 path,
@@ -86,6 +98,11 @@ impl Library {
 
     fn new(mut db: Connection) -> Result<Self> {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version >= 1 {
+            return Ok(Self { db });
+        }
+        let _: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS designs (
@@ -96,8 +113,7 @@ impl Library {
             PRIMARY KEY(root,path)
         );
         CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY);
-        INSERT OR IGNORE INTO roots(path) SELECT DISTINCT root FROM designs;
-        CREATE TEMP TABLE IF NOT EXISTS seen(path TEXT PRIMARY KEY);",
+        INSERT OR IGNORE INTO roots(path) SELECT DISTINCT root FROM designs;",
         )?;
         let named: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('roots') WHERE name='name')",
@@ -107,30 +123,53 @@ impl Library {
         if !named {
             tx.execute_batch("ALTER TABLE roots ADD COLUMN name TEXT NOT NULL DEFAULT '';")?;
         }
+        tx.pragma_update(None, "user_version", 1)?;
         tx.commit()?;
         Ok(Self { db })
     }
 
     pub fn scan(&mut self, root: &Path) -> Result<Scan> {
-        self.scan_named(root, None)
+        let path = root.canonicalize()?;
+        if !path.is_dir() {
+            return Err("Library root must be a directory".into());
+        }
+        self.db.execute(
+            "INSERT OR IGNORE INTO roots(path) VALUES (?1)",
+            [utf8(&path)?],
+        )?;
+        self.scan_registered(&path)
     }
 
-    pub fn register(&mut self, root: &Path, name: &str) -> Result<Scan> {
+    // Registering a collection is independent of walking or decoding its files.
+    pub fn register(&mut self, root: &Path, name: &str) -> Result<PathBuf> {
         let name = name.trim();
         if name.is_empty() {
             return Err("Informe um nome para a biblioteca".into());
         }
-        self.scan_named(root, Some(name))
+        let path = root.canonicalize()?;
+        if !path.is_dir() {
+            return Err("Library root must be a directory".into());
+        }
+        self.db.execute("INSERT INTO roots(path,name) VALUES (?1,?2) ON CONFLICT(path) DO UPDATE SET name=excluded.name",params![utf8(&path)?,name])?;
+        Ok(path)
     }
 
-    fn scan_named(&mut self, root: &Path, name: Option<&str>) -> Result<Scan> {
+    pub fn scan_registered(&mut self, root: &Path) -> Result<Scan> {
+        let _guard = SCAN_LOCK
+            .lock()
+            .map_err(|_| "Library indexing lock poisoned")?;
         let root = root.canonicalize()?;
         if !root.is_dir() {
             return Err("Library root must be a directory".into());
         }
         let key = utf8(&root)?;
-        let tx = self.db.transaction()?;
-        tx.execute("DELETE FROM seen", [])?;
+        // Stage expensive filesystem and decoding work in connection-local tables.
+        // The persistent catalog remains readable and writable during this phase.
+        self.db.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS seen(path TEXT PRIMARY KEY);
+            CREATE TEMP TABLE IF NOT EXISTS staged AS SELECT * FROM designs WHERE 0;
+            DELETE FROM seen; DELETE FROM staged;",
+        )?;
         let mut result = Scan::default();
         let mut pending = vec![root.clone()];
         while let Some(dir) = pending.pop() {
@@ -141,21 +180,28 @@ impl Library {
                     pending.push(entry.path());
                 } else if ty.is_file() && supported(&entry.path()) {
                     let path = entry.path();
-                    let relative = path.strip_prefix(&root)?;
-                    let name = utf8(relative)?;
-                    tx.execute("INSERT INTO seen VALUES (?1)", [name])?;
-                    index(&tx, key, name, &path, &entry.metadata()?, &mut result)?;
+                    let name = utf8(path.strip_prefix(&root)?)?;
+                    self.db.execute("INSERT INTO seen VALUES (?1)", [name])?;
+                    index(&self.db, key, name, &path, &entry.metadata()?, &mut result)?;
                 }
             }
         }
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let registered: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM roots WHERE path=?1)",
+            [key],
+            |r| r.get(0),
+        )?;
+        if !registered {
+            return Err("Library was removed during indexing".into());
+        }
+        tx.execute("INSERT OR REPLACE INTO designs SELECT * FROM staged", [])?;
         result.removed = tx.execute(
             "DELETE FROM designs WHERE root=?1 AND path NOT IN (SELECT path FROM seen)",
             [key],
         )?;
-        tx.execute("INSERT OR IGNORE INTO roots(path) VALUES (?1)", [key])?;
-        if let Some(name) = name {
-            tx.execute("UPDATE roots SET name=?1 WHERE path=?2", params![name, key])?;
-        }
         tx.commit()?;
         Ok(result)
     }
@@ -248,6 +294,8 @@ impl Library {
             let error: Option<String> = row.get(7)?;
             if let Some(error) = error {
                 println!("{root}/{path}\t{size} bytes\tinvalid: {error}");
+            } else if !preview_supported(Path::new(&path)) {
+                println!("{root}/{path}\t{size} bytes\tpreview not supported");
             } else {
                 let width: i64 = row.get(3)?;
                 let height: i64 = row.get(4)?;
@@ -269,7 +317,53 @@ fn utf8(path: &Path) -> Result<&str> {
         .ok_or_else(|| "Non-UTF-8 library path is not supported".into())
 }
 
-fn supported(path: &Path) -> bool {
+pub(crate) fn supported(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "pes"
+                | "pec"
+                | "pxf"
+                | "jef"
+                | "jef+"
+                | "jpx"
+                | "dst"
+                | "exp"
+                | "vp3"
+                | "vp4"
+                | "vip"
+                | "hus"
+                | "xxx"
+                | "emb"
+                | "art"
+                | "ofm"
+                | "jan"
+                | "be"
+                | "pcs"
+                | "pcd"
+                | "pcq"
+                | "pcm"
+                | "sew"
+                | "shv"
+                | "phc"
+                | "dsb"
+                | "dsz"
+                | "u01"
+                | "u02"
+                | "tbf"
+                | "tap"
+                | "ksm"
+                | "emd"
+                | "csd"
+                | "10o"
+                | "zsk"
+                | "sst"
+                | "pen"
+                | "eof"
+        )
+    })
+}
+pub(crate) fn preview_supported(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("pes") || e.eq_ignore_ascii_case("pec"))
@@ -280,7 +374,7 @@ fn signature(m: &Metadata) -> (i64, i64, i64) {
 }
 
 fn index(
-    tx: &Transaction<'_>,
+    db: &Connection,
     root: &str,
     name: &str,
     path: &Path,
@@ -288,30 +382,31 @@ fn index(
     scan: &mut Scan,
 ) -> Result<()> {
     let (size, mtime, nanos) = signature(metadata);
-    let unchanged:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM designs WHERE root=?1 AND path=?2 AND size=?3 AND modified=?4 AND nanos=?5 AND version=?6)",
+    let unchanged:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM designs WHERE root=?1 AND path=?2 AND size=?3 AND modified=?4 AND nanos=?5 AND version=?6)",
         params![root,name,size,mtime,nanos,DECODER_VERSION],|row|row.get(0))?;
     if unchanged {
         scan.unchanged += 1;
         return Ok(());
     }
-    let decoded = Design::read(path);
+    let decoded = preview_supported(path).then(|| Design::read(path));
     if signature(&fs::symlink_metadata(path)?) != (size, mtime, nanos) {
         return Err(format!("File changed during scan: {name}; retry").into());
     }
-    tx.execute(
-        "DELETE FROM designs WHERE root=?1 AND path=?2",
-        params![root, name],
-    )?;
+
     match decoded {
-        Ok(d) => {
-            tx.execute("INSERT INTO designs(root,path,size,modified,nanos,version,width,height,stitches,colors,jumps,trims,preview)
+        None => {
+            db.execute("INSERT INTO staged(root,path,size,modified,nanos,version) VALUES (?1,?2,?3,?4,?5,?6)",params![root,name,size,mtime,nanos,DECODER_VERSION])?;
+            scan.updated += 1;
+        }
+        Some(Ok(d)) => {
+            db.execute("INSERT INTO staged(root,path,size,modified,nanos,version,width,height,stitches,colors,jumps,trims,preview)
                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
                 params![root,name,size,mtime,nanos,DECODER_VERSION,d.width,d.height,d.stitches as i64,d.colors as i64,d.jumps as i64,d.trims as i64,d.svg()])?;
             scan.updated += 1;
         }
-        Err(e) => {
-            tx.execute(
-                "INSERT INTO designs(root,path,size,modified,nanos,version,error)
+        Some(Err(e)) => {
+            db.execute(
+                "INSERT INTO staged(root,path,size,modified,nanos,version,error)
                 VALUES (?1,?2,?3,?4,?5,?6,?7)",
                 params![
                     root,
@@ -333,6 +428,46 @@ fn index(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn recognized_formats_are_not_confused_with_decoding_support() {
+        for path in ["a.PES", "b.PXF", "c.jef", "d.DST", "e.Emb", "f.vp3"] {
+            assert!(supported(Path::new(path)));
+        }
+        for path in ["a.pdf", "a.jpg", "a.zip", "a.txt", "a"] {
+            assert!(!supported(Path::new(path)));
+        }
+        let entry = Entry::read(PathBuf::from("design.pxf"));
+        assert!(entry.preview.is_none() && entry.error.is_none());
+    }
+
+    #[test]
+    fn registration_is_visible_before_scan_and_removal_is_not_undone() {
+        let root = std::env::temp_dir().join(format!("stitchhub-register-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        fs::write(root.join("a.JEF"), b"placeholder").unwrap();
+        fs::write(root.join("other.pdf"), b"not embroidery").unwrap();
+        let mut lib = Library::new(Connection::open_in_memory().unwrap()).unwrap();
+        let root = lib.register(&root, "Named").unwrap();
+        assert_eq!(lib.collections().unwrap()[0].name, "Named");
+        assert!(lib.entries(None).unwrap().is_empty());
+        let (_, files) = browse(&root).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(lib.scan_registered(&root).unwrap().updated, 1);
+        let entries = lib.entries(None).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].error.is_none());
+        lib.forget(&root).unwrap();
+        assert!(lib.scan_registered(&root).is_err());
+        assert!(lib.collections().unwrap().is_empty());
+    }
 
     #[test]
     fn incremental_scan_and_removed_files() {
@@ -378,6 +513,7 @@ mod tests {
         lib.scan(&temp).unwrap();
         assert_eq!(lib.collections().unwrap()[0].name, "Coleção principal");
         lib.register(&temp.join("sub"), "Segunda coleção").unwrap();
+        lib.scan_registered(&temp.join("sub")).unwrap();
         assert_eq!(lib.collections().unwrap().len(), 2);
         assert_eq!(lib.entries(None).unwrap().len(), 1);
         assert!(lib.entries_at(Some(&temp), Some(&temp)).unwrap().is_empty());
