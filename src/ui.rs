@@ -787,12 +787,26 @@ impl Ui {
                     action.add_css_class("flat");
                     let u = u.clone();
                     let path = path.clone();
+                    let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
                     let p = pop.clone();
+                    let inspect_ui = u.clone();
+                    let inspect_path = path.clone();
                     action.connect_clicked(move |_| {
                         p.popdown();
-                        u.inspect_path(&path);
+                        inspect_ui.inspect_path(&inspect_path);
                     });
-                    pop.set_child(Some(&action));
+                    menu.append(&action);
+                    if crate::pes_writer::supported(&path) {
+                        let convert = gtk::Button::with_label("Exportar como PES (experimental)");
+                        convert.add_css_class("flat");
+                        let p = pop.clone();
+                        convert.connect_clicked(move |_| {
+                            p.popdown();
+                            u.export_pes(path.clone());
+                        });
+                        menu.append(&convert);
+                    }
+                    pop.set_child(Some(&menu));
                     pop.connect_closed(|p| p.unparent());
                     pop.popup();
                 });
@@ -821,6 +835,52 @@ impl Ui {
             if count == 1 { "matriz" } else { "matrizes" }
         ));
     }
+    fn export_pes(&self, source: PathBuf) {
+        let dialog = adw::AlertDialog::new(
+            Some("Exportar PES experimental?"),
+            Some(
+                "A exportação preserva os comandos representáveis e verifica o resultado. Cores ilustrativas da origem também serão exportadas. A compatibilidade com máquinas físicas ainda não foi validada. O original não será alterado e nenhum envio será iniciado.",
+            ),
+        );
+        dialog.add_response("cancel", "Cancelar");
+        dialog.add_response("export", "Escolher destino");
+        dialog.set_response_appearance("export", adw::ResponseAppearance::Suggested);
+        dialog.set_close_response("cancel");
+        let u = self.clone();
+        dialog.connect_response(Some("export"), move |_, _| {
+            let save = gtk::FileDialog::builder()
+                .title("Exportar matriz PES")
+                .initial_name(source.with_extension("pes").file_name().unwrap_or_default().to_string_lossy())
+                .build();
+            if let Some(parent) = source.parent() { save.set_initial_folder(Some(&gio::File::for_path(parent))); }
+            let u = u.clone();
+            let input = source.clone();
+            save.save(Some(&u.window.clone()), gio::Cancellable::NONE, move |out| {
+                let Ok(file) = out else { return; };
+                let Some(path) = file.path() else { u.report("Escolha um arquivo local."); return; };
+                u.report("Convertendo e validando PES…");
+                let target = path.clone();
+                let u = u.clone();
+                work(move || result(crate::pes_writer::convert(&input, &target)), move |out| {
+                    match out {
+                        Ok(()) => {
+                            let current = u.state.borrow().source.clone();
+                            if matches!(&current, Source::Files(folder) if path.parent()==Some(folder.as_path())) { u.navigate(current); }
+                            u.report(&format!("PES exportado e validado: {}", path.display()));
+                        }
+                        Err(e) => {
+                            u.report("Falha na exportação PES");
+                            let dialog = adw::AlertDialog::new(Some("Não foi possível exportar PES"), Some(&e));
+                            dialog.add_response("close", "Fechar");
+                            dialog.present(Some(&u.window));
+                        }
+                    }
+                });
+            });
+        });
+        dialog.present(Some(&self.window));
+    }
+
     fn selected(&self) -> Vec<PathBuf> {
         let state = self.state.borrow();
         self.grid

@@ -9,6 +9,7 @@ mod jef;
 mod library;
 mod pec;
 mod pes_colors;
+mod pes_writer;
 mod queue;
 mod timing;
 mod ui;
@@ -85,6 +86,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         }
+        return Ok(());
+    }
+    if let [command, source, destination] = args.as_slice()
+        && command == "convert"
+    {
+        pes_writer::convert(Path::new(source), Path::new(destination))?;
+        println!(
+            "Experimental PES exported and round-trip validated. Physical machine compatibility is not yet verified; inspect colors and commands before use."
+        );
         return Ok(());
     }
     if args.first().is_some_and(|arg| arg == "library") {
