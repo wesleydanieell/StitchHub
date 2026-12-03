@@ -266,12 +266,13 @@ machine before manually permitting a retry in the queue.
 - [ ] Validate real selected/batch transfers and pause against the physical machine.
 - [ ] Drag reorder queue items, separate persistent history, change pending destinations.
 - [ ] Improve discovery, reconnection, device model mapping and storage display.
-- [ ] Add interactive inspector zoom/pan, thread colors, stitch sequence simulation,
-  jumps and trims.
+- [x] Inspector sequence simulation: play/pause, seek, single-command stepping,
+  visual speed presets, current color block, optional jump/trim markers and hoop overlay.
+- [ ] Add inspector zoom/pan, custom thread colors and color-block navigation.
 - [x] Selectable hoop preset above the main preview, highlighted usable boundary,
   and expandable comparison of all three presets. The inspector stays in
   place when selection changes; multi-selection shows cached document details.
-- [ ] Integrate hoop positioning and simulation; verify
+- [ ] Add interactive hoop positioning; verify
   actual machine-supported optional frames, physical safe areas and origin.
 - [ ] Add hoop fit warnings before queuing/sending; a rotated preview does not
   rotate the original file. Keep strict upload preflight unchanged.
@@ -295,3 +296,16 @@ The preset and expanded comparison persist across selection changes in a session
 39 tests passed and Clippy was clean. Desktop accessibility checks confirmed
 constant grid width across selection changes and manual hide/reopen.
 No physical transfers were initiated.
+
+Simulation is available in the inspector for both library files and immutable
+queued PES payloads. Commands are recorded only on demand, with a bounded
+sequence size. Cairo caches the already rendered prefix during playback;
+seeking backward or changing the hoop/overlay rebuilds that prefix.
+Speed is commands per second, not estimated machine time. The simulation
+uses the existing PEC command interpretation and standard color palette;
+it does not alter the file or communicate with a machine.
+44 automated tests passed. Desktop checks confirmed play, pause, reset,
+single-step and queued-snapshot simulation with a real 5,200-command PES.
+The raster regression verifies jumps are omitted from the normal stitch layer.
+The optional jump/cut UI switch and hoop changes during playback still need
+manual visual validation. No hardware upload was initiated.
