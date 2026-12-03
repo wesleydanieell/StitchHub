@@ -108,7 +108,7 @@ The tray supports multi-selection, removal in a transaction, and moving
 pending selections earlier/later. The database migrates existing jobs to
 persistent positions. Sending still requires explicit confirmation and stops
 on an uncertain result. File navigation includes ancestors, an editable path
-and lazy expansion of child folders. Libraries can be registered, rescanned
+and lazy expansion of child folders. Libraries can be registered with custom names, rescanned
 individually or together, and forgotten without modifying original files.
 The grid has size and sort controls. Network and indexing operations run
 outside the GTK main thread.
@@ -128,6 +128,22 @@ a single view menu beside search. Shortcuts: Ctrl+scroll or Ctrl+plus/minus
 for thumbnail size, Ctrl+A to select, Ctrl+F to search, F5 to refresh,
 Ctrl+Enter to enqueue. No transfer is triggered by these view controls.
 
+Named libraries use the same expandable directory tree and design grid as
+Files. Selecting a library or subfolder shows matrices directly in that
+folder; All Libraries aggregates indexed matrices recursively and removes
+duplicate paths from overlapping roots. A root may be removed from the
+catalog via its right-click menu; the disk contents are never deleted.
+Registering the same folder again updates its name rather than duplicating
+it. The existing database is migrated without dropping its registered roots.
+
+The transfer tray accepts native GTK file-list drags from the design grid,
+optional PES entries in the folder tree and compatible external file managers.
+Only local PES paths are accepted, and the current selected machine is recorded
+when the files are queued. The tray highlights the drop area and displays the
+number of matrices when the payload is available. Dropping prepares jobs only;
+it never sends them. Empty-state text is outside the selectable flow box.
+Queue buttons for selection and sending are disabled when not applicable.
+
 ## Local design library
 
 Scan an explicit folder recursively for PES and PEC files. The SQLite catalog
@@ -136,7 +152,7 @@ and vector-preview cache live in $XDG_DATA_HOME/stitchhub/library.sqlite3
 the original matrices. Subsequent scans reuse results when file size,
 nanosecond modification time and decoder version match. Removed files are
 removed from the catalog only, and directory traversal errors roll back
-the scan. Symlink entries are skipped; overlapping roots may show duplicates.
+the scan. Symlink entries are skipped; overlapping roots are deduplicated in the aggregated desktop view.
 Invalid designs remain in the catalog with an error. Search currently uses
 SQLite substring matching (ASCII case-insensitive).
 
@@ -204,5 +220,12 @@ machine before manually permitting a retry in the queue.
   diagnostics verified the registered BP1530L and displayed 160 x 260 mm,
   firmware 1.73. A local test directory was opened and five
   designs rendered. 29 tests passed; no upload attempted in this session.
+- Named library roots, shared folder navigation, aggregate deduplication,
+  context removal and native file-list drag/drop implemented. 29 tests passed;
+  an isolated legacy catalog migrated and indexed two real test matrices.
+  The isolated graphical session showed both in All Libraries, one in the
+  selected root, its subfolder, and a non-selectable empty queue.
+  External drag gesture and context-menu removal still need manual validation.
+  No hardware upload was attempted.
 - Next: validate UI interactions, improve discovery reliability and large
   library performance, add inspector and live queue progress.
