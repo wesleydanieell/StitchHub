@@ -1,8 +1,8 @@
 # StitchHub (working title)
 
 Experimental Linux embroidery library and transfer client. Phase 1 implements
-Brother WLAN diagnostics, local network discovery and persistent sequential
-PES transfers in Rust; no deletion or sewing control.
+Brother WLAN diagnostics, local network discovery, persistent sequential
+PES transfers and a local PES/PEC catalog in Rust; no deletion or sewing control.
 
 ## Run
 
@@ -15,6 +15,10 @@ Requires Rust, SQLite 3 development headers and curl with OpenSSL-compatible TLS
     cargo run -- queue add 10.42.1.50 design.pes
     cargo run -- queue list
     cargo run -- queue run
+    cargo run -- inspect design.pes preview.svg
+    cargo run -- library scan /path/to/designs
+    cargo run -- library list
+    cargo run -- library search floral
     cargo test
 
 Replace the example IP with the machine's actual address. Connect only to a
@@ -60,6 +64,30 @@ file lock prevents concurrent queue operations by this application; other
 clients must still be excluded. No background worker, offline enqueue, automatic
 IP relocation or history cleanup is implemented yet.
 
+## Local design library
+
+Scan an explicit folder recursively for PES and PEC files. The SQLite catalog
+and vector-preview cache live in $XDG_DATA_HOME/stitchhub/library.sqlite3
+(default ~/.local/share/stitchhub). Scanning does not move, copy or modify
+the original matrices. Subsequent scans reuse results when file size,
+nanosecond modification time and decoder version match. Removed files are
+removed from the catalog only, and directory traversal errors roll back
+the scan. Symlink entries are skipped; overlapping roots may show duplicates.
+Invalid designs remain in the catalog with an error. Search currently uses
+SQLite substring matching (ASCII case-insensitive).
+
+The inspect command reads embedded PEC coordinates, declared dimensions,
+color blocks, stitch commands, jumps and explicit trim commands. It can
+export a new SVG preview without overwriting an existing file. Previews use
+the PEC palette, not custom PES thread charts, and do not draw jump lines.
+The reader limits files to 32 MiB and one million stitch commands.
+It is not a full PES object reader or a stitch-out simulator. Upload
+validation remains separate and currently supports PES only.
+
+Format references: https://github.com/EmbroidePy/pyembroidery (PecReader.py
+and standard PEC color chart); ZigZag's PES writer was used to cross-check
+the binary layout. No external format code is linked at runtime.
+
 ## Experimental PES upload
 
 Use only when no other clients are transferring to the same machine.
@@ -89,5 +117,11 @@ machine before manually permitting a retry in the queue.
   19 unit tests passed, and an isolated on-disk CLI test verified recovery
   of an interrupted job, blocking the queue and explicit resolution.
   No new hardware upload was attempted with the queue.
-- Next: validate discovery and queued transfers with reliable Wi-Fi, then
-  implement library metadata, PES preview and a native Linux UI.
+- Local PES/PEC reader and catalog implemented. All five local test PES
+  designs were decoded and indexed in an isolated database. The second scan
+  reused all five records, substring search returned the expected design,
+  and SVG export parsed successfully. 23 unit tests passed.
+- Next: native Linux UI with library grid, properties and transfer queue;
+  verify discovery and queued sends on hardware with reliable Wi-Fi.
+  Full custom PES thread charts, folder watching and additional formats
+  remain future work.
