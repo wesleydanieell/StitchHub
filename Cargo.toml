@@ -2,6 +2,9 @@
 name = "stitchhub"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+description = "Native Linux embroidery design library and transfer client"
+repository = "https://github.com/wesleydanieell/StitchHub"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

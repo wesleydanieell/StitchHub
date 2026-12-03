@@ -1,417 +1,69 @@
-# StitchHub (working title)
+# StitchHub
 
-Experimental Linux embroidery library and transfer client. Phase 1 implements
-Brother WLAN diagnostics, local network discovery, persistent sequential
-PES transfers and a local PES/PEC catalog in Rust; no deletion or sewing control.
+StitchHub is an experimental native Linux embroidery design library and transfer
+client, built with Rust, GTK 4, Libadwaita and SQLite. It aims to provide a
+Linux-native alternative to Brother Design Database Transfer.
 
-## Run
+**Early development:** this is not an official Brother product. Network delivery
+has been tested on a Brother BP1530L; other models and production workflows
+require further verification.
 
-Requires Rust, SQLite 3 development headers, GTK 4.10+, Libadwaita 1.5+
-and curl with OpenSSL-compatible TLS.
+## Features
 
-Launch the graphical application with:
+- Browse local embroidery files and register indexed design libraries.
+- Preview PES/PEC stitch geometry, dimensions, stitch counts and color blocks.
+- Inspect selections, compare BP1530L hoop presets and simulate stitch sequences.
+- Configure per-machine embroidery duration estimates.
+- Register and monitor local Brother machines, including storage checks.
+- Prepare, reorder and validate persistent PES transfer queues, with batch
+  progress, safe pause between files and explicit uncertain-delivery recovery.
+- Search confirmed transfer history.
 
-    cargo run
+Other recognized embroidery formats can be cataloged, but decoding and
+conversion are not yet supported. The current upload path accepts PES only.
 
-Optionally prefill a known machine address with STITCHHUB_MACHINE.
-The command-line interface remains available:
+## Build and run
+
+Install a recent stable Rust toolchain, SQLite development headers, GTK 4.10+,
+Libadwaita 1.5+, and curl with OpenSSL-compatible TLS. Local discovery also
+requires Linux iproute2.
+
+    cargo build --locked
+    cargo run --locked
+    cargo test --locked
+    cargo clippy --all-targets -- -D warnings
+
+The desktop can register a machine by its private IPv4 address. The CLI
+provides diagnostics, discovery, inspection, library indexing and queue
+operations. For example:
 
     cargo run -- info 10.42.1.50
-    cargo run -- status 10.42.1.50
-    cargo run -- send 10.42.1.50 design.pes
-    cargo run -- discover 10.42.1.0/24
-    cargo run -- queue add 10.42.1.50 design.pes
-    cargo run -- queue list
-    cargo run -- queue run
     cargo run -- inspect design.pes preview.svg
     cargo run -- library scan /path/to/designs
-    cargo run -- library list
-    cargo run -- library search floral
-    cargo test
+    cargo run -- queue list
+    cargo run -- queue history
 
-Replace the example IP with the machine's actual address. Connect only to a
-trusted local network. The machine uses an untrusted self-signed certificate;
-the current diagnostic transport does not authenticate its identity cryptographically.
-The diagnostic connection explicitly uses TLS 1.2 and OpenSSL security
-level 1 for compatibility. No system TLS settings are changed. Do not use over an untrusted network.
+Use your own trusted LAN and machine address. The legacy Brother transport
+accepts an untrusted self-signed certificate and uses TLS compatibility
+settings for individual requests. It does not cryptographically authenticate
+the destination. Do not use on an untrusted network. Uploads require explicit
+confirmation in the GUI; uncertain deliveries must be reviewed before retrying.
 
-## Unstable Wi-Fi
+## Roadmap
 
-Read-only diagnostics attempt each request at most three times on transient
-transport failures, with 1s and 2s backoff. Permanent HTTP/TLS errors and invalid
-responses fail without retrying. Each attempt has a 15s connection timeout and
-30s total timeout. Uploads must never inherit this automatic retry policy:
-a lost reply may mean that the machine already stored the design.
+- [x] Native library, PES/PEC preview, hoop inspection and simulation
+- [x] Persistent queue, batch operations, history and machine monitoring
+- [x] Configurable machine-specific embroidery estimates and preflight
+- [ ] Validate physical-machine batch delivery, reconnect and address recovery
+- [ ] Verify more machine and hoop profiles; improve compatibility guidance
+- [ ] Decode original PES thread charts and support additional formats
+- [ ] Add safe format conversion and improve library file monitoring and performance
+- [ ] Audit transport security, architecture and accessibility
+- [ ] Package and publish Linux releases
 
-## Discovery
+See [development notes](docs/development.md) for the implementation history,
+detailed roadmap, validation records and known limitations.
 
-Specify a private IPv4 /24 on your own local network. The scanner checks HTTPS
-/info directly, using up to 24 concurrent probes with short timeouts. It does
-not depend on ICMP and does not send files. A scan can miss a device with weak
-Wi-Fi; manual IP remains available. Subnet selection is currently explicit.
+## License
 
-## Persistent transfer queue
-
-Jobs and PES snapshots are stored in SQLite under
-$XDG_DATA_HOME/stitchhub/queue.sqlite3 (default ~/.local/share/stitchhub).
-Adding a job requires the machine to be reachable to record its machine ID;
-the ID is checked again before transmission. Run sends pending jobs in order
-and stops if the current job needs attention. Direct send records and executes
-only the requested job, using the same queue lock and persistence rules.
-
-An interrupted send becomes uncertain on reopening the database. An uncertain
-or acknowledged job blocks subsequent sends until the operator reviews the
-machine. After checking the actual result, explicitly resolve the job:
-
-    cargo run -- queue resolve 1 received
-    cargo run -- queue resolve 1 not-received
-
-The second command returns the job to pending, but does not send it. Failed
-preflight jobs can also be explicitly returned to pending. A per-data-directory
-file lock prevents concurrent queue operations by this application; other
-clients must still be excluded. No background worker, offline enqueue, automatic
-IP relocation or history cleanup is implemented yet.
-
-## Desktop interface (initial implementation)
-
-The native GTK/Libadwaita window follows the FigCraft layout: left navigation,
-central design grid/list, lower resizable and collapsible transfer tray,
-header actions and status bar. It follows the system theme and accent.
-Files mode browses one directory at a time without registering a library.
-Libraries mode lists persistent indexed roots; use the pin button in Files
-mode to register a folder recursively. Refresh a selected fixed root to
-rescan it. Search filters the currently loaded designs.
-
-Select designs with Ctrl/Shift or select all. Add with the header or grid
-button, double-click a design, or drag the selection onto the lower tray.
-Register a machine by verifying its IP, or use Discover to scan private /24
-link routes and recheck saved devices. Saved machines are keyed by their
-reported ID and selectable across restarts. The selected registered machine
-can be used for offline queue preparation; actual sending revalidates its
-identity. Existing jobs retain their recorded destination IP.
-
-The sidebar now uses a single machine card. With zero or one active
-machine, it opens a floating management window; with multiple active
-machines, a popover switches the destination or opens management.
-Saved devices, active devices and the selected destination are independent.
-Discovery lists compatible devices without automatically selecting them.
-Manual verification or Connect registers/selects an identity; Disconnect
-only removes it from the active set. Firmware and embroidery area are
-cached from successful diagnostics. On startup and after switching the destination, the selected machine is
-checked asynchronously. The card shows a spinner, a green success icon or
-a red unavailable icon. Status reflects the last verification, not a
-continuous connection or socket. Existing jobs
-retain their original machine identity and are not reassigned by switching
-the card.
-
-The tray supports multi-selection, removal in a transaction, and moving
-pending selections earlier/later. The database migrates existing jobs to
-persistent positions. Sending still requires explicit confirmation and stops
-on an uncertain result. File navigation includes ancestors, an editable path
-and lazy expansion of child folders. Libraries can be registered with custom names, rescanned
-individually or together, and forgotten without modifying original files.
-The grid has size and sort controls. Network and indexing operations run
-outside the GTK main thread.
-
-Current limitations: discovery only covers private /24 link routes; the
-initial real scan found no machine, but manual verification registered
-a compatible machine successfully. Drag/drop and full UI queue flow need manual
-validation; no new uploads were initiated in this implementation session.
-No automatic directory watching, queue drag-reordering, live individual
-transfer progress, advanced filters, detailed inspector or virtualized grid
-yet. The folder tree is reconstructed when navigating to a directory. It shows
-folders by default, with separate folder/file icons, lazy expansion and
-current-folder highlighting. Settings below the machine card allow showing
-files and hidden items; preferences persist locally. Click any breadcrumb
-to navigate, or Ctrl+L to edit the path. Grid/list, sorting and zoom are in
-a single view menu beside search. Shortcuts: Ctrl+scroll or Ctrl+plus/minus
-for thumbnail size, Ctrl+A to select, Ctrl+F to search, F5 to refresh,
-Ctrl+Enter to enqueue. No transfer is triggered by these view controls.
-
-Library registration is a short metadata write, independent of indexing.
-The sidebar loads independently of previews; the selected folder can be
-browsed while recursive indexing is in progress. Indexing stages changes in
-connection-local SQLite tables and commits the catalog atomically at the end.
-WAL permits catalog reads during indexing. Registered libraries are rescanned
-incrementally at startup and on explicit refresh; existing valid previews
-are reused. Aggregate results are refreshed when indexing completes.
-
-The explorer, optional tree files and library catalog share an
-embroidery-extension filter (case-insensitive), including PES, PEC, PXF,
-JEF/JEF+, JPX, DST, EXP, VP3/VP4, VIP, HUS, XXX, EMB, ART, OFM and other
-recognized embroidery formats. Files without a decoder are listed with a
-format placeholder and no fabricated metadata. Only PES/PEC have native
-preview decoding currently; Brother upload remains restricted to PES.
-
-Named libraries use the same expandable directory tree and design grid as
-Files. Selecting a library or subfolder shows matrices directly in that
-folder; All Libraries aggregates indexed matrices recursively and removes
-duplicate paths from overlapping roots. A root may be removed from the
-catalog via its right-click menu; the disk contents are never deleted.
-Registering the same folder again updates its name rather than duplicating
-it. The existing database is migrated without dropping its registered roots.
-
-The transfer tray accepts native GTK file-list drags from the design grid,
-optional PES entries in the folder tree and compatible external file managers.
-Only local PES paths are accepted, and the current selected machine is recorded
-when the files are queued. The tray highlights the drop area and displays the
-number of matrices when the payload is available. Dropping prepares jobs only;
-it never sends them. Empty-state text is outside the selectable flow box.
-Queue buttons for selection and sending are disabled when not applicable.
-
-## Local design library
-
-Scan an explicit folder recursively for recognized embroidery file extensions. The SQLite catalog
-and vector-preview cache live in $XDG_DATA_HOME/stitchhub/library.sqlite3
-(default ~/.local/share/stitchhub). Scanning does not move, copy or modify
-the original matrices. Subsequent scans reuse results when file size,
-nanosecond modification time and decoder version match. Removed files are
-removed from the catalog only, and directory traversal errors roll back
-the scan. Symlink entries are skipped; overlapping roots are deduplicated in the aggregated desktop view.
-Invalid designs remain in the catalog with an error. Search currently uses
-SQLite substring matching (ASCII case-insensitive).
-
-The inspect command reads embedded PEC coordinates, declared dimensions,
-color blocks, stitch commands, jumps and explicit trim commands. It can
-export a new SVG preview without overwriting an existing file. Previews use
-the PEC palette, not custom PES thread charts, and do not draw jump lines.
-The reader limits files to 32 MiB and one million stitch commands.
-It is not a full PES object reader or a stitch-out simulator. Upload
-validation remains separate and currently supports PES only.
-
-Format references: https://github.com/EmbroidePy/pyembroidery (PecReader.py
-and standard PEC color chart); ZigZag's PES writer was used to cross-check
-the binary layout. No external format code is linked at runtime.
-
-## Experimental PES upload
-
-Use only when no other clients are transferring to the same machine.
-The CLI validates the PES/PEC header and declared dimensions (not every
-stitch), storage capacity and multipart request size. It sends state 3 once
-and compares the returned HTTP 204 with the change in file list and memory.
-It does not use state 4, whose purpose is not established. If acknowledgement
-or verification fails, delivery remains incomplete or uncertain: inspect the
-machine before manually permitting a retry in the queue.
-
-## References and status
-
-- https://github.com/tminichetti/brother-wifi-transfer/blob/main/PROTOCOL.md
-  (protocol facts only; implementation written independently)
-- https://github.com/simpsoka/zigzag (related interoperability project)
-- Compatibility was checked against a Brother BP1530L (model 56,
-  firmware 1.73, 160 x 260 mm, PEDXML v1). GET /info worked with TLS 1.2
-  and the legacy cipher compatibility setting. Read retries recovered
-  from intermittent timeouts; storage could be queried.
-- A single PES v1 test transfer returned HTTP 204; a subsequent storage
-  query found a new file with the expected byte-count change. The
-  operator confirmed receipt. No duplicate upload was attempted.
-  Stitch-out has not been tested.
-
-- Discovery and persistent queue implemented. Two scans of the real /24
-  found no machines (unstable Wi-Fi); manual-IP access remains available.
-  19 unit tests passed, and an isolated on-disk CLI test verified recovery
-  of an interrupted job, blocking the queue and explicit resolution.
-  No new hardware upload was attempted with the queue.
-- Local PES/PEC reader and catalog implemented. All five local test PES
-  designs were decoded and indexed in an isolated database. The second scan
-  reused all five records, substring search returned the expected design,
-  and SVG export parsed successfully. 23 unit tests passed.
-- Initial GTK/Libadwaita desktop UI compiled and launched on Niri; five
-  actual PES previews rendered in the grid. 23 tests passed and Clippy
-  reported no warnings. The initial empty CSS class warning was fixed;
-  the revised window was launched again. No UI-driven transfer tested.
-- Device registry, discovery UI, folder navigation, library management and
-  batch queue controls implemented after operator feedback. 26 tests passed
-  including existing queue migration, ordering, atomic removal and identity
-  updates. Manual registration on actual BP1530L succeeded; subnet sweep
-  did not find it. Existing confirmed transfer history was preserved.
-- Machine card and floating management window implemented. The previous
-  device registry was migrated; 27 tests passed including multiple active
-  machines and fallback selection. The real sidebar card was clicked
-  through AT-SPI and the management window opened. The latest hardware
-  diagnostic timed out, so new metadata and multi-machine physical
-  behavior have not been validated.
-- Refined tree, breadcrumbs, consolidated view menu and preferences. Startup
-  diagnostics verified the registered BP1530L and displayed 160 x 260 mm,
-  firmware 1.73. A local test directory was opened and five
-  designs rendered. 29 tests passed; no upload attempted in this session.
-- Named library roots, shared folder navigation, aggregate deduplication,
-  context removal and native file-list drag/drop implemented. 29 tests passed;
-  an isolated legacy catalog migrated and indexed two real test matrices.
-  The isolated graphical session showed both in All Libraries, one in the
-  selected root, its subfolder, and a non-selectable empty queue.
-  External drag gesture and context-menu removal still need manual validation.
-  No hardware upload was attempted.
-- Library registration/indexing decoupled and embroidery-format filtering
-  unified. 31 tests passed. In an isolated GUI test, a new three-matrix
-  library appeared in approximately 0.4 s (AT-SPI polling); the aggregate
-  displayed seven entries, including a nested DST, and excluded PDF/JPG.
-  PXF/JEF/DST test entries were extension-only placeholders, not decoded
-  real designs. Migration of a copy of the real catalog preserved its
-  one root and five PES entries. No files were uploaded or deleted.
-- Next: validate UI interactions, improve discovery reliability and large
-  library performance, add inspector and live queue progress.
-
-## Development roadmap (next milestones)
-
-- [x] Batch execution for all or selected pending jobs, preserving queue order.
-- [x] Overall confirmed-job progress and per-job sending/confirmed indicators.
-- [x] Safe pause between jobs; pending jobs remain available for later execution.
-- [x] Confirmed jobs leave the active queue without deleting receipts.
-- [x] Right-side resizable/collapsible inspector with PES/PEC preview and metadata.
-- [x] Initial BP1530L hoop presets (100 x 100, 130 x 180, 160 x 260 mm),
-  from https://www.brother.com.br/products/bp1530lbrdv .
-- [x] Compact scaled hoop previews and fit classification (fits, fits rotated
-  90 degrees, too large), using declared dimensions and decoded stitch bounds.
-- [ ] Validate real selected/batch transfers and pause against the physical machine.
-- [x] Drag reorder individual and grouped pending jobs.
-- [x] Explicit destination reassignment for pending jobs.
-- [x] Separate persistent transfer history from the active queue.
-- [x] Periodic selected-machine availability checks and storage display.
-- [x] Recover a registered machine at a known neighbouring LAN address and
-  refresh pending queue addresses by identity before sending.
-- [ ] Validate automatic discovery and address recovery on physical hardware;
-  expand supported network prefixes and machine model mapping.
-- [x] Inspector sequence simulation: play/pause, seek, single-command stepping,
-  visual speed presets, current color block, optional jump/trim markers and hoop overlay.
-- [x] Inspector zoom/pan and color-block navigation.
-- [ ] Decode custom thread colors from PES and verify thread charts.
-- [x] Selectable hoop preset above the main preview, highlighted usable boundary,
-  and expandable comparison of all three presets. The inspector stays in
-  place when selection changes; multi-selection shows cached document details.
-- [ ] Add interactive hoop positioning; verify
-  actual machine-supported optional frames, physical safe areas and origin.
-- [x] Validate queued PES geometry and known machine area before confirmation and batch execution.
-- [ ] Add per-item compatibility warnings before queuing; a rotated preview does not
-  rotate the original file. Keep strict upload preflight unchanged.
-- [ ] Expand hoop profiles to more machine models based on documented compatibility.
-- [ ] Expand format readers, library watching and large-catalog virtualization.
-- [ ] Package, audit and test for public release.
-
-The inspector currently shows the explicitly labeled BP1530L reference
-profile, independent of the connected machine. It compares centered
-rectangular usable areas, not physical frame outlines or real positioning.
-It does not modify designs or guarantee that a rotated file can be sent as-is.
-The selected-batch and pause paths were tested with a simulated sender.
-The desktop inspector was checked with a real 49.0 x 48.6 mm PES; all three
-standard frames were shown as fitting. No physical upload was initiated in
-this session. 39 automated tests passed; Clippy was clean.
-
-The inspector keeps its width when the selection is empty, single or multiple.
-Manual visibility is controlled by the header button. Hoop previews retain
-original orientation and highlight the usable boundary in green or red.
-The preset and expanded comparison persist across selection changes in a session.
-39 tests passed and Clippy was clean. Desktop accessibility checks confirmed
-constant grid width across selection changes and manual hide/reopen.
-No physical transfers were initiated.
-
-Simulation is available in the inspector for both library files and immutable
-queued PES payloads. Commands are recorded only on demand, with a bounded
-sequence size. Cairo caches the already rendered prefix during playback;
-seeking backward or changing the hoop/overlay rebuilds that prefix.
-Speed is commands per second, not estimated machine time. The simulation
-uses the existing PEC command interpretation and standard color palette;
-it does not alter the file or communicate with a machine.
-44 automated tests passed. Desktop checks confirmed play, pause, reset,
-single-step and queued-snapshot simulation with a real 5,200-command PES.
-The raster regression verifies jumps are omitted from the normal stitch layer.
-The optional jump/cut UI switch and hoop changes during playback still need
-manual visual validation. No hardware upload was initiated.
-
-The inspector now supports zoom from 100% to 800%, Ctrl+scroll, drag pan
-and fit reset in both static preview and simulation. Static previews use
-a 1024px raster; simulation rerenders its cached prefix when the camera
-changes. The color picker shows the current block and its stitch count,
-and seeks to the selected block boundary. Repeated RGB values remain
-separate blocks. 46 tests passed and Clippy was clean. Desktop checks
-confirmed zoom buttons in both modes; pointer-anchored zoom, drag pan and
-color-picker interaction still need manual confirmation. No upload was
-initiated.
-
-Queue drag-and-drop now moves pending jobs before or after another pending
-job. Selected groups preserve their relative order; non-pending slots
-remain fixed. Dragging queued items uses a private in-process payload,
-separate from external PES file drops. The queue menu also allows explicit
-destination reassignment to a registered machine. The newest saved address
-is resolved by identity; only pending jobs can change destination. The
-payload and position remain unchanged and actual delivery still requires
-the existing machine identity and capacity checks.
-
-48 tests passed, Clippy was clean. GUI validation used a copy of the
-five-job queue: individual and grouped drag reorder persisted in SQLite;
-two selected jobs changed destination to a test-only registered machine.
-The original queue was not changed and no upload was initiated.
-
-Next priorities: improve discovery/reconnection and live machine storage
-status, validate preflight compatibility and real batch transfer recovery,
-then broaden format support and optimize large libraries.
-
-Machine connectivity now polls the selected destination every 30 seconds.
-On failure, the bounded recovery pass considers up to 32 resolved local
-neighbours, at most once per two minutes per machine. A recovered address
-must report the same registered machine ID; unknown identities are not
-registered by the monitor. Explicit discovery prioritizes known neighbours
-but still scans private /24 networks only. Pending jobs use the latest
-registered address at batch start, while non-pending jobs retain history.
-CLI queue add now also records the verified machine identity/address.
-PEDXML storage checks and uploads share an interprocess lock; a monitor
-skips storage if a session is busy. Existing per-upload identity,
-capacity and duplicate-delivery safeguards remain in effect.
-51 automated tests passed; Clippy and the build were clean. An isolated
-GUI test with simulated curl/ip responses recovered a machine from
-10.42.1.24 to 10.42.1.25 and displayed 3.00 / 4.00 MiB free. The real
-machine was unreachable, and the offline card was verified. Hardware
-reconnection, storage queries and multi-machine delivery remain unverified
-for this change. No upload was initiated.
-
-## Machine-specific embroidery duration and batch preflight
-
-Each registered device can store an effective average stitch rate and
-seconds per color-block change. Configure it from the machine manager
-("Estimativa"). The initial editable planning values are 600 stitches/min
-and 30 seconds per change, not measured performance. Brother documents a
-maximum of 850 stitches/min for the BP1530L:
-https://www.brother.com.br/products/bp1530lbrdv .
-Unknown/unconfigured machines do not receive invented rates.
-The estimate adds sewing time and changes after the first color block;
-it excludes setup, operator pauses, independent jump/trim overhead and
-acceleration effects. The inspector and queue display estimates for the
-actual destination. Multi-selection sums unrounded known durations and
-labels partial coverage; this is not elapsed time for parallel machines.
-The current BP1530L was configured with the editable initial values.
-
-Before confirmation, the GUI validates every selected pending PES payload
-using its actual decoded geometry and known machine area. The core
-rechecks the entire batch under its queue lock before any upload, and
-each send still checks live identity, area and storage/POST capacity.
-Files that cannot be decoded by the current PEC reader are rejected.
-A rotated fit is not authorization to send an unrotated file.
-
-54 automated tests passed; Clippy and compilation were clean. Real
-queued PES previews displayed duration, two selected items displayed
-19 minutes of aggregate estimated embroidery, and the four pending jobs
-passed local preflight. The confirmation was cancelled. No uploads were
-initiated; actual sewing-time calibration and live hardware verification
-remain pending.
-
-Next: separate persistent transfer history; improve verified model
-profiles and compatibility warnings; decode original PES thread charts;
-then broaden formats and optimize library indexing. Add measured
-machine-specific timing calibration later.
-
-Confirmed and operator-confirmed deliveries are retained in the jobs table
-and excluded from the active queue. A dedicated searchable history window
-and CLI queue history command display receipt details. New confirmations
-record UTC Unix timestamps (shown in local time); pre-migration receipts
-have unknown dates. Failed, pending and unresolved deliveries remain in
-the active queue. Removal is limited to pending and failed jobs, and
-uncertain deliveries still block uploads. The history retains original
-payloads; retention limits, export and explicit history cleanup are future
-options. Previously deleted receipts cannot be reconstructed.
-
-56 tests passed; Clippy and compilation were clean. The GUI migration
-and history search were checked against an isolated copy of the four-job
-queue with one synthetic legacy confirmed receipt. No hardware upload
-was initiated. The original pending jobs were preserved.
-Next: verified machine model profiles and compatibility warnings,
-then original PES thread charts and more format readers.
+MIT. See [LICENSE](LICENSE).
