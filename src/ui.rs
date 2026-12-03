@@ -12,7 +12,7 @@ use machine_panel::MachinePanel;
 use preferences::Preferences;
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -116,6 +116,11 @@ struct State {
     sort: u32,
     jobs: Vec<i64>,
     pending_jobs: usize,
+    pending_ids: HashSet<i64>,
+    job_indicators: HashMap<i64, (gtk::Image, gtk::Label)>,
+    completed_jobs: usize,
+    blocked: bool,
+    batch_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     last_folder: PathBuf,
     preferences: Preferences,
     pending_file: Option<PathBuf>,
@@ -143,6 +148,10 @@ struct Ui {
     count: gtk::Label,
     add: gtk::Button,
     send: gtk::Button,
+    send_selected: gtk::Button,
+    clear_completed: gtk::Button,
+    batch_progress: gtk::ProgressBar,
+    stop_batch: gtk::Button,
     files: gtk::ToggleButton,
     fixed: gtk::ToggleButton,
     parent: gtk::Button,
@@ -771,11 +780,15 @@ impl Ui {
     fn busy(&self, value: bool) {
         self.state.borrow_mut().busy = value;
         self.add.set_sensitive(!value);
-        self.send
-            .set_sensitive(!value && self.state.borrow().pending_jobs > 0);
+        self.send.set_sensitive(
+            !value && self.state.borrow().pending_jobs > 0 && !self.state.borrow().blocked,
+        );
         self.update_queue_actions();
     }
     fn reload_queue(&self) {
+        if self.state.borrow().batch_stop.is_some() {
+            return;
+        }
         let ui = self.clone();
         work(
             || result(queue::views()),
@@ -793,14 +806,30 @@ impl Ui {
         {
             let mut state = self.state.borrow_mut();
             state.jobs = jobs.iter().map(|j| j.id).collect();
+            state.job_indicators.clear();
+            state.completed_jobs = jobs
+                .iter()
+                .filter(|j| matches!(j.state.as_str(), "confirmed" | "operator-confirmed"))
+                .count();
             state.pending_jobs = jobs.iter().filter(|j| j.state == "pending").count();
+            state.pending_ids = jobs
+                .iter()
+                .filter(|j| j.state == "pending")
+                .map(|j| j.id)
+                .collect();
+            state.blocked = jobs
+                .iter()
+                .any(|j| matches!(j.state.as_str(), "sending" | "uncertain" | "acknowledged"));
         }
         self.queue_title
             .set_text(&format!("Fila de transferências · {}", jobs.len()));
         self.queue_stack
             .set_visible_child_name(if jobs.is_empty() { "empty" } else { "jobs" });
-        self.send
-            .set_sensitive(!self.state.borrow().busy && self.state.borrow().pending_jobs > 0);
+        self.send.set_sensitive(
+            !self.state.borrow().busy
+                && self.state.borrow().pending_jobs > 0
+                && !self.state.borrow().blocked,
+        );
         for (index, job) in jobs.into_iter().enumerate() {
             let card = gtk::Box::new(gtk::Orientation::Vertical, 5);
             card.add_css_class("queue-card");
@@ -870,9 +899,15 @@ impl Ui {
             let image = gtk::Image::from_icon_name(symbol);
             image.add_css_class(class);
             status_row.append(&image);
-            status_row.append(&label(status, class));
+            let status_label = label(status, class);
+            status_row.append(&status_label);
+            self.state
+                .borrow_mut()
+                .job_indicators
+                .insert(job.id, (image, status_label));
             card.append(&status_row);
-            card.set_tooltip_text(Some(&format!("Destino: {}", job.host)));
+            card.set_tooltip_text(Some(&format!("Destino: {}\n{}", job.host, job.detail)));
+            card.set_widget_name(&format!("job-{}", job.id));
             self.tray.insert(&card, -1);
             if selected.contains(&job.id)
                 && let Some(child) = self.tray.child_at_index(index as i32)
@@ -887,6 +922,20 @@ impl Ui {
         for button in &self.queue_buttons {
             button.set_sensitive(enabled);
         }
+        let state = self.state.borrow();
+        let selected = self.tray.selected_children();
+        let pending = enabled
+            && selected.iter().all(|c| {
+                state
+                    .jobs
+                    .get(c.index() as usize)
+                    .is_some_and(|id| state.pending_ids.contains(id))
+            });
+        self.queue_buttons[0].set_sensitive(pending);
+        self.queue_buttons[1].set_sensitive(pending);
+        self.send_selected.set_sensitive(pending && !state.blocked);
+        self.clear_completed
+            .set_sensitive(!state.busy && state.completed_jobs > 0);
     }
     fn clear_drag_feedback(&self) {
         self.queue_area.remove_css_class("drop-active");
@@ -946,12 +995,21 @@ impl Ui {
         self.report("Operação de transferência em andamento…");
         let ui = self.clone();
         work(task, move |out| {
-            ui.busy(false);
-            match out {
-                Ok(()) => ui.report("Operação concluída"),
-                Err(e) => ui.report(&e),
-            }
-            ui.reload_queue();
+            let u = ui.clone();
+            work(
+                || result(queue::views()),
+                move |snapshot| {
+                    match snapshot {
+                        Ok(jobs) => u.render_queue(jobs),
+                        Err(e) => u.report(&e),
+                    }
+                    u.busy(false);
+                    match out {
+                        Ok(()) => u.report("Operação concluída"),
+                        Err(e) => u.report(&e),
+                    }
+                },
+            );
         });
     }
     fn review(&self, id: i64) {
@@ -1001,21 +1059,157 @@ impl Ui {
         });
     }
     fn send(&self) {
+        self.confirm_batch(None);
+    }
+    fn send_selected(&self) {
+        let ids = self.selected_jobs();
+        if !ids.is_empty() {
+            self.confirm_batch(Some(ids));
+        }
+    }
+    fn confirm_batch(&self, selection: Option<Vec<i64>>) {
         if self.state.borrow().busy {
             return;
         }
+        let title = if let Some(ids) = &selection {
+            format!("Enviar {} matriz(es) selecionada(s)?", ids.len())
+        } else {
+            "Enviar fila?".into()
+        };
         let dialog = adw::AlertDialog::new(
-            Some("Enviar fila?"),
+            Some(&title),
             Some(
-                "As matrizes pendentes serão enviadas às máquinas registradas na fila, na ordem da fila. O envio para se houver resultado incerto.",
+                "As matrizes pendentes serão enviadas aos destinos registrados, na ordem da fila. A execução para se uma entrega exigir revisão.",
             ),
         );
         dialog.add_response("cancel", "Cancelar");
         dialog.add_response("send", "Enviar");
         dialog.set_response_appearance("send", adw::ResponseAppearance::Suggested);
         let ui = self.clone();
-        dialog.connect_response(Some("send"), move |_, _| {
-            ui.queue_action(|| result(Queue::open().and_then(|q| q.run(None))))
+        dialog.connect_response(Some("send"), move |_, _| ui.start_batch(selection.clone()));
+        dialog.present(Some(&self.window));
+    }
+    fn start_batch(&self, selection: Option<Vec<i64>>) {
+        if self.state.borrow().busy {
+            return;
+        }
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.state.borrow_mut().batch_stop = Some(stop.clone());
+        self.busy(true);
+        self.stop_batch.set_visible(true);
+        self.stop_batch.set_sensitive(true);
+        self.batch_progress.set_visible(true);
+        self.batch_progress.set_fraction(0.);
+        self.batch_progress.set_text(Some("Preparando envio…"));
+        let (tx, rx) = std::sync::mpsc::channel::<queue::Progress>();
+        let ui = self.clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+            for p in rx.try_iter() {
+                if let Some((id, _)) = &p.current {
+                    ui.update_job_indicator(*id, false);
+                }
+                if let Some(id) = p.last_confirmed {
+                    ui.update_job_indicator(id, true);
+                }
+                let fraction = if p.total == 0 {
+                    0.
+                } else {
+                    p.completed as f64 / p.total as f64
+                };
+                ui.batch_progress.set_fraction(fraction);
+                let text = if let Some((_, name)) = &p.current {
+                    format!("{} / {} · {}", p.completed, p.total, name)
+                } else {
+                    format!("{} / {} recebidas", p.completed, p.total)
+                };
+                ui.batch_progress.set_text(Some(&text));
+                ui.report(&text);
+            }
+            if ui.state.borrow().batch_stop.is_some() {
+                glib::ControlFlow::Continue
+            } else {
+                glib::ControlFlow::Break
+            }
+        });
+        let ui = self.clone();
+        work(
+            move || {
+                result(Queue::open().and_then(|q| {
+                    q.run_batch(selection.as_deref(), &stop, |p| {
+                        let _ = tx.send(p);
+                    })
+                }))
+            },
+            move |r| {
+                ui.state.borrow_mut().batch_stop = None;
+                ui.stop_batch.set_visible(false);
+                ui.batch_progress.set_visible(false);
+                // Keep mutations disabled until the authoritative database snapshot arrives.
+                let u = ui.clone();
+                work(
+                    || result(queue::views()),
+                    move |out| {
+                        match out {
+                            Ok(jobs) => u.render_queue(jobs),
+                            Err(e) => u.report(&e),
+                        }
+                        u.busy(false);
+                        match r {
+                            Ok(report) => u.report(&format!(
+                                "{}: {} de {} matrizes recebidas",
+                                if report.stopped {
+                                    "Envio pausado"
+                                } else {
+                                    "Envio concluído"
+                                },
+                                report.completed,
+                                report.total
+                            )),
+                            Err(e) => u.report(&e),
+                        }
+                    },
+                );
+            },
+        );
+    }
+    fn update_job_indicator(&self, id: i64, confirmed: bool) {
+        let state = self.state.borrow();
+        let Some((image, label)) = state.job_indicators.get(&id) else {
+            return;
+        };
+        image.set_icon_name(Some(if confirmed {
+            "emblem-ok-symbolic"
+        } else {
+            "network-transmit-receive-symbolic"
+        }));
+        label.set_text(if confirmed { "Recebido" } else { "Enviando" });
+        if confirmed {
+            image.remove_css_class("dim-label");
+            label.remove_css_class("dim-label");
+            image.add_css_class("success");
+            label.add_css_class("success");
+        }
+    }
+    fn stop_batch(&self) {
+        if let Some(stop) = &self.state.borrow().batch_stop {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            self.stop_batch.set_sensitive(false);
+            self.report("Pausa solicitada. Aguardando confirmação do envio atual…");
+        }
+    }
+    fn clear_completed(&self) {
+        let dialog = adw::AlertDialog::new(
+            Some("Limpar transferências concluídas?"),
+            Some(
+                "Remove os registros locais de envios recebidos. Os arquivos originais e as matrizes na máquina não serão apagados.",
+            ),
+        );
+        dialog.add_response("cancel", "Cancelar");
+        dialog.add_response("clear", "Limpar");
+        dialog.set_response_appearance("clear", adw::ResponseAppearance::Destructive);
+        let u = self.clone();
+        dialog.connect_response(Some("clear"), move |_, _| {
+            u.queue_action(|| result(Queue::open().and_then(|q| q.clear_completed())))
         });
         dialog.present(Some(&self.window));
     }
@@ -1280,7 +1474,29 @@ fn build(app: &adw::Application) {
     let send = gtk::Button::with_label("Enviar fila");
     send.add_css_class("suggested-action");
     controls.append(&send);
+    let more = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text("Ações da fila")
+        .build();
+    let menu = gtk::Popover::new();
+    let actions = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let send_selected = gtk::Button::with_label("Enviar selecionadas");
+    send_selected.add_css_class("flat");
+    let clear_completed = gtk::Button::with_label("Limpar concluídas");
+    clear_completed.add_css_class("flat");
+    actions.append(&send_selected);
+    actions.append(&clear_completed);
+    menu.set_child(Some(&actions));
+    more.set_popover(Some(&menu));
+    controls.append(&more);
+    let stop_batch = gtk::Button::with_label("Pausar após matriz atual");
+    stop_batch.set_visible(false);
+    controls.append(&stop_batch);
     queue.append(&controls);
+    let batch_progress = gtk::ProgressBar::new();
+    batch_progress.set_show_text(true);
+    batch_progress.set_visible(false);
+    queue.append(&batch_progress);
     let tray = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::Multiple)
         .min_children_per_line(1)
@@ -1385,6 +1601,11 @@ fn build(app: &adw::Application) {
             sort: 0,
             jobs: vec![],
             pending_jobs: 0,
+            pending_ids: HashSet::new(),
+            job_indicators: HashMap::new(),
+            completed_jobs: 0,
+            blocked: false,
+            batch_stop: None,
             last_folder: start.clone(),
             preferences: Preferences::load().unwrap_or_default(),
             pending_file: None,
@@ -1408,6 +1629,10 @@ fn build(app: &adw::Application) {
         count,
         add,
         send,
+        send_selected: send_selected.clone(),
+        clear_completed: clear_completed.clone(),
+        batch_progress,
+        stop_batch: stop_batch.clone(),
         files,
         fixed,
         parent,
@@ -1592,6 +1817,33 @@ fn build(app: &adw::Application) {
     }
     ui.window.add_controller(keys);
     on!(ui.send, send);
+    on!(stop_batch, stop_batch);
+    {
+        let u = ui.clone();
+        let m = menu.clone();
+        send_selected.connect_clicked(move |_| {
+            m.popdown();
+            u.send_selected();
+        });
+    }
+    {
+        let u = ui.clone();
+        clear_completed.connect_clicked(move |_| {
+            menu.popdown();
+            u.clear_completed();
+        });
+    }
+    {
+        let u = ui.clone();
+        ui.window.connect_close_request(move |_| {
+            if u.state.borrow().batch_stop.is_some() {
+                u.report("Aguarde a confirmação da matriz atual antes de fechar.");
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+    }
     on!(ui.choose, choose);
     on!(ui.pin, pin);
     on!(reload, reload_queue);

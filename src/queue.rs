@@ -4,6 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::net::Ipv4Addr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -12,6 +13,7 @@ pub struct JobView {
     pub name: String,
     pub host: String,
     pub state: String,
+    pub detail: String,
     pub preview: Option<String>,
 }
 
@@ -25,7 +27,8 @@ pub fn views() -> Result<Vec<JobView>> {
     }
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(std::time::Duration::from_secs(2))?;
-    let mut stmt = db.prepare("SELECT id,name,host,state,pes FROM jobs ORDER BY position,id")?;
+    let mut stmt =
+        db.prepare("SELECT id,name,host,state,pes,detail FROM jobs ORDER BY position,id")?;
     let rows = stmt.query_map([], |r| {
         let pes: Vec<u8> = r.get(4)?;
         Ok(JobView {
@@ -34,9 +37,25 @@ pub fn views() -> Result<Vec<JobView>> {
             host: r.get(2)?,
             state: r.get(3)?,
             preview: crate::pec::preview_bytes(&pes),
+            detail: r.get(5)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Progress {
+    pub completed: usize,
+    pub total: usize,
+    pub current: Option<(i64, String)>,
+    pub last_confirmed: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchResult {
+    pub completed: usize,
+    pub total: usize,
+    pub stopped: bool,
 }
 
 pub struct Queue {
@@ -176,33 +195,28 @@ impl Queue {
     }
 
     pub fn run(&self, only: Option<i64>) -> Result<()> {
-        self.ensure_clear()?;
-        loop {
-            let next = match only {
-                Some(id) => Some(id),
-                None => self
-                    .db
-                    .query_row(
-                        "SELECT id FROM jobs WHERE state='pending' ORDER BY position,id LIMIT 1",
-                        [],
-                        |row| row.get(0),
-                    )
-                    .optional()?,
-            };
-            let Some(id) = next else { return Ok(()) };
-            let confirmed = run_one(&self.db, id, |job| {
-                Brother::new(job.host.parse()?)?.send(&job.machine_id, &job.name, &job.pes)
-            })?;
-            if !confirmed {
-                return Err(format!(
-                    "Job {id} needs attention; inspect queue list before continuing"
-                )
-                .into());
-            }
-            if only.is_some() {
-                return Ok(());
-            }
-        }
+        let ids = only.map(|id| vec![id]);
+        self.run_batch(ids.as_deref(), &AtomicBool::new(false), |_| {})?;
+        Ok(())
+    }
+
+    pub fn run_batch(
+        &self,
+        selection: Option<&[i64]>,
+        stop: &AtomicBool,
+        progress: impl FnMut(Progress),
+    ) -> Result<BatchResult> {
+        run_batch(&self.db, selection, stop, progress, |job| {
+            Brother::new(job.host.parse()?)?.send(&job.machine_id, &job.name, &job.pes)
+        })
+    }
+
+    pub fn clear_completed(&self) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM jobs WHERE state IN ('confirmed','operator-confirmed')",
+            [],
+        )?;
+        Ok(())
     }
 
     pub fn resolve(&self, id: i64, resolution: &str) -> Result<()> {
@@ -249,6 +263,70 @@ fn ensure_clear(db: &Connection) -> Result<()> {
         .into());
     }
     Ok(())
+}
+
+fn run_batch(
+    db: &Connection,
+    selection: Option<&[i64]>,
+    stop: &AtomicBool,
+    mut progress: impl FnMut(Progress),
+    mut send: impl FnMut(&Job) -> Result<Delivery>,
+) -> Result<BatchResult> {
+    ensure_clear(db)?;
+    let jobs = {
+        let mut stmt =
+            db.prepare("SELECT id,name FROM jobs WHERE state='pending' ORDER BY position,id")?;
+        let mut jobs = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        if let Some(ids) = selection {
+            if ids.is_empty() || ids.iter().any(|id| !jobs.iter().any(|(j, _)| j == id)) {
+                return Err("Select pending jobs only".into());
+            }
+            jobs.retain(|(id, _)| ids.contains(id));
+        }
+        jobs
+    };
+    let total = jobs.len();
+    let mut completed = 0;
+    progress(Progress {
+        completed,
+        total,
+        current: None,
+        last_confirmed: None,
+    });
+    for (id, name) in jobs {
+        if stop.load(Ordering::Acquire) {
+            return Ok(BatchResult {
+                completed,
+                total,
+                stopped: true,
+            });
+        }
+        progress(Progress {
+            completed,
+            total,
+            current: Some((id, name)),
+            last_confirmed: None,
+        });
+        if !run_one(db, id, &mut send)? {
+            return Err(
+                format!("Job {id} needs attention; inspect the queue before continuing").into(),
+            );
+        }
+        completed += 1;
+        progress(Progress {
+            completed,
+            total,
+            current: None,
+            last_confirmed: Some(id),
+        });
+    }
+    Ok(BatchResult {
+        completed,
+        total,
+        stopped: false,
+    })
 }
 
 fn run_one(db: &Connection, id: i64, send: impl FnOnce(&Job) -> Result<Delivery>) -> Result<bool> {
@@ -314,6 +392,85 @@ mod tests {
     fn state(db: &Connection, id: i64) -> String {
         db.query_row("SELECT state FROM jobs WHERE id=?1", [id], |row| row.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn selected_batch_respects_queue_order_and_leaves_other_jobs_pending() {
+        let db = database();
+        let a = insert(&db, "host", "machine", "a.pes", b"a").unwrap();
+        let b = insert(&db, "host", "machine", "b.pes", b"b").unwrap();
+        let c = insert(&db, "host", "machine", "c.pes", b"c").unwrap();
+        let mut names = vec![];
+        let mut events = vec![];
+        let report = run_batch(
+            &db,
+            Some(&[c, a]),
+            &AtomicBool::new(false),
+            |p| events.push(p),
+            |job| {
+                names.push(job.name.clone());
+                Ok(Delivery::Confirmed(job.name.clone()))
+            },
+        )
+        .unwrap();
+        assert_eq!(names, ["a.pes", "c.pes"]);
+        assert_eq!(state(&db, b), "pending");
+        assert_eq!(
+            report,
+            BatchResult {
+                completed: 2,
+                total: 2,
+                stopped: false
+            }
+        );
+        assert_eq!(events.last().unwrap().completed, 2);
+        assert!(
+            run_batch(
+                &db,
+                Some(&[b, c]),
+                &AtomicBool::new(false),
+                |_| {},
+                |_| panic!("invalid batch")
+            )
+            .is_err()
+        );
+        assert_eq!(state(&db, b), "pending");
+    }
+
+    #[test]
+    fn stopping_batch_never_interrupts_inflight_upload() {
+        let db = database();
+        let a = insert(&db, "host", "machine", "a.pes", b"a").unwrap();
+        let b = insert(&db, "host", "machine", "b.pes", b"b").unwrap();
+        let stop = AtomicBool::new(false);
+        let report = run_batch(
+            &db,
+            None,
+            &stop,
+            |_| {},
+            |job| {
+                assert_eq!(job.name, "a.pes");
+                stop.store(true, Ordering::Release);
+                Ok(Delivery::Confirmed("received".into()))
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            report,
+            BatchResult {
+                completed: 1,
+                total: 2,
+                stopped: true
+            }
+        );
+        assert_eq!(state(&db, a), "confirmed");
+        assert_eq!(state(&db, b), "pending");
+        assert_eq!(
+            run_batch(&db, None, &stop, |_| {}, |_| panic!("must not send"))
+                .unwrap()
+                .completed,
+            0
+        );
     }
 
     #[test]
