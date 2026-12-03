@@ -1,5 +1,6 @@
 mod brother;
 mod discovery;
+mod pec;
 mod queue;
 
 use brother::Brother;
@@ -9,6 +10,35 @@ use std::process::ExitCode;
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [command, file, rest @ ..] = args.as_slice()
+        && command == "inspect"
+    {
+        let design = pec::Design::read(Path::new(file))?;
+        println!(
+            "{:.1} × {:.1} mm; {} stitches; {} color blocks; {} jumps; {} trims",
+            f64::from(design.width) / 10.0,
+            f64::from(design.height) / 10.0,
+            design.stitches,
+            design.colors,
+            design.jumps,
+            design.trims
+        );
+        match rest {
+            [] => {}
+            [output] => {
+                use std::io::Write;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(output)?
+                    .write_all(design.svg().as_bytes())?;
+            }
+            _ => {
+                return Err("Usage: stitchhub inspect <file.pes|file.pec> [new-preview.svg]".into());
+            }
+        }
+        return Ok(());
+    }
     if args.first().is_some_and(|arg| arg == "queue") {
         let queue = Queue::open()?;
         match &args[1..] {
