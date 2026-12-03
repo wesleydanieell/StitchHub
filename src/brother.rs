@@ -191,14 +191,13 @@ impl Brother {
     pub fn send(&self, machine_id: &str, name: &str, pes: &[u8]) -> Result<Delivery> {
         let lock = session_lock()?;
         lock.lock()?;
-        let (width, height) = pes_dimensions(pes)?;
+        let (width, height) = checked_pes_dimensions(pes)?;
         let info = self.info()?;
         if info.machine_id.as_deref() != Some(machine_id) {
             return Err("Machine identity changed; verify the address before sending".into());
         }
-        if u32::from(width) > info.features.embwidth || u32::from(height) > info.features.embheight
-        {
-            return Err("Declared design dimensions exceed the machine embroidery area".into());
+        if width > info.features.embwidth || height > info.features.embheight {
+            return Err("Design dimensions exceed the machine embroidery area".into());
         }
         let before = self.read_storage()?;
         let session = before
@@ -369,6 +368,12 @@ fn upload_body(session: u32, name: &str, pes: &[u8]) -> Result<Vec<u8>> {
     body.extend_from_slice(pes);
     body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
     Ok(body)
+}
+
+pub(crate) fn checked_pes_dimensions(pes: &[u8]) -> Result<(u32, u32)> {
+    pes_dimensions(pes)?;
+    let design = crate::pec::decode(pes)?;
+    Ok(design.checked_dimensions())
 }
 
 // Minimal PES/PEC header validation, not a complete stitch decoder.

@@ -1207,15 +1207,39 @@ impl Ui {
         if self.state.borrow().busy {
             return;
         }
-        let title = if let Some(ids) = &selection {
-            format!("Enviar {} matriz(es) selecionada(s)?", ids.len())
-        } else {
-            "Enviar fila?".into()
-        };
+        self.busy(true);
+        self.report("Validando matrizes antes do envio…");
+        let ids = selection.clone();
+        let u = self.clone();
+        work(
+            move || result(Queue::open().and_then(|q| q.preflight(ids.as_deref()))),
+            move |out| {
+                u.busy(false);
+                match out {
+                    Ok(count) => {
+                        u.report(&format!("{count} matriz(es) passaram na validação local"));
+                        u.confirm_validated_batch(selection, count);
+                    }
+                    Err(e) => {
+                        u.report("Validação de transferência falhou");
+                        let dialog = adw::AlertDialog::new(
+                            Some("Não foi possível preparar o envio"),
+                            Some(&e),
+                        );
+                        dialog.add_response("close", "Fechar");
+                        dialog.present(Some(&u.window));
+                    }
+                }
+            },
+        );
+    }
+
+    fn confirm_validated_batch(&self, selection: Option<Vec<i64>>, count: usize) {
+        let title = format!("Enviar {count} matriz(es)?");
         let dialog = adw::AlertDialog::new(
             Some(&title),
             Some(
-                "As matrizes pendentes serão enviadas aos destinos registrados, na ordem da fila. A execução para se uma entrega exigir revisão.",
+                "Arquivos validados localmente e dimensões comparadas com as áreas cadastradas, quando disponíveis. A identidade, área atual e espaço livre serão verificados na máquina antes de cada envio. A execução para se uma entrega exigir revisão.",
             ),
         );
         dialog.add_response("cancel", "Cancelar");

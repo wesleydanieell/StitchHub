@@ -258,6 +258,12 @@ impl Queue {
         ensure_clear(&self.db)
     }
 
+    pub fn preflight(&self, selection: Option<&[i64]>) -> Result<usize> {
+        ensure_clear(&self.db)?;
+        let devices = crate::devices::list()?;
+        preflight(&self.db, selection, &devices)
+    }
+
     pub fn run(&self, only: Option<i64>) -> Result<()> {
         let ids = only.map(|id| vec![id]);
         self.run_batch(ids.as_deref(), &AtomicBool::new(false), |_| {})?;
@@ -272,6 +278,8 @@ impl Queue {
     ) -> Result<BatchResult> {
         // Refresh only pending jobs, retaining identity and historical destinations.
         let devices = crate::devices::list()?;
+        ensure_clear(&self.db)?;
+        preflight(&self.db, selection, &devices)?;
         refresh_pending_addresses(&self.db, devices.iter().map(|d| (d.id.as_str(), d.host)))?;
         run_batch(&self.db, selection, stop, progress, |job| {
             Brother::new(job.host.parse()?)?.send(&job.machine_id, &job.name, &job.pes)
@@ -309,6 +317,66 @@ fn initialize(db: &Connection) -> Result<()> {
         db.execute_batch("BEGIN; ALTER TABLE jobs ADD COLUMN position INTEGER NOT NULL DEFAULT 0; UPDATE jobs SET position=id; COMMIT;")?;
     }
     Ok(())
+}
+
+fn check_area(width: u32, height: u32, device: Option<&crate::devices::Device>) -> Result<()> {
+    if let Some(d) = device
+        && d.width > 0
+        && d.height > 0
+        && (width > d.width || height > d.height)
+    {
+        return Err(format!(
+            "Matriz {:.1} × {:.1} mm excede a área {:.1} × {:.1} mm de {}",
+            width as f64 / 10.,
+            height as f64 / 10.,
+            d.width as f64 / 10.,
+            d.height as f64 / 10.,
+            d.name
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn preflight(
+    db: &Connection,
+    selection: Option<&[i64]>,
+    devices: &[crate::devices::Device],
+) -> Result<usize> {
+    let mut stmt = db.prepare(
+        "SELECT id,name,machine_id,pes FROM jobs WHERE state='pending' ORDER BY position,id",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut found = 0usize;
+    let mut errors = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        if selection.is_some_and(|ids| !ids.contains(&id)) {
+            continue;
+        }
+        found += 1;
+        let name: String = row.get(1)?;
+        let machine: String = row.get(2)?;
+        let payload: Vec<u8> = row.get(3)?;
+        let checked = crate::brother::checked_pes_dimensions(&payload)
+            .and_then(|(w, h)| check_area(w, h, devices.iter().find(|d| d.id == machine)));
+        if let Err(e) = checked {
+            errors.push(format!("{name}: {e}"));
+        }
+    }
+    if found == 0 || selection.is_some_and(|ids| ids.len() != found) {
+        return Err("Selecione apenas matrizes pendentes.".into());
+    }
+    if !errors.is_empty() {
+        let total = errors.len();
+        errors.truncate(6);
+        return Err(format!(
+            "{total} matriz(es) não passaram na validação:\n{}",
+            errors.join("\n")
+        )
+        .into());
+    }
+    Ok(found)
 }
 
 fn refresh_pending_addresses<'a>(
@@ -601,6 +669,31 @@ mod tests {
         assert!(q.reorder(&[c], -1).is_err());
         q.remove_many(&[a, b]).unwrap();
         assert_eq!(order(&q), vec![c]);
+    }
+
+    #[test]
+    fn preflight_rejects_invalid_payload_before_upload() {
+        let db = database();
+        let id = insert(&db, "10.42.1.10", "same", "broken.pes", b"invalid").unwrap();
+        let error = preflight(&db, Some(&[id]), &[]).unwrap_err().to_string();
+        assert!(error.contains("broken.pes"));
+        assert_eq!(state(&db, id), "pending");
+    }
+
+    #[test]
+    fn preflight_uses_actual_destination_area_without_implicit_rotation() {
+        let d = crate::devices::Device {
+            id: "a".into(),
+            name: "test".into(),
+            host: "10.42.1.10".parse().unwrap(),
+            firmware: "".into(),
+            width: 1600,
+            height: 2600,
+            timing: None,
+        };
+        assert!(check_area(1600, 2600, Some(&d)).is_ok());
+        assert!(check_area(2600, 1600, Some(&d)).is_err());
+        assert!(check_area(1601, 1000, Some(&d)).is_err());
     }
 
     #[test]
