@@ -267,7 +267,11 @@ machine before manually permitting a retry in the queue.
 - [x] Drag reorder individual and grouped pending jobs.
 - [x] Explicit destination reassignment for pending jobs.
 - [ ] Separate persistent transfer history from the active queue.
-- [ ] Improve discovery, reconnection, device model mapping and storage display.
+- [x] Periodic selected-machine availability checks and storage display.
+- [x] Recover a registered machine at a known neighbouring LAN address and
+  refresh pending queue addresses by identity before sending.
+- [ ] Validate automatic discovery and address recovery on physical hardware;
+  expand supported network prefixes and machine model mapping.
 - [x] Inspector sequence simulation: play/pause, seek, single-command stepping,
   visual speed presets, current color block, optional jump/trim markers and hoop overlay.
 - [x] Inspector zoom/pan and color-block navigation.
@@ -340,3 +344,21 @@ The original queue was not changed and no upload was initiated.
 Next priorities: improve discovery/reconnection and live machine storage
 status, validate preflight compatibility and real batch transfer recovery,
 then broaden format support and optimize large libraries.
+
+Machine connectivity now polls the selected destination every 30 seconds.
+On failure, the bounded recovery pass considers up to 32 resolved local
+neighbours, at most once per two minutes per machine. A recovered address
+must report the same registered machine ID; unknown identities are not
+registered by the monitor. Explicit discovery prioritizes known neighbours
+but still scans private /24 networks only. Pending jobs use the latest
+registered address at batch start, while non-pending jobs retain history.
+CLI queue add now also records the verified machine identity/address.
+PEDXML storage checks and uploads share an interprocess lock; a monitor
+skips storage if a session is busy. Existing per-upload identity,
+capacity and duplicate-delivery safeguards remain in effect.
+51 automated tests passed; Clippy and the build were clean. An isolated
+GUI test with simulated curl/ip responses recovered a machine from
+10.42.1.24 to 10.42.1.25 and displayed 3.00 / 4.00 MiB free. The real
+machine was unreachable, and the offline card was verified. Hardware
+reconnection, storage queries and multi-machine delivery remain unverified
+for this change. No upload was initiated.
