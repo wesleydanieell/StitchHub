@@ -39,6 +39,13 @@ impl SelectionItem {
             result(Design::read(&self.path))
         }
     }
+    fn read_simulation(&self) -> super::Outcome<Design> {
+        if let Some((id, _, _)) = self.job.as_ref() {
+            result(crate::queue::read_simulation(*id))
+        } else {
+            result(Design::read_simulation(&self.path))
+        }
+    }
     fn same_document(&self, other: &Self) -> bool {
         match (&self.job, &other.job) {
             (Some((a, ..)), Some((b, ..))) => a == b,
@@ -597,6 +604,7 @@ impl PreviewState {
             return;
         }
         let panel = self.clone();
+        let simulation_item = item.clone();
         let preview = preview.clone();
         let loading = label("Carregando matriz…", "dim-label");
         preview.append(&loading);
@@ -635,7 +643,10 @@ impl PreviewState {
                         preview.append(&picker);
 
                         let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                        let simulator = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                        simulator.set_visible(false);
                         preview.append(&main);
+                        preview.append(&simulator);
                         let line = gtk::Box::new(gtk::Orientation::Horizontal, 5);
                         let image = gtk::Image::new();
                         let status = label("", "");
@@ -644,6 +655,7 @@ impl PreviewState {
                         line.append(&status);
                         preview.append(&line);
                         let items = Rc::new(items);
+                        let static_preview = main.downgrade();
                         let update = {
                             let items = items.clone();
                             let chosen = panel.preset.clone();
@@ -661,6 +673,59 @@ impl PreviewState {
                         picker.set_selected(panel.preset.get());
                         update(picker.selected());
                         picker.connect_selected_notify(move |p| update(p.selected()));
+                        let simulate = gtk::ToggleButton::with_label("Simular bordado");
+                        simulate.add_css_class("flat");
+                        preview.insert_child_after(&simulate, Some(&picker));
+                        let simulation_loaded = Rc::new(Cell::new(false));
+                        let simulator_weak = simulator.downgrade();
+                        let picker_weak = picker.downgrade();
+                        let owner = Rc::downgrade(&panel);
+                        simulate.connect_toggled(move |button| {
+                            let Some(simulator) = simulator_weak.upgrade() else {
+                                return;
+                            };
+                            simulator.set_visible(button.is_active());
+                            if let Some(main) = static_preview.upgrade() {
+                                main.set_visible(!button.is_active());
+                            }
+                            if !button.is_active() || simulation_loaded.replace(true) {
+                                return;
+                            }
+                            let loading = label("Preparando sequência…", "dim-label");
+                            simulator.append(&loading);
+                            let item = simulation_item.clone();
+                            let simulator = simulator.downgrade();
+                            let picker = picker_weak.clone();
+                            let owner = owner.clone();
+                            work(
+                                move || item.read_simulation(),
+                                move |out| {
+                                    if owner
+                                        .upgrade()
+                                        .is_none_or(|state| state.generation.get() != request_id)
+                                    {
+                                        return;
+                                    }
+                                    let (Some(simulator), Some(picker)) =
+                                        (simulator.upgrade(), picker.upgrade())
+                                    else {
+                                        return;
+                                    };
+                                    clear(&simulator);
+                                    match out {
+                                        Ok(d) => {
+                                            simulator.append(&super::simulation::build(d, &picker))
+                                        }
+                                        Err(e) => {
+                                            let hint = label(&e, "dim-label");
+                                            hint.set_wrap(true);
+                                            simulator.append(&hint);
+                                        }
+                                    }
+                                },
+                            );
+                        });
+
                         preview.append(&label(&dimensions(w, h), "heading"));
                         preview.append(&label(
                             &format!("{stitches} pontos · {colors} cores"),

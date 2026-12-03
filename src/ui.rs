@@ -3,6 +3,7 @@ mod hoop_preview;
 mod machine_panel;
 mod preferences;
 mod rubberband;
+mod simulation;
 use crate::{
     library::{self, Entry, Library},
     queue::{self, JobView, Queue},

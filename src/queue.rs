@@ -51,17 +51,19 @@ pub fn views() -> Result<Vec<JobView>> {
 
 // Read the immutable queued payload, without opening the mutating queue or
 // acquiring its transfer lock.
-pub(crate) fn read_design(id: i64) -> Result<crate::pec::Design> {
+fn read_payload(id: i64) -> Result<Vec<u8>> {
     let db = Connection::open_with_flags(
         crate::data_dir()?.join("queue.sqlite3"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
     db.busy_timeout(std::time::Duration::from_secs(2))?;
-    design_from_job(&db, id)
+    Ok(db.query_row("SELECT pes FROM jobs WHERE id=?1", [id], |r| r.get(0))?)
 }
-fn design_from_job(db: &Connection, id: i64) -> Result<crate::pec::Design> {
-    let data: Vec<u8> = db.query_row("SELECT pes FROM jobs WHERE id=?1", [id], |r| r.get(0))?;
-    crate::pec::decode(&data)
+pub(crate) fn read_design(id: i64) -> Result<crate::pec::Design> {
+    crate::pec::decode(&read_payload(id)?)
+}
+pub(crate) fn read_simulation(id: i64) -> Result<crate::pec::Design> {
+    crate::pec::decode_simulation(&read_payload(id)?)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

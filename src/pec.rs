@@ -17,6 +17,23 @@ const PALETTE: [u32; 65] = [
     0xfff08d, 0xffc8c8,
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Command {
+    Stitch,
+    Jump,
+    Trim,
+    ColorChange,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Step {
+    pub x: i32,
+    pub y: i32,
+    pub color: u32,
+    pub block: usize,
+    pub command: Command,
+}
+
 #[derive(Debug)]
 pub struct Design {
     pub width: u16,
@@ -26,10 +43,17 @@ pub struct Design {
     pub jumps: usize,
     pub trims: usize,
     paths: Vec<(u32, Vec<(i32, i32)>)>,
+    pub(crate) sequence: Vec<Step>,
 }
 
 impl Design {
     pub fn read(path: &Path) -> Result<Self> {
+        Self::read_mode(path, false)
+    }
+    pub(crate) fn read_simulation(path: &Path) -> Result<Self> {
+        Self::read_mode(path, true)
+    }
+    fn read_mode(path: &Path, record: bool) -> Result<Self> {
         let mut data = Vec::new();
         std::fs::File::open(path)?
             .take(MAX_FILE + 1)
@@ -37,10 +61,10 @@ impl Design {
         if data.len() as u64 > MAX_FILE {
             return Err("Design exceeds 32 MiB reader limit".into());
         }
-        decode(&data)
+        decode_mode(&data, record)
     }
 
-    fn bounds(&self) -> (i32, i32, i32, i32) {
+    pub(crate) fn bounds(&self) -> (i32, i32, i32, i32) {
         let mut points = self.paths.iter().flat_map(|(_, p)| p.iter());
         let &(x, y) = points.next().unwrap_or(&(0, 0));
         let (mut left, mut top, mut right, mut bottom) = (x, y, x, y);
@@ -187,6 +211,12 @@ fn coordinate(data: &[u8], cursor: &mut usize) -> Result<(i32, u8)> {
 }
 
 pub(crate) fn decode(data: &[u8]) -> Result<Design> {
+    decode_mode(data, false)
+}
+pub(crate) fn decode_simulation(data: &[u8]) -> Result<Design> {
+    decode_mode(data, true)
+}
+fn decode_mode(data: &[u8], record: bool) -> Result<Design> {
     let p = pec_block(data)?;
     let (width, height) = dimensions(data)?;
     let colors = if p[48] == 255 {
@@ -208,6 +238,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<Design> {
         jumps: 0,
         trims: 0,
         paths: Vec::new(),
+        sequence: Vec::new(),
     };
     let (mut x, mut y, mut cursor, mut color) = (0i32, 0i32, 0usize, 0usize);
     let mut path = Vec::new();
@@ -219,6 +250,9 @@ pub(crate) fn decode(data: &[u8]) -> Result<Design> {
     };
     let mut ended = false;
     while cursor < stream.len() {
+        if record && design.sequence.len() >= 2_000_000 {
+            return Err("Design exceeds simulation command limit".into());
+        }
         let first = stream[cursor];
         if first == 0xff && (cursor + 1 == stream.len() || stream.get(cursor + 1) == Some(&0)) {
             ended = true;
@@ -232,6 +266,15 @@ pub(crate) fn decode(data: &[u8]) -> Result<Design> {
                 design.paths.push((rgb(color), std::mem::take(&mut path)));
             }
             color += 1;
+            if record {
+                design.sequence.push(Step {
+                    x,
+                    y,
+                    color: rgb(color),
+                    block: color,
+                    command: Command::ColorChange,
+                });
+            }
             cursor += 3;
             continue;
         }
@@ -257,6 +300,22 @@ pub(crate) fn decode(data: &[u8]) -> Result<Design> {
             }
             path.push((nx, ny));
             design.stitches += 1;
+        }
+        if record {
+            let command = if flags == 0 {
+                Command::Stitch
+            } else if flags & 0x20 != 0 && flags & 0x10 == 0 {
+                Command::Trim
+            } else {
+                Command::Jump
+            };
+            design.sequence.push(Step {
+                x: nx,
+                y: ny,
+                color: rgb(color),
+                block: color,
+                command,
+            });
         }
         x = nx;
         y = ny;
@@ -298,6 +357,7 @@ mod tests {
             jumps: 0,
             trims: 0,
             paths: vec![(0x123456, vec![(0, 0), (1700, 1200)])],
+            sequence: vec![],
         };
         assert_eq!(d.checked_dimensions(), (1700, 1200));
         assert_eq!(BP1530L[0].fit(1700, 1200), Fit::TooLarge);
@@ -313,6 +373,7 @@ mod tests {
             jumps: 0,
             trims: 0,
             paths: vec![(0x123456, vec![(0, 0), (800, 600)])],
+            sequence: vec![],
         };
         let (w, h) = fitting.checked_dimensions();
         let svg = fitting.hoop_svg(BP1530L[0], BP1530L[0].fit(w, h));
@@ -337,6 +398,32 @@ mod tests {
         assert!(d.svg().contains("#ed171f"));
         assert!(d.svg().contains("#008777"));
     }
+    #[test]
+    fn simulation_preserves_commands_and_positions() {
+        let data = fixture(&[
+            0x90, 10, 0, 10, 0, 0xfe, 0xb0, 1, 0xa0, 20, 0, 0x7f, 5, 0xff,
+        ]);
+        assert!(decode(&data).unwrap().sequence.is_empty());
+        let d = decode_simulation(&data).unwrap();
+        let commands = d
+            .sequence
+            .iter()
+            .map(|s| (s.command, s.x, s.y, s.block))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            commands,
+            [
+                (Command::Jump, 10, 0, 0),
+                (Command::Stitch, 20, 0, 0),
+                (Command::ColorChange, 20, 0, 1),
+                (Command::Trim, 40, 0, 1),
+                (Command::Stitch, 39, 5, 1)
+            ]
+        );
+        assert_eq!(d.sequence[1].color, 0xed171f);
+        assert_eq!(d.sequence[4].color, 0x008777);
+    }
+
     #[test]
     fn rejects_truncated_and_missing_end() {
         assert!(decode(&fixture(&[0x80])).is_err());
