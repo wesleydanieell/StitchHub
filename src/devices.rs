@@ -85,6 +85,16 @@ pub fn verify(host: Ipv4Addr) -> Result<Device> {
     remember(&db()?, host, Brother::new(host)?.info()?)
 }
 
+// Check the saved identity before updating its metadata. A reassigned IP is
+// not silently accepted as the previously selected machine.
+pub fn recheck(device: &Device) -> Result<Device> {
+    let info = Brother::new(device.host)?.info()?;
+    if info.machine_id.as_deref() != Some(device.id.as_str()) {
+        return Err("Machine identity changed; search again".into());
+    }
+    remember(&db()?, device.host, info)
+}
+
 pub fn selected() -> Result<Option<String>> {
     use rusqlite::OptionalExtension;
     Ok(db()?

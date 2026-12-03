@@ -10,6 +10,8 @@ struct State {
     active: Vec<String>,
     selected: Option<String>,
     verified: HashSet<String>,
+    checking: HashSet<String>,
+    unavailable: HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -19,6 +21,8 @@ pub(super) struct MachinePanel {
     subtitle: gtk::Label,
     status: gtk::Label,
     image: gtk::Image,
+    indicator: gtk::Image,
+    spinner: gtk::Spinner,
     state: Rc<RefCell<State>>,
     window: glib::WeakRef<adw::ApplicationWindow>,
 }
@@ -42,7 +46,16 @@ impl MachinePanel {
         status.set_wrap(true);
         text.append(&title);
         text.append(&subtitle);
-        text.append(&status);
+        let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        let indicator = gtk::Image::from_icon_name("dialog-question-symbolic");
+        indicator.set_pixel_size(13);
+        let spinner = gtk::Spinner::new();
+        spinner.set_size_request(13, 13);
+        spinner.set_visible(false);
+        status_row.append(&indicator);
+        status_row.append(&spinner);
+        status_row.append(&status);
+        text.append(&status_row);
         row.append(&text);
         row.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
         widget.set_child(Some(&row));
@@ -52,12 +65,14 @@ impl MachinePanel {
             subtitle,
             status,
             image,
+            indicator,
+            spinner,
             state: Rc::new(RefCell::new(State::default())),
             window: window.downgrade(),
         };
         let p = panel.clone();
         panel.widget.connect_clicked(move |_| p.open());
-        panel.reload();
+        panel.reload(true);
         panel
     }
 
@@ -71,7 +86,7 @@ impl MachinePanel {
             .cloned()
     }
 
-    fn reload(&self) {
+    fn reload(&self, check: bool) {
         let p = self.clone();
         work(
             || {
@@ -87,6 +102,9 @@ impl MachinePanel {
                     s.selected = selected;
                     drop(s);
                     p.render();
+                    if check {
+                        p.check_selected();
+                    }
                 }
                 Err(e) => p.status.set_text(&e),
             },
@@ -94,33 +112,89 @@ impl MachinePanel {
     }
 
     fn render(&self) {
+        for class in ["success", "warning", "error", "dim-label"] {
+            self.indicator.remove_css_class(class);
+        }
+        self.spinner.stop();
+        self.spinner.set_visible(false);
         if let Some(d) = self.selected() {
             let s = self.state.borrow();
             self.title.set_text(&d.name);
             self.subtitle.set_text(&details(&d));
-            self.status.set_text(&format!(
-                "{} · {} ativa(s)",
-                if s.verified.contains(&d.id) {
-                    "Verificada na última consulta"
-                } else {
-                    "Conexão não verificada"
-                },
-                s.active.len()
+            self.indicator.set_visible(true);
+            let (text, icon, class) = if s.checking.contains(&d.id) {
+                self.indicator.set_visible(false);
+                self.spinner.set_visible(true);
+                self.spinner.start();
+                (
+                    "Consultando…",
+                    "network-transmit-receive-symbolic",
+                    "dim-label",
+                )
+            } else if s.verified.contains(&d.id) {
+                ("Conectada", "emblem-ok-symbolic", "success")
+            } else if s.unavailable.contains(&d.id) {
+                ("Indisponível", "network-offline-symbolic", "error")
+            } else {
+                ("Não verificada", "dialog-question-symbolic", "dim-label")
+            };
+            self.indicator.set_icon_name(Some(icon));
+            self.indicator.add_css_class(class);
+            let text = if s.active.len() > 1 {
+                format!("{text} · {} ativas", s.active.len())
+            } else {
+                text.to_owned()
+            };
+            self.status.set_text(&text);
+            self.status.set_tooltip_text(Some(
+                "Estado da última consulta. A identidade é validada novamente antes de cada envio.",
             ));
             self.image.set_icon_name(Some("network-workgroup-symbolic"));
         } else {
             self.title.set_text("Nenhuma máquina selecionada");
             self.subtitle.set_text("Procurar ou cadastrar máquina");
             self.status.set_text("");
+            self.indicator.set_visible(false);
             self.image.set_icon_name(Some("network-offline-symbolic"));
         }
     }
 
     fn mark_verified(&self, devices: &[Device]) {
-        self.state
-            .borrow_mut()
-            .verified
-            .extend(devices.iter().map(|d| d.id.clone()));
+        let mut s = self.state.borrow_mut();
+        for d in devices {
+            s.verified.insert(d.id.clone());
+            s.unavailable.remove(&d.id);
+            if let Some(old) = s.devices.iter_mut().find(|old| old.id == d.id) {
+                *old = d.clone();
+            }
+        }
+    }
+    fn check_selected(&self) {
+        let Some(d) = self.selected() else {
+            return;
+        };
+        if !self.state.borrow_mut().checking.insert(d.id.clone()) {
+            return;
+        }
+        self.render();
+        let p = self.clone();
+        let id = d.id.clone();
+        work(
+            move || result(devices::recheck(&d)),
+            move |r| {
+                p.state.borrow_mut().checking.remove(&id);
+                match r {
+                    Ok(d) => p.mark_verified(&[d]),
+                    Err(e) => {
+                        let mut s = p.state.borrow_mut();
+                        s.verified.remove(&id);
+                        s.unavailable.insert(id);
+                        eprintln!("Machine check: {e}");
+                    }
+                }
+                p.render();
+            },
+        );
     }
 
     fn open(&self) {
@@ -170,7 +244,7 @@ impl MachinePanel {
                 work(
                     move || result(devices::select(&id)),
                     move |r| match r {
-                        Ok(()) => p.reload(),
+                        Ok(()) => p.reload(true),
                         Err(e) => p.status.set_text(&e),
                     },
                 );
@@ -341,7 +415,14 @@ impl Manager {
         detail.set_wrap(true);
         text.append(&detail);
         let enabled = active.contains(&d.id);
-        let verified = self.panel.state.borrow().verified.contains(&d.id);
+        let (verified, unavailable, checking) = {
+            let s = self.panel.state.borrow();
+            (
+                s.verified.contains(&d.id),
+                s.unavailable.contains(&d.id),
+                s.checking.contains(&d.id),
+            )
+        };
         let status = if selected == Some(d.id.as_str()) {
             "Destino selecionado"
         } else if enabled {
@@ -352,8 +433,12 @@ impl Manager {
         text.append(&label(
             &format!(
                 "{status} · {}",
-                if verified {
-                    "Verificada na última consulta"
+                if checking {
+                    "Consultando…"
+                } else if verified {
+                    "Conectada na última consulta"
+                } else if unavailable {
+                    "Indisponível"
                 } else {
                     "Não verificada"
                 }
@@ -380,10 +465,7 @@ impl Manager {
                 work(
                     move || {
                         result((|| {
-                            let verified = devices::verify(target.host)?;
-                            if verified.id != target.id {
-                                return Err("Machine identity changed; search again".into());
-                            }
+                            let verified = devices::recheck(&target)?;
                             devices::select(&verified.id)?;
                             Ok(verified)
                         })())
@@ -406,10 +488,7 @@ impl Manager {
                 work(
                     move || {
                         result((|| {
-                            let found = devices::verify(target.host)?;
-                            if found.id != target.id {
-                                return Err("Machine identity changed; search again".into());
-                            }
+                            let found = devices::recheck(&target)?;
                             Ok(found)
                         })())
                     },
@@ -420,7 +499,9 @@ impl Manager {
                                 m.notice.set_text("Conexão verificada.");
                             }
                             Err(e) => {
-                                m.panel.state.borrow_mut().verified.remove(&id);
+                                let mut s = m.panel.state.borrow_mut();
+                                s.verified.remove(&id);
+                                s.unavailable.insert(id);
                                 m.notice.set_text(&e);
                             }
                         }
@@ -500,6 +581,16 @@ impl Manager {
             move |r| {
                 match r {
                     Ok(found) => {
+                        {
+                            let mut state = m.panel.state.borrow_mut();
+                            state.verified.clear();
+                            state.unavailable = state
+                                .active
+                                .iter()
+                                .filter(|id| !found.iter().any(|d| &d.id == *id))
+                                .cloned()
+                                .collect();
+                        }
                         m.panel.mark_verified(&found);
                         m.notice.set_text(&format!(
                             "{} máquina(s) encontradas. Selecione as que deseja utilizar.",
