@@ -1,6 +1,7 @@
 mod brother;
 mod devices;
 mod discovery;
+mod dst;
 mod hoops;
 mod library;
 mod pec;
@@ -75,7 +76,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             _ => {
                 return Err(
-                    "Usage: stitchhub inspect <file.pes|file.pec> [new-preview.svg]".into(),
+                    "Usage: stitchhub inspect <file.pes|file.pec|file.dst> [new-preview.svg]"
+                        .into(),
                 );
             }
         }

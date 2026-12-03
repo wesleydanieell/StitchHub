@@ -43,7 +43,7 @@ pub struct Design {
     pub stitches: usize,
     pub jumps: usize,
     pub trims: usize,
-    paths: Vec<(u32, Vec<(i32, i32)>)>,
+    pub(crate) paths: Vec<(u32, Vec<(i32, i32)>)>,
     pub(crate) sequence: Vec<Step>,
 }
 
@@ -62,7 +62,15 @@ impl Design {
         if data.len() as u64 > MAX_FILE {
             return Err("Design exceeds 32 MiB reader limit".into());
         }
-        decode_mode(&data, record)
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("dst"))
+        {
+            crate::dst::decode(&data, record)
+        } else {
+            decode_mode(&data, record)
+        }
     }
 
     pub(crate) fn bounds(&self) -> (i32, i32, i32, i32) {

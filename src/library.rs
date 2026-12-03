@@ -5,7 +5,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const DECODER_VERSION: i64 = 2;
+const DECODER_VERSION: i64 = 3;
 static SCAN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug)]
@@ -379,9 +379,11 @@ pub(crate) fn supported(path: &Path) -> bool {
     })
 }
 pub(crate) fn preview_supported(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("pes") || e.eq_ignore_ascii_case("pec"))
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["pes", "pec", "dst"]
+            .iter()
+            .any(|ext| e.eq_ignore_ascii_case(ext))
+    })
 }
 
 fn signature(m: &Metadata) -> (i64, i64, i64) {

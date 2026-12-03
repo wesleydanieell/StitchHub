@@ -648,6 +648,7 @@ impl PreviewState {
         let panel = self.clone();
         let simulation_item = item.clone();
         let timing = item.timing;
+        let is_dst = item.format() == "DST";
         let profile = item.profile;
         let preview = preview.clone();
         let loading = label("Carregando matriz…", "dim-label");
@@ -785,7 +786,15 @@ impl PreviewState {
                             &format!("{stitches} pontos · {colors} cores"),
                             "dim-label",
                         ));
-                        let color_source = if custom_colors == 0 {
+                        let color_source = if is_dst {
+                            if custom_colors == 0 {
+                                "Cores: ilustrativas (DST)".into()
+                            } else if custom_colors == colors {
+                                "Cores: RGB do cabeçalho DST".into()
+                            } else {
+                                format!("Cores: {custom_colors} de {colors} blocos com RGB do DST")
+                            }
+                        } else if custom_colors == 0 {
                             "Cores: paleta PEC".to_owned()
                         } else if custom_colors == colors {
                             "Cores: RGB original do PES".to_owned()

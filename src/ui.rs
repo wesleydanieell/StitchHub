@@ -1181,7 +1181,7 @@ impl Ui {
                 .is_some_and(|e| e.eq_ignore_ascii_case("pes"))
         }) {
             self.report(
-                "A transferência Brother aceita apenas PES. PEC está disponível para visualização.",
+                "A transferência Brother aceita apenas PES. Outros formatos compatíveis estão disponíveis para visualização.",
             );
             return;
         }
