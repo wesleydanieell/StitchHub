@@ -290,7 +290,8 @@ machine before manually permitting a retry in the queue.
   rotate the original file. Keep strict upload preflight unchanged.
 - [x] Persist reported model code and associate the observed BP1530L profile.
 - [ ] Expand hoop profiles to more machine models based on documented compatibility.
-- [ ] Expand format readers, library watching and large-catalog virtualization.
+- [ ] Refine existing format readers, library watching and large-catalog virtualization.
+- PXF remains catalog-only; decoding and conversion are intentionally out of scope.
 - [ ] Package, audit and test for public release.
 
 The inspector currently shows the explicitly labeled BP1530L reference

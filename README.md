@@ -72,6 +72,8 @@ confirmation in the GUI; uncertain deliveries must be reviewed before retrying.
 - [ ] Audit transport security, architecture and accessibility
 - [ ] Package and publish Linux releases
 
+PXF remains catalog-only; PXF decoding and conversion are outside the current roadmap.
+
 See [development notes](docs/development.md) for the implementation history,
 detailed roadmap, validation records and known limitations.
 
