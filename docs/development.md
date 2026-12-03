@@ -491,3 +491,22 @@ files with and without an operator stop matched 32 x 18 mm dimensions,
 cache reuse, inspector label and simulation stop command were verified.
 Physical Janome files and unusual control variants remain unverified.
 No transfer was initiated. Next: EXP, VP3, then safe PES conversion.
+
+## Melco EXP reader
+
+Native EXP decoding shares the bounded geometry builder and illustrative
+palette with DST. Signed relative stitch movements, jumps, explicit
+trims and color-change records are preserved. A color-change record
+with a displacement is represented as a change followed by a jump.
+EXP terminates at EOF; incomplete records and unknown controls fail.
+Stops and changes are encoded identically, so the reader cannot
+distinguish them. INF/COL sidecars are deferred until cache signatures
+can track auxiliary files; the inspector labels colors as illustrative.
+Library decoder version 5 refreshes formerly unsupported EXP files.
+
+66 tests passed; Clippy and build clean. A PyEmbroidery-generated
+EXP matched 32 x 18 mm, 8 stitches, two blocks, two jumps and one trim.
+Isolated library scanning, cache reuse, inspector metadata and simulation
+of the trim command were verified. Real machine files and other EXP
+variants remain unverified. No transfer was initiated. Next: VP3 and
+safe conversion to PES.
