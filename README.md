@@ -90,6 +90,18 @@ reported ID and selectable across restarts. The selected registered machine
 can be used for offline queue preparation; actual sending revalidates its
 identity. Existing jobs retain their recorded destination IP.
 
+The sidebar now uses a single machine card. With zero or one active
+machine, it opens a floating management window; with multiple active
+machines, a popover switches the destination or opens management.
+Saved devices, active devices and the selected destination are independent.
+Discovery lists compatible devices without automatically selecting them.
+Manual verification or Connect registers/selects an identity; Disconnect
+only removes it from the active set. Firmware and embroidery area are
+cached from successful diagnostics. The status indicates the last
+verification, not a continuous connection or socket. Existing jobs
+retain their original machine identity and are not reassigned by switching
+the card.
+
 The tray supports multi-selection, removal in a transaction, and moving
 pending selections earlier/later. The database migrates existing jobs to
 persistent positions. Sending still requires explicit confirmation and stops
@@ -173,5 +185,11 @@ machine before manually permitting a retry in the queue.
   including existing queue migration, ordering, atomic removal and identity
   updates. Manual registration on actual BP1530L succeeded; subnet sweep
   did not find it. Existing confirmed transfer history was preserved.
+- Machine card and floating management window implemented. The previous
+  device registry was migrated; 27 tests passed including multiple active
+  machines and fallback selection. The real sidebar card was clicked
+  through AT-SPI and the management window opened. The latest hardware
+  diagnostic timed out, so new metadata and multi-machine physical
+  behavior have not been validated.
 - Next: validate UI interactions, improve discovery reliability and large
   library performance, add inspector and live queue progress.
