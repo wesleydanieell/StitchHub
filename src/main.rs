@@ -1,4 +1,5 @@
 mod brother;
+mod discovery;
 
 use brother::{Brother, Delivery};
 use std::path::Path;
@@ -7,8 +8,21 @@ use std::process::ExitCode;
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [command, host, rest @ ..] = args.as_slice() else {
-        return Err("Usage: stitchhub <info|status|send> <private IPv4 address> [file.pes]".into());
+        return Err("Usage: stitchhub <info|status|send> <private IPv4 address> [file.pes] | discover <private network/24>".into());
     };
+    if command == "discover" && rest.is_empty() {
+        let machines = discovery::discover(host)?;
+        if machines.is_empty() {
+            println!("No compatible machines found; try again or use the machine's IP.");
+        }
+        for (ip, info) in machines {
+            println!(
+                "{ip}: {} (model {}, firmware {})",
+                info.name, info.model, info.version
+            );
+        }
+        return Ok(());
+    }
     let machine = Brother::new(host.parse()?)?;
     match (command.as_str(), rest) {
         ("info", []) => {
@@ -48,7 +62,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         },
         _ => {
             return Err(
-                "Usage: stitchhub <info|status|send> <private IPv4 address> [file.pes]".into(),
+                "Usage: stitchhub <info|status|send> <private IPv4 address> [file.pes] | discover <private network/24>".into(),
             );
         }
     }

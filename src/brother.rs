@@ -138,6 +138,11 @@ impl Brother {
         parse_info(&data.body)
     }
 
+    pub(crate) fn probe(&self) -> Result<Info> {
+        let response = self.request("/info", None, "3", "6")?;
+        parse_info(&response.body)
+    }
+
     pub fn storage(&self) -> Result<Storage> {
         self.info()?;
         self.read_storage()
@@ -224,6 +229,16 @@ impl Brother {
     }
 
     fn request_once(&self, path: &str, body: Option<&[u8]>) -> Result<Response> {
+        self.request(path, body, "15", "30")
+    }
+
+    fn request(
+        &self,
+        path: &str,
+        body: Option<&[u8]>,
+        connect: &str,
+        total: &str,
+    ) -> Result<Response> {
         // The machine has a self-signed certificate and legacy RSA TLS.
         // Restrict the exception to this explicit LAN address; do not use proxies.
         let mut cmd = Command::new("curl");
@@ -243,9 +258,9 @@ impl Brother {
             "--ciphers",
             "DEFAULT:@SECLEVEL=1",
             "--connect-timeout",
-            "15",
+            connect,
             "--max-time",
-            "30",
+            total,
             "--max-filesize",
             "1048576",
             "--write-out",
