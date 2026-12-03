@@ -559,3 +559,25 @@ machine acceptance and actual stitch-out remain unverified, as do
 complex variants. Next: manually validate one converted PES on the
 BP1530L before automatic conversion-to-queue integration; add batch
 export, auxiliary thread charts and library monitoring.
+
+## Batch PES export
+
+Multi-select designs and right-click a selected preview to export the
+selection to a local folder. The batch uses the same validated offline
+converter as single-file export. Every selected source has a result;
+unsupported formats, failed validations and existing destinations are
+reported without interrupting unrelated conversions. Duplicate target
+names are rejected for all conflicting sources. Output files are never
+overwritten or silently renamed. The GUI performs conversions off the
+main thread and provides progress and per-file outcomes. CLI
+convert-batch returns a nonzero exit status if any file was not exported.
+
+71 automated tests passed; Clippy and compilation clean. CLI verification
+using four test files produced two byte-identical successful conversions
+and two failures (unsupported JEF stop and existing PES); the existing
+file was preserved. Multi-selection, context menu and confirmation were
+verified in an isolated GUI session. The native folder chooser could
+not be completed reliably with automated desktop interaction, so the
+final GUI result window still needs manual verification. No uploads
+were initiated. Physical-machine acceptance remains a prerequisite
+for automatic conversion-to-queue integration. PXF remains out of scope.

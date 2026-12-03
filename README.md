@@ -43,6 +43,7 @@ operations. For example:
     cargo run -- info 10.42.1.50
     cargo run -- inspect design.pes preview.svg
     cargo run -- convert design.dst converted.pes
+    cargo run -- convert-batch /path/to/output design.dst design.jef
     cargo run -- library scan /path/to/designs
     cargo run -- queue list
     cargo run -- queue history
@@ -67,7 +68,8 @@ confirmation in the GUI; uncertain deliveries must be reviewed before retrying.
 - [x] Read single-design VP3 files with RGB thread blocks
 - [ ] Support external EXP thread charts and additional VP3 variants
 - [x] Experimental offline PES export with exact internal round-trip validation
-- [ ] Validate converted PES on hardware, add batch conversion and transfer integration
+- [x] Batch PES export with per-file outcomes and collision protection
+- [ ] Validate converted PES on hardware and add transfer integration
 - [ ] Improve library file monitoring and performance
 - [ ] Audit transport security, architecture and accessibility
 - [ ] Package and publish Linux releases
