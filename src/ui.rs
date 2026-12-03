@@ -1,3 +1,4 @@
+mod export_batch;
 mod file_tree;
 mod history;
 mod hoop_preview;
@@ -800,11 +801,30 @@ impl Ui {
                         let convert = gtk::Button::with_label("Exportar como PES (experimental)");
                         convert.add_css_class("flat");
                         let p = pop.clone();
+                        let export_ui = u.clone();
+                        let export_path = path.clone();
                         convert.connect_clicked(move |_| {
                             p.popdown();
-                            u.export_pes(path.clone());
+                            export_ui.export_pes(export_path.clone());
                         });
                         menu.append(&convert);
+                    }
+                    let selection = u.export_selection(&path);
+                    if selection.len() > 1
+                        && selection.iter().any(|p| crate::pes_writer::supported(p))
+                    {
+                        let batch = gtk::Button::with_label(&format!(
+                            "Exportar seleção como PES ({})",
+                            selection.len()
+                        ));
+                        batch.add_css_class("flat");
+                        let p = pop.clone();
+                        let u = u.clone();
+                        batch.connect_clicked(move |_| {
+                            p.popdown();
+                            export_batch::choose(&u, selection.clone());
+                        });
+                        menu.append(&batch);
                     }
                     pop.set_child(Some(&menu));
                     pop.connect_closed(|p| p.unparent());
@@ -879,6 +899,23 @@ impl Ui {
             });
         });
         dialog.present(Some(&self.window));
+    }
+
+    fn export_selection(&self, clicked: &Path) -> Vec<PathBuf> {
+        let state = self.state.borrow();
+        let paths = self
+            .grid
+            .selected_children()
+            .iter()
+            .filter_map(|c| state.shown.get(c.index() as usize))
+            .filter_map(|&i| state.entries.get(i))
+            .map(|e| e.path.clone())
+            .collect::<Vec<_>>();
+        if paths.iter().any(|p| p == clicked) {
+            paths
+        } else {
+            vec![clicked.to_path_buf()]
+        }
     }
 
     fn selected(&self) -> Vec<PathBuf> {

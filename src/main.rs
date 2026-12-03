@@ -97,6 +97,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
+    if let [command, folder, sources @ ..] = args.as_slice()
+        && command == "convert-batch"
+    {
+        let sources = sources.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let rows = pes_writer::convert_batch(&sources, Path::new(folder), |_, _| {})?;
+        let mut failed = 0;
+        for row in rows {
+            match row.outcome {
+                Ok(path) => println!("OK\t{}\t{}", row.source.display(), path.display()),
+                Err(e) => {
+                    failed += 1;
+                    eprintln!("ERROR\t{}\t{e}", row.source.display());
+                }
+            }
+        }
+        if failed != 0 {
+            return Err(format!("{failed} file(s) not exported").into());
+        }
+        return Ok(());
+    }
     if args.first().is_some_and(|arg| arg == "library") {
         let mut library = library::Library::open()?;
         match &args[1..] {

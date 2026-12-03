@@ -39,6 +39,55 @@ pub(crate) fn convert(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug)]
+pub(crate) struct ExportResult {
+    pub source: std::path::PathBuf,
+    pub outcome: std::result::Result<std::path::PathBuf, String>,
+}
+
+// Every input receives a result. Ambiguous output names are rejected for
+// all affected inputs; existing files are never renamed or replaced.
+pub(crate) fn convert_batch(
+    sources: &[std::path::PathBuf],
+    folder: &Path,
+    mut progress: impl FnMut(usize, &Path),
+) -> Result<Vec<ExportResult>> {
+    if sources.is_empty() || !folder.is_dir() {
+        return Err("Select source files and an existing local destination folder".into());
+    }
+    let mut counts = std::collections::HashMap::new();
+    let targets = sources
+        .iter()
+        .map(|source| {
+            if !supported(source) {
+                return None;
+            }
+            let filename = source.with_extension("pes").file_name()?.to_owned();
+            let target = folder.join(filename);
+            *counts.entry(target.clone()).or_insert(0usize) += 1;
+            Some(target)
+        })
+        .collect::<Vec<_>>();
+    let mut results = Vec::with_capacity(sources.len());
+    for (i, (source, target)) in sources.iter().zip(targets).enumerate() {
+        progress(i, source);
+        let outcome = match target {
+            None => Err("Formato não suportado para conversão".into()),
+            Some(target) if counts[&target] > 1 => {
+                Err("Mais de uma matriz possui o mesmo nome de saída".into())
+            }
+            Some(target) => convert(source, &target)
+                .map(|()| target)
+                .map_err(|e| e.to_string()),
+        };
+        results.push(ExportResult {
+            source: source.clone(),
+            outcome,
+        });
+    }
+    Ok(results)
+}
+
 fn short(data: &mut Vec<u8>, value: u16) {
     data.extend(value.to_le_bytes());
 }
@@ -259,6 +308,50 @@ pub(crate) fn encode(design: &Design) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::design_builder::Builder;
+    #[test]
+    fn batch_reports_collisions_failures_and_independent_successes() {
+        let root =
+            std::env::temp_dir().join(format!("stitchhub-export-batch-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let out = root.join("out");
+        std::fs::create_dir(&out).unwrap();
+        let files = [
+            "good.exp",
+            "duplicate.exp",
+            "duplicate.dst",
+            "existing.exp",
+            "broken.exp",
+            "unknown.pxf",
+        ]
+        .map(|n| root.join(n));
+        for path in &files {
+            std::fs::write(path, [10, 20, 5, 6]).unwrap();
+        }
+        std::fs::write(&files[4], [1]).unwrap();
+        std::fs::write(out.join("existing.pes"), b"original").unwrap();
+        let mut seen = vec![];
+        let rows = convert_batch(&files, &out, |i, _| seen.push(i)).unwrap();
+        assert_eq!(seen, (0..6).collect::<Vec<_>>());
+        assert_eq!(rows[0].outcome.as_ref().unwrap(), &out.join("good.pes"));
+        assert!(rows[1..].iter().all(|r| r.outcome.is_err()));
+        assert!(rows[1].outcome.as_ref().unwrap_err().contains("mesmo nome"));
+        assert!(rows[2].outcome.as_ref().unwrap_err().contains("mesmo nome"));
+        assert_eq!(
+            std::fs::read(out.join("existing.pes")).unwrap(),
+            b"original"
+        );
+        assert_eq!(std::fs::read(&files[0]).unwrap(), [10, 20, 5, 6]);
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2);
+        assert!(Design::read(&out.join("good.pes")).is_ok());
+    }
+
     #[test]
     fn exact_round_trip_preserves_signed_coordinates_colors_and_commands() {
         let mut b = Builder::new(0x123456, true);
