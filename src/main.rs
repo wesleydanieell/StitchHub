@@ -4,6 +4,7 @@ mod devices;
 mod discovery;
 mod dst;
 mod exp;
+mod file_ops;
 mod hoops;
 mod jef;
 mod library;

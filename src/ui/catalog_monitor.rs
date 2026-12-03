@@ -84,7 +84,7 @@ pub(super) fn start(ui: &Ui) {
     });
 }
 
-fn refresh(ui: &Ui, changed: &[PathBuf]) {
+pub(super) fn refresh(ui: &Ui, changed: &[PathBuf]) {
     let (source, generation) = {
         let s = ui.state.borrow();
         let affected = match &s.source {

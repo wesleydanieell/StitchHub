@@ -1,5 +1,6 @@
 mod catalog_monitor;
 mod export_batch;
+mod file_actions;
 mod file_tree;
 mod history;
 mod hoop_preview;
@@ -129,6 +130,7 @@ struct State {
     shown: Vec<usize>,
     generation: u64,
     busy: bool,
+    file_operation: bool,
     list: bool,
     thumbnail: i32,
     sort: u32,
@@ -789,7 +791,8 @@ impl Ui {
             {
                 card.add_controller(drag);
             }
-            if e.error.is_none() && library::preview_supported(&e.path) {
+            {
+                let previewable = e.error.is_none() && library::preview_supported(&e.path);
                 let gesture = gtk::GestureClick::new();
                 gesture.set_button(3);
                 gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -818,8 +821,10 @@ impl Ui {
                         p.popdown();
                         inspect_ui.inspect_path(&inspect_path);
                     });
-                    menu.append(&action);
-                    if crate::pes_writer::supported(&path) {
+                    if previewable {
+                        menu.append(&action);
+                    }
+                    if previewable && crate::pes_writer::supported(&path) {
                         let convert = gtk::Button::with_label("Exportar como PES (experimental)");
                         convert.add_css_class("flat");
                         let p = pop.clone();
@@ -831,7 +836,7 @@ impl Ui {
                         });
                         menu.append(&convert);
                     }
-                    let selection = u.export_selection(&path);
+                    let selection = u.context_selection(&path);
                     if selection.len() > 1
                         && selection.iter().any(|p| crate::pes_writer::supported(p))
                     {
@@ -842,12 +847,14 @@ impl Ui {
                         batch.add_css_class("flat");
                         let p = pop.clone();
                         let u = u.clone();
+                        let selection = selection.clone();
                         batch.connect_clicked(move |_| {
                             p.popdown();
                             export_batch::choose(&u, selection.clone());
                         });
                         menu.append(&batch);
                     }
+                    file_actions::append(&u, &menu, &pop, selection.clone());
                     pop.set_child(Some(&menu));
                     pop.connect_closed(|p| p.unparent());
                     pop.popup();
@@ -923,7 +930,7 @@ impl Ui {
         dialog.present(Some(&self.window));
     }
 
-    fn export_selection(&self, clicked: &Path) -> Vec<PathBuf> {
+    fn context_selection(&self, clicked: &Path) -> Vec<PathBuf> {
         let state = self.state.borrow();
         let paths = self
             .grid
@@ -1910,6 +1917,7 @@ fn build(app: &adw::Application) {
             shown: vec![],
             generation: 0,
             busy: false,
+            file_operation: false,
             list: false,
             thumbnail: 124,
             sort: 0,
@@ -2218,6 +2226,10 @@ fn build(app: &adw::Application) {
     {
         let u = ui.clone();
         ui.window.connect_close_request(move |_| {
+            if u.state.borrow().file_operation {
+                u.report("Aguarde a conclusão da organização dos arquivos.");
+                return glib::Propagation::Stop;
+            }
             if u.state.borrow().batch_stop.is_some() {
                 u.report("Aguarde a confirmação da matriz atual antes de fechar.");
                 glib::Propagation::Stop
