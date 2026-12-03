@@ -42,12 +42,11 @@ machine before manually repeating a send. No durable queue exists yet.
 - https://github.com/tminichetti/brother-wifi-transfer/blob/main/PROTOCOL.md
   (protocol facts only; implementation written independently)
 - https://github.com/simpsoka/zigzag (related interoperability project)
-- Hardware: Brother BP1530L (model 56, firmware 1.73, 160 x 260 mm,
-  PEDXML v1). On 2026-12-03, GET /info returned valid JSON using
-  curl with TLS 1.2 and DEFAULT:@SECLEVEL=1. Subsequent CLI requests
-  timed out; ping received 1 of 4 replies. After adding read retries,
-  the Rust CLI status command recovered from a 15s timeout and returned
-  4,194,304 of 4,194,304 bytes free, with no files listed. No files were
-  uploaded or deleted.
-- Next: implement validated PES transfer with uncertain-delivery handling,
-  then explicit discovery. Wi-Fi remains intermittent.
+- Compatibility was checked against a Brother BP1530L (model 56,
+  firmware 1.73, 160 x 260 mm, PEDXML v1). GET /info worked with TLS 1.2
+  and the legacy cipher compatibility setting. Read retries recovered
+  from intermittent timeouts; storage could be queried.
+- A single PES v1 test transfer returned HTTP 204; a subsequent storage
+  query found a new file with the expected byte-count change. The
+  operator confirmed receipt. No duplicate upload was attempted.
+  Stitch-out has not been tested.
