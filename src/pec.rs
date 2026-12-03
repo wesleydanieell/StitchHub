@@ -40,7 +40,7 @@ impl Design {
         decode(&data)
     }
 
-    pub fn svg(&self) -> String {
+    fn bounds(&self) -> (i32, i32, i32, i32) {
         let mut points = self.paths.iter().flat_map(|(_, p)| p.iter());
         let &(x, y) = points.next().unwrap_or(&(0, 0));
         let (mut left, mut top, mut right, mut bottom) = (x, y, x, y);
@@ -50,6 +50,65 @@ impl Design {
             right = right.max(x);
             bottom = bottom.max(y);
         }
+        (left, top, right, bottom)
+    }
+
+    pub fn checked_dimensions(&self) -> (u32, u32) {
+        let (left, top, right, bottom) = self.bounds();
+        (
+            u32::from(self.width).max(right.abs_diff(left)),
+            u32::from(self.height).max(bottom.abs_diff(top)),
+        )
+    }
+
+    pub fn hoop_svg(&self, hoop: crate::hoops::Hoop, fit: crate::hoops::Fit) -> String {
+        use crate::hoops::Fit;
+        let (left, top, right, bottom) = self.bounds();
+        let (w, h) = self.checked_dimensions();
+        let rotated = fit == Fit::Rotated;
+        let (w, h) = if rotated { (h, w) } else { (w, h) };
+        let scale =
+            (216.0 / f64::from(w.max(hoop.width))).min(216.0 / f64::from(h.max(hoop.height)));
+        let hw = f64::from(hoop.width) * scale;
+        let hh = f64::from(hoop.height) * scale;
+        let border = if fit == Fit::TooLarge {
+            "#c01c28"
+        } else {
+            "#777777"
+        };
+        let mut svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\" viewBox=\"0 0 256 256\"><rect x=\"{:.2}\" y=\"{:.2}\" width=\"{hw:.2}\" height=\"{hh:.2}\" rx=\"2\" fill=\"#f3f0e8\" stroke=\"{border}\" stroke-width=\"1.5\" stroke-dasharray=\"4 3\"/>",
+            128. - hw / 2.,
+            128. - hh / 2.
+        );
+        let cx = (f64::from(left) + f64::from(right)) / 2.;
+        let cy = (f64::from(top) + f64::from(bottom)) / 2.;
+        self.write_paths(&mut svg, |x, y| {
+            let (x, y) = (f64::from(x) - cx, f64::from(y) - cy);
+            let (x, y) = if rotated { (-y, x) } else { (x, y) };
+            (128. + x * scale, 128. + y * scale)
+        });
+        // Outline of the effective design bounds; this also exposes declared
+        // dimensions that exceed the drawn stitches.
+        let dw = f64::from(w) * scale;
+        let dh = f64::from(h) * scale;
+        let _ = write!(
+            svg,
+            "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{dw:.2}\" height=\"{dh:.2}\" fill=\"none\" stroke=\"{}\" stroke-width=\"0.75\" opacity=\"0.7\"/>",
+            128. - dw / 2.,
+            128. - dh / 2.,
+            if fit == Fit::TooLarge {
+                "#c01c28"
+            } else {
+                "#777777"
+            }
+        );
+        svg.push_str("</svg>");
+        svg
+    }
+
+    pub fn svg(&self) -> String {
+        let (left, top, right, bottom) = self.bounds();
         let w = (f64::from(right) - f64::from(left)).max(1.0);
         let h = (f64::from(bottom) - f64::from(top)).max(1.0);
         let scale = (224.0 / w).min(224.0 / h);
@@ -58,6 +117,16 @@ impl Design {
         let mut svg = String::from(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\" viewBox=\"0 0 256 256\"><rect width=\"256\" height=\"256\" rx=\"8\" fill=\"#f3f0e8\"/>",
         );
+        self.write_paths(&mut svg, |x, y| {
+            (
+                (f64::from(x) - f64::from(left)) * scale + ox,
+                (f64::from(y) - f64::from(top)) * scale + oy,
+            )
+        });
+        svg.push_str("</svg>");
+        svg
+    }
+    fn write_paths(&self, svg: &mut String, transform: impl Fn(i32, i32) -> (f64, f64)) {
         for (color, path) in &self.paths {
             if path.len() < 2 {
                 continue;
@@ -67,14 +136,11 @@ impl Design {
                 "<path fill=\"none\" stroke=\"#{color:06x}\" stroke-width=\"1.1\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\""
             );
             for (i, &(x, y)) in path.iter().enumerate() {
-                let x = (f64::from(x) - f64::from(left)) * scale + ox;
-                let y = (f64::from(y) - f64::from(top)) * scale + oy;
+                let (x, y) = transform(x, y);
                 let _ = write!(svg, "{}{x:.2} {y:.2}", if i == 0 { 'M' } else { 'L' });
             }
             svg.push_str("\"/>");
         }
-        svg.push_str("</svg>");
-        svg
     }
 }
 
@@ -228,6 +294,26 @@ mod tests {
         data.extend(stream);
         data
     }
+    #[test]
+    fn hoop_preview_preserves_scale_and_checks_real_stitch_bounds() {
+        use crate::hoops::{BP1530L, Fit};
+        let d = Design {
+            width: 100,
+            height: 100,
+            colors: 1,
+            stitches: 1,
+            jumps: 0,
+            trims: 0,
+            paths: vec![(0x123456, vec![(0, 0), (1700, 1200)])],
+        };
+        assert_eq!(d.checked_dimensions(), (1700, 1200));
+        assert_eq!(BP1530L[0].fit(1700, 1200), Fit::TooLarge);
+        let svg = d.hoop_svg(BP1530L[1], Fit::Rotated);
+        assert!(svg.contains("#123456"));
+        assert!(svg.contains("stroke-dasharray"));
+        assert!(d.hoop_svg(BP1530L[0], Fit::TooLarge).contains("#c01c28"));
+    }
+
     #[test]
     fn reads_stitches_and_does_not_draw_jumps() {
         let d = decode(&fixture(&[

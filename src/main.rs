@@ -1,6 +1,7 @@
 mod brother;
 mod devices;
 mod discovery;
+mod hoops;
 mod library;
 mod pec;
 mod queue;

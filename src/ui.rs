@@ -1,4 +1,5 @@
 mod file_tree;
+mod hoop_preview;
 mod machine_panel;
 mod preferences;
 mod rubberband;
@@ -137,6 +138,8 @@ struct Ui {
     heading: gtk::Label,
     status: gtk::Label,
     machines: MachinePanel,
+    inspector: hoop_preview::Inspector,
+    inspector_toggle: gtk::ToggleButton,
     pathbar: gtk::Entry,
     breadcrumbs: gtk::Box,
     path_stack: gtk::Stack,
@@ -745,6 +748,39 @@ impl Ui {
             {
                 card.add_controller(drag);
             }
+            if e.error.is_none() && library::preview_supported(&e.path) {
+                let gesture = gtk::GestureClick::new();
+                gesture.set_button(3);
+                gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+                gesture.connect_pressed(|g, _, _, _| {
+                    g.set_state(gtk::EventSequenceState::Claimed);
+                });
+                let u = self.clone();
+                let path = e.path.clone();
+                let anchor = card.downgrade();
+                gesture.connect_released(move |_, _, x, y| {
+                    let Some(anchor) = anchor.upgrade() else {
+                        return;
+                    };
+                    let pop = gtk::Popover::new();
+                    pop.set_parent(&anchor);
+                    pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                    let action = gtk::Button::with_label("Ver compatibilidade de bastidores");
+                    action.add_css_class("flat");
+                    let u = u.clone();
+                    let path = path.clone();
+                    let p = pop.clone();
+                    action.connect_clicked(move |_| {
+                        p.popdown();
+                        u.inspector_toggle.set_active(true);
+                        u.inspector.select(vec![path.clone()]);
+                    });
+                    pop.set_child(Some(&action));
+                    pop.connect_closed(|p| p.unparent());
+                    pop.popup();
+                });
+                card.add_controller(gesture);
+            }
             self.grid.insert(&card, -1);
         }
         let count = state.shown.len();
@@ -1318,6 +1354,12 @@ fn build(app: &adw::Application) {
     let add = gtk::Button::with_label("Adicionar à fila");
     add.add_css_class("suggested-action");
     header.pack_end(&add);
+    let inspector_toggle = gtk::ToggleButton::builder()
+        .icon_name("sidebar-show-right-symbolic")
+        .tooltip_text("Mostrar ou ocultar visualizador")
+        .active(true)
+        .build();
+    header.pack_end(&inspector_toggle);
     root.append(&header);
     let main = gtk::Paned::new(gtk::Orientation::Horizontal);
     main.set_position(250);
@@ -1438,6 +1480,9 @@ fn build(app: &adw::Application) {
     let select_all = gtk::Button::with_label("Selecionar tudo");
     select_all.add_css_class("flat");
     menu.append(&select_all);
+    let hoops = gtk::Button::with_label("Ver compatibilidade de bastidores");
+    hoops.add_css_class("flat");
+    menu.append(&hoops);
     options.set_child(Some(&menu));
     view.set_popover(Some(&options));
     toolbar.append(&view);
@@ -1455,7 +1500,22 @@ fn build(app: &adw::Application) {
         .build();
     let grid_scroll = scroll(&grid);
     content.append(&rubberband::wrap(&grid, &grid_scroll));
-    right.set_start_child(Some(&content));
+    let inspector = hoop_preview::Inspector::new();
+    let workspace = gtk::Paned::new(gtk::Orientation::Horizontal);
+    workspace.set_start_child(Some(&content));
+    workspace.set_end_child(Some(&inspector.widget));
+    workspace.set_resize_start_child(true);
+    workspace.set_resize_end_child(false);
+    workspace.set_shrink_end_child(false);
+    workspace.add_tick_callback(|split, _| {
+        if split.width() > 400 {
+            split.set_position(split.width() - 305);
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    });
+    right.set_start_child(Some(&workspace));
     let queue = gtk::Box::new(gtk::Orientation::Vertical, 8);
     queue.add_css_class("queue-panel");
     queue.set_height_request(190);
@@ -1618,6 +1678,8 @@ fn build(app: &adw::Application) {
         heading,
         status,
         machines,
+        inspector,
+        inspector_toggle: inspector_toggle.clone(),
         pathbar,
         breadcrumbs,
         path_stack,
@@ -1816,6 +1878,34 @@ fn build(app: &adw::Application) {
         });
     }
     ui.window.add_controller(keys);
+    {
+        let u = ui.clone();
+        let pop = options.clone();
+        hoops.connect_clicked(move |_| {
+            pop.popdown();
+            u.inspect_hoops();
+        });
+    }
+    {
+        let u = ui.clone();
+        inspector_toggle.connect_toggled(move |button| {
+            u.inspector.widget.set_visible(button.is_active());
+            if button.is_active() {
+                u.inspector.select(u.selected());
+            }
+        });
+    }
+    {
+        let u = ui.clone();
+        ui.grid.connect_selected_children_changed(move |_| {
+            let u = u.clone();
+            glib::idle_add_local_once(move || {
+                if u.inspector_toggle.is_active() {
+                    u.inspector.select(u.selected());
+                }
+            });
+        });
+    }
     on!(ui.send, send);
     on!(stop_batch, stop_batch);
     {
