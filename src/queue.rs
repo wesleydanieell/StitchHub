@@ -112,12 +112,7 @@ impl Queue {
 
     pub fn add(&self, host: Ipv4Addr, path: &Path) -> Result<i64> {
         let (name, pes) = read_pes(path)?;
-        let machine = Brother::new(host)?;
-        let machine_id = machine
-            .info()?
-            .machine_id
-            .filter(|id| !id.is_empty())
-            .ok_or("Machine did not report a stable ID")?;
+        let machine_id = crate::devices::verify(host)?.id;
         insert(&self.db, &host.to_string(), &machine_id, &name, &pes)
     }
 
@@ -266,6 +261,9 @@ impl Queue {
         stop: &AtomicBool,
         progress: impl FnMut(Progress),
     ) -> Result<BatchResult> {
+        // Refresh only pending jobs, retaining identity and historical destinations.
+        let devices = crate::devices::list()?;
+        refresh_pending_addresses(&self.db, devices.iter().map(|d| (d.id.as_str(), d.host)))?;
         run_batch(&self.db, selection, stop, progress, |job| {
             Brother::new(job.host.parse()?)?.send(&job.machine_id, &job.name, &job.pes)
         })
@@ -301,6 +299,21 @@ fn initialize(db: &Connection) -> Result<()> {
     if !has_position {
         db.execute_batch("BEGIN; ALTER TABLE jobs ADD COLUMN position INTEGER NOT NULL DEFAULT 0; UPDATE jobs SET position=id; COMMIT;")?;
     }
+    Ok(())
+}
+
+fn refresh_pending_addresses<'a>(
+    db: &Connection,
+    devices: impl IntoIterator<Item = (&'a str, Ipv4Addr)>,
+) -> Result<()> {
+    let tx = db.unchecked_transaction()?;
+    for (id, host) in devices {
+        tx.execute(
+            "UPDATE jobs SET host=?1 WHERE machine_id=?2 AND state='pending' AND host<>?1",
+            params![host.to_string(), id],
+        )?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -579,6 +592,26 @@ mod tests {
         assert!(q.reorder(&[c], -1).is_err());
         q.remove_many(&[a, b]).unwrap();
         assert_eq!(order(&q), vec![c]);
+    }
+
+    #[test]
+    fn address_refresh_changes_only_pending_jobs_for_matching_identity() {
+        let db = database();
+        let a = insert(&db, "10.42.1.10", "same", "a.pes", b"a").unwrap();
+        let b = insert(&db, "10.42.1.10", "same", "b.pes", b"b").unwrap();
+        let c = insert(&db, "10.42.1.10", "different", "c.pes", b"c").unwrap();
+        db.execute("UPDATE jobs SET state='uncertain' WHERE id=?1", [b])
+            .unwrap();
+        refresh_pending_addresses(&db, [("same", "10.42.1.20".parse().unwrap())]).unwrap();
+        let host = |id| {
+            db.query_row("SELECT host FROM jobs WHERE id=?1", [id], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(host(a), "10.42.1.20");
+        assert_eq!(host(b), "10.42.1.10");
+        assert_eq!(host(c), "10.42.1.10");
     }
 
     #[test]

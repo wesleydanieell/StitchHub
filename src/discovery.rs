@@ -15,12 +15,12 @@ fn addresses(network: &str) -> Result<Vec<Ipv4Addr>, Box<dyn std::error::Error>>
     Ok((1..=254).map(|host| Ipv4Addr::new(a, b, c, host)).collect())
 }
 
-fn probe(ip: Ipv4Addr) -> Option<Info> {
+pub(crate) fn probe(ip: Ipv4Addr) -> Option<Info> {
     // No ICMP dependency: the BP1530L can answer HTTPS even when ping fails.
     Brother::new(ip).ok()?.probe().ok()
 }
 
-fn sweep<T: Send>(
+pub(crate) fn sweep<T: Send>(
     hosts: &[Ipv4Addr],
     check: impl Fn(Ipv4Addr) -> Option<T> + Sync,
 ) -> Vec<(Ipv4Addr, T)> {
@@ -42,13 +42,66 @@ fn sweep<T: Send>(
     found
 }
 
+pub(crate) fn neighbours(networks: &[String], json: &str) -> Vec<Ipv4Addr> {
+    let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(json) else {
+        return vec![];
+    };
+    let mut ips = rows
+        .iter()
+        .filter(|r| r["lladdr"].as_str().is_some())
+        .filter(|r| {
+            !r["state"].as_array().is_some_and(|states| {
+                states
+                    .iter()
+                    .any(|s| matches!(s.as_str(), Some("FAILED" | "INCOMPLETE")))
+            })
+        })
+        .filter_map(|r| r["dst"].as_str()?.parse::<Ipv4Addr>().ok())
+        .filter(|ip| {
+            ip.is_private()
+                && networks.iter().any(|n| {
+                    n.strip_suffix("/24")
+                        .and_then(|n| n.parse::<Ipv4Addr>().ok())
+                        .is_some_and(|n| n.octets()[..3] == ip.octets()[..3])
+                })
+        })
+        .collect::<Vec<_>>();
+    ips.sort_unstable();
+    ips.dedup();
+    ips
+}
+
+pub(crate) fn nearby_hosts(networks: &[String]) -> Vec<Ipv4Addr> {
+    std::process::Command::new("ip")
+        .args(["-j", "-4", "neigh", "show"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map_or_else(Vec::new, |o| {
+            neighbours(networks, &String::from_utf8_lossy(&o.stdout))
+        })
+}
+
 pub fn discover(network: &str) -> Result<Vec<(Ipv4Addr, Info)>, Box<dyn std::error::Error>> {
-    Ok(sweep(&addresses(network)?, probe))
+    let hosts = addresses(network)?;
+    let nearby = nearby_hosts(&[network.to_owned()]);
+    let mut prioritized = hosts;
+    prioritized.sort_by_key(|ip| (!nearby.contains(ip), *ip));
+    Ok(sweep(&prioritized, probe))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neighbours_are_local_unique_and_resolved() {
+        let json = r#"[{"dst":"10.42.1.25","lladdr":"a","state":["STALE"]},{"dst":"10.42.1.25","lladdr":"a","state":["REACHABLE"]},{"dst":"10.42.1.26","state":["FAILED"]},{"dst":"10.42.2.25","lladdr":"b"},{"dst":"203.0.113.8","lladdr":"c"}]"#;
+        assert_eq!(
+            neighbours(&["10.42.1.0/24".into()], json),
+            vec![Ipv4Addr::new(10, 42, 1, 25)]
+        );
+    }
 
     #[test]
     fn private_subnet_only() {

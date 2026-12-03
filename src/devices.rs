@@ -95,6 +95,66 @@ pub fn recheck(device: &Device) -> Result<Device> {
     remember(&db()?, device.host, info)
 }
 
+pub(crate) struct DeviceStatus {
+    pub device: Device,
+    pub storage: Option<crate::brother::DataPath>,
+}
+
+fn matching_info(id: &str, info: &Info) -> bool {
+    info.machine_id.as_deref() == Some(id)
+}
+
+// Poll the registered address first, then already-known LAN neighbours.
+// A different address is accepted only for the exact registered identity.
+pub(crate) fn poll(device: &Device, recover: bool) -> Result<DeviceStatus> {
+    let direct = Brother::new(device.host)?.probe();
+    let (host, info) = match direct {
+        Ok(info) if matching_info(&device.id, &info) => (device.host, info),
+        _ if recover => {
+            let hosts = discovery::nearby_hosts(&local_networks().unwrap_or_default())
+                .into_iter()
+                .filter(|ip| *ip != device.host)
+                .take(32)
+                .collect::<Vec<_>>();
+            let mut found = discovery::sweep(&hosts, |ip| {
+                discovery::probe(ip).filter(|info| matching_info(&device.id, info))
+            });
+            if found.len() != 1 {
+                return Err("Machine unavailable at its registered address".into());
+            }
+            found.pop().unwrap()
+        }
+        _ => return Err("Machine unavailable at its registered address".into()),
+    };
+    // Do not recreate forgotten devices or overwrite a newer address.
+    let db = db()?;
+    if db.execute(
+        "UPDATE devices SET name=?1,host=?2,firmware=?3,width=?4,height=?5 WHERE id=?6 AND host=?7",
+        params![
+            info.name,
+            host.to_string(),
+            info.version,
+            info.features.embwidth,
+            info.features.embheight,
+            device.id,
+            device.host.to_string()
+        ],
+    )? != 1
+    {
+        return Err("Machine registration changed during the check".into());
+    }
+    let device = Device {
+        id: device.id.clone(),
+        name: info.name,
+        host,
+        firmware: info.version,
+        width: info.features.embwidth,
+        height: info.features.embheight,
+    };
+    let storage = Brother::new(host)?.probe_storage(&device.id).ok().flatten();
+    Ok(DeviceStatus { device, storage })
+}
+
 pub fn selected() -> Result<Option<String>> {
     use rusqlite::OptionalExtension;
     Ok(db()?
@@ -259,6 +319,12 @@ mod tests {
             0
         );
         assert!(select_on(&mut db, "missing").is_err());
+    }
+    #[test]
+    fn recovery_requires_exact_identity() {
+        let info=serde_json::from_str::<Info>(r#"{"model":56,"machine-id":"abc","name":"Brother","version":"1.73","apis":{"pedxml":{"version":1}},"features":{"embwidth":1600,"embheight":2600,"postsize":3000000}}"#).unwrap();
+        assert!(matching_info("abc", &info));
+        assert!(!matching_info("other", &info));
     }
     #[test]
     fn identity_updates_address() {

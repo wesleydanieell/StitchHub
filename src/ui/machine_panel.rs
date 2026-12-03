@@ -2,7 +2,11 @@ use super::{clear, label, result, scroll, work};
 use crate::devices::{self, Device};
 use adw::prelude::*;
 use gtk::glib;
-use std::{cell::RefCell, collections::HashSet, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 #[derive(Default)]
 struct State {
@@ -12,6 +16,8 @@ struct State {
     verified: HashSet<String>,
     checking: HashSet<String>,
     unavailable: HashSet<String>,
+    storage: HashMap<String, (u64, u64)>,
+    last_recovery: HashMap<String, std::time::Instant>,
 }
 
 #[derive(Clone)]
@@ -20,6 +26,7 @@ pub(super) struct MachinePanel {
     title: gtk::Label,
     subtitle: gtk::Label,
     status: gtk::Label,
+    storage: gtk::Label,
     image: gtk::Image,
     indicator: gtk::Image,
     spinner: gtk::Spinner,
@@ -56,6 +63,10 @@ impl MachinePanel {
         status_row.append(&spinner);
         status_row.append(&status);
         text.append(&status_row);
+        let storage = label("", "caption");
+        storage.set_wrap(true);
+        storage.set_visible(false);
+        text.append(&storage);
         row.append(&text);
         row.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
         widget.set_child(Some(&row));
@@ -64,6 +75,7 @@ impl MachinePanel {
             title,
             subtitle,
             status,
+            storage,
             image,
             indicator,
             spinner,
@@ -73,6 +85,15 @@ impl MachinePanel {
         let p = panel.clone();
         panel.widget.connect_clicked(move |_| p.open());
         panel.reload(true);
+        // The callback owns no window; stop when the window is closed.
+        let p = panel.clone();
+        glib::timeout_add_local(std::time::Duration::from_secs(30), move || {
+            if p.window.upgrade().is_none_or(|w| !w.is_visible()) {
+                return glib::ControlFlow::Break;
+            }
+            p.check_selected();
+            glib::ControlFlow::Continue
+        });
         panel
     }
 
@@ -122,7 +143,7 @@ impl MachinePanel {
             self.title.set_text(&d.name);
             self.subtitle.set_text(&details(&d));
             self.indicator.set_visible(true);
-            let (text, icon, class) = if s.checking.contains(&d.id) {
+            let (text, icon, class) = if s.checking.contains(&d.id) && !s.verified.contains(&d.id) {
                 self.indicator.set_visible(false);
                 self.spinner.set_visible(true);
                 self.spinner.start();
@@ -146,6 +167,14 @@ impl MachinePanel {
                 text.to_owned()
             };
             self.status.set_text(&text);
+            let storage = s.storage.get(&d.id).filter(|_| s.verified.contains(&d.id));
+            self.storage.set_visible(s.verified.contains(&d.id));
+            self.storage.set_text(&storage.map_or_else(
+                || "Armazenamento não consultado".into(),
+                |(free, total)| storage_text(*free, *total),
+            ));
+            self.storage.set_tooltip_text(Some("Espaço livre informado na última consulta; o envio verifica novamente a capacidade."));
+
             self.status.set_tooltip_text(Some(
                 "Estado da última consulta. A identidade é validada novamente antes de cada envio.",
             ));
@@ -154,6 +183,7 @@ impl MachinePanel {
             self.title.set_text("Nenhuma máquina selecionada");
             self.subtitle.set_text("Procurar ou cadastrar máquina");
             self.status.set_text("");
+            self.storage.set_visible(false);
             self.indicator.set_visible(false);
             self.image.set_icon_name(Some("network-offline-symbolic"));
         }
@@ -173,26 +203,67 @@ impl MachinePanel {
         let Some(d) = self.selected() else {
             return;
         };
-        if !self.state.borrow_mut().checking.insert(d.id.clone()) {
+        // One monitor operation at a time, including during destination switches.
+        if !self.state.borrow().checking.is_empty() {
             return;
         }
+        let recover = {
+            let mut state = self.state.borrow_mut();
+            state.checking.insert(d.id.clone());
+            let recover = state
+                .last_recovery
+                .get(&d.id)
+                .is_none_or(|time| time.elapsed() >= std::time::Duration::from_secs(120));
+            if recover {
+                state
+                    .last_recovery
+                    .insert(d.id.clone(), std::time::Instant::now());
+            }
+            recover
+        };
         self.render();
         let p = self.clone();
         let id = d.id.clone();
+        let old_host = d.host;
+        // Try neighbouring LAN addresses only after a direct failure. Never
+        // auto-register an unknown machine or perform an unattended subnet sweep.
         work(
-            move || result(devices::recheck(&d)),
+            move || result(devices::poll(&d, recover)),
             move |r| {
-                p.state.borrow_mut().checking.remove(&id);
+                let mut s = p.state.borrow_mut();
+                s.checking.remove(&id);
+                if !s.active.contains(&id)
+                    || !s.devices.iter().any(|d| d.id == id && d.host == old_host)
+                {
+                    return;
+                }
                 match r {
-                    Ok(d) => p.mark_verified(&[d]),
+                    Ok(status) => {
+                        s.verified.insert(id.clone());
+                        s.unavailable.remove(&id);
+                        if let Some(d) = s.devices.iter_mut().find(|d| d.id == id) {
+                            *d = status.device;
+                        }
+                        if let Some(storage) = status.storage {
+                            s.storage
+                                .insert(id.clone(), (storage.upload_freesize, storage.upload_size));
+                        } else {
+                            s.storage.remove(&id);
+                        }
+                    }
                     Err(e) => {
-                        let mut s = p.state.borrow_mut();
                         s.verified.remove(&id);
-                        s.unavailable.insert(id);
+                        s.unavailable.insert(id.clone());
+                        s.storage.remove(&id);
                         eprintln!("Machine check: {e}");
                     }
                 }
+                let changed = s.selected.as_deref() != Some(id.as_str());
+                drop(s);
                 p.render();
+                if changed {
+                    p.check_selected();
+                }
             },
         );
     }
@@ -335,6 +406,14 @@ impl MachinePanel {
     }
 }
 
+fn storage_text(free: u64, total: u64) -> String {
+    format!(
+        "{:.2} / {:.2} MiB livres",
+        free as f64 / 1048576.,
+        total as f64 / 1048576.
+    )
+}
+
 fn details(d: &Device) -> String {
     if d.width > 0 && d.height > 0 {
         format!(
@@ -386,6 +465,7 @@ impl Manager {
                             s.selected = selected.clone();
                         }
                         m.panel.render();
+                        m.panel.check_selected();
                         clear(&m.list);
                         if devices.is_empty() {
                             m.list.append(&label(
@@ -501,6 +581,7 @@ impl Manager {
                             Err(e) => {
                                 let mut s = m.panel.state.borrow_mut();
                                 s.verified.remove(&id);
+                                s.storage.remove(&id);
                                 s.unavailable.insert(id);
                                 m.notice.set_text(&e);
                             }
@@ -584,6 +665,7 @@ impl Manager {
                         {
                             let mut state = m.panel.state.borrow_mut();
                             state.verified.clear();
+                            state.storage.clear();
                             state.unavailable = state
                                 .active
                                 .iter()

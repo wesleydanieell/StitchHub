@@ -127,6 +127,19 @@ pub struct Files {
     pub file_name: Vec<String>,
 }
 
+// Serialize PEDXML sessions across the desktop and CLI. Diagnostic /info
+// requests do not open a PEDXML session and can run independently.
+fn session_lock() -> Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    Ok(std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(crate::data_dir()?.join("machine-session.lock"))?)
+}
+
 impl Brother {
     pub fn new(host: Ipv4Addr) -> Result<Self> {
         if !host.is_private() {
@@ -146,8 +159,24 @@ impl Brother {
     }
 
     pub fn storage(&self) -> Result<Storage> {
+        let lock = session_lock()?;
+        lock.lock()?;
         self.info()?;
         self.read_storage()
+    }
+
+    pub(crate) fn probe_storage(&self, id: &str) -> Result<Option<DataPath>> {
+        let lock = session_lock()?;
+        if lock.try_lock().is_err() {
+            return Ok(None);
+        }
+        let info = self.probe()?;
+        if info.machine_id.as_deref() != Some(id) {
+            return Err("Machine identity changed".into());
+        }
+        let body = storage_body();
+        let response = self.request("/sewing/sewing.cgi", Some(body.as_bytes()), "3", "6")?;
+        Ok(Some(parse_storage(&response.body)?.data_path))
     }
 
     fn read_storage(&self) -> Result<Storage> {
@@ -160,6 +189,8 @@ impl Brother {
     }
 
     pub fn send(&self, machine_id: &str, name: &str, pes: &[u8]) -> Result<Delivery> {
+        let lock = session_lock()?;
+        lock.lock()?;
         let (width, height) = pes_dimensions(pes)?;
         let info = self.info()?;
         if info.machine_id.as_deref() != Some(machine_id) {
