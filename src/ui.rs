@@ -1,4 +1,6 @@
+mod file_tree;
 mod machine_panel;
+mod preferences;
 use crate::{
     library::{self, Entry, Library},
     queue::{self, JobView, Queue},
@@ -6,6 +8,7 @@ use crate::{
 use adw::prelude::*;
 use gtk::{gdk, gdk_pixbuf, gio, glib};
 use machine_panel::MachinePanel;
+use preferences::Preferences;
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -94,6 +97,8 @@ struct State {
     sort: u32,
     jobs: Vec<i64>,
     last_folder: PathBuf,
+    preferences: Preferences,
+    pending_file: Option<PathBuf>,
 }
 #[derive(Clone)]
 struct Ui {
@@ -106,6 +111,8 @@ struct Ui {
     status: gtk::Label,
     machines: MachinePanel,
     pathbar: gtk::Entry,
+    breadcrumbs: gtk::Box,
+    path_stack: gtk::Stack,
     tray: gtk::FlowBox,
     queue_title: gtk::Label,
     count: gtk::Label,
@@ -145,9 +152,11 @@ impl Ui {
             Source::Fixed(None) => "Todas as bibliotecas",
         });
         let is_files = matches!(task_source, Source::Files(_));
-        self.pathbar.set_visible(is_files);
+        self.path_stack.set_visible(is_files);
         if let Source::Files(p) = &task_source {
             self.pathbar.set_text(&p.to_string_lossy());
+            self.update_breadcrumbs(p);
+            self.path_stack.set_visible_child_name("crumbs");
         }
         self.parent.set_sensitive(is_files);
         self.pin.set_sensitive(is_files);
@@ -182,105 +191,174 @@ impl Ui {
                         }
                         ui.state.borrow_mut().entries = entries;
                         ui.render();
-                        let n = ui.state.borrow().entries.len();
-                        ui.report(&format!("{n} matrizes"));
+                        let pending = ui.state.borrow_mut().pending_file.take();
+                        if let Some(path) = pending {
+                            ui.highlight_file(&path);
+                        }
+                        ui.report("Pronto");
                     }
                     Err(e) => ui.report(&e),
                 }
             },
         );
     }
-    fn file_tree(&self, current: &Path, dirs: Vec<PathBuf>) {
+    fn update_breadcrumbs(&self, path: &Path) {
+        clear(&self.breadcrumbs);
         let home = glib::home_dir();
-        for (title, path) in [
-            ("Pasta pessoal", home.clone()),
-            ("Sistema de arquivos", PathBuf::from("/")),
-        ] {
-            self.folder_button(title, Source::Files(path));
-        }
-        self.folders
-            .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let ancestors = current.ancestors().collect::<Vec<_>>();
-        for (depth, path) in ancestors.into_iter().rev().enumerate() {
-            let title = format!("{}{}", "  ".repeat(depth.min(6)), name(path));
-            self.folder_button(&title, Source::Files(path.to_path_buf()));
-        }
-        for p in dirs {
-            self.folders.append(&self.tree_node(p));
+        let root = if path.starts_with(&home) {
+            home.clone()
+        } else {
+            PathBuf::from("/")
+        };
+        let mut parts = path
+            .ancestors()
+            .take_while(|p| p.starts_with(&root))
+            .map(Path::to_path_buf)
+            .collect::<Vec<_>>();
+        parts.reverse();
+
+        for (i, p) in parts.into_iter().enumerate() {
+            if i > 0 {
+                self.breadcrumbs
+                    .append(&gtk::Image::from_icon_name("go-next-symbolic"));
+            }
+            let part_name = name(&p);
+            let button = gtk::Button::with_label(if p == home {
+                "Pasta pessoal"
+            } else if p == Path::new("/") {
+                "/"
+            } else {
+                &part_name
+            });
+            button.add_css_class("flat");
+            button.add_css_class("breadcrumb");
+            button.set_tooltip_text(Some(&p.to_string_lossy()));
+            let u = self.clone();
+            button.connect_clicked(move |_| u.navigate(Source::Files(p.clone())));
+            self.breadcrumbs.append(&button);
         }
     }
-    fn tree_node(&self, path: PathBuf) -> gtk::Box {
-        let node = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        let expand = gtk::ToggleButton::builder()
-            .icon_name("pan-end-symbolic")
-            .tooltip_text("Expandir pasta")
+    fn edit_path(&self) {
+        if self.path_stack.is_visible() {
+            self.path_stack.set_visible_child_name("entry");
+            self.pathbar.grab_focus();
+            self.pathbar.select_region(0, -1);
+        }
+    }
+    fn select_tree_file(&self, path: &Path) {
+        if !path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("pes") || s.eq_ignore_ascii_case("pec"))
+        {
+            self.report("A grade exibe matrizes PES e PEC.");
+            return;
+        }
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        let same = matches!(&self.state.borrow().source,Source::Files(p) if p==parent);
+        if same {
+            self.highlight_file(path);
+        } else {
+            self.state.borrow_mut().pending_file = Some(path.to_path_buf());
+            self.navigate(Source::Files(parent.to_path_buf()));
+        }
+    }
+    fn highlight_file(&self, path: &Path) {
+        self.search.set_text("");
+        self.render();
+        let index = {
+            let state = self.state.borrow();
+            state
+                .shown
+                .iter()
+                .position(|&i| state.entries[i].path == path)
+        };
+        if let Some(i) = index
+            && let Some(child) = self.grid.child_at_index(i as i32)
+        {
+            self.grid.select_child(&child);
+            child.grab_focus();
+        }
+    }
+    fn zoom(&self, delta: i32) {
+        let changed = {
+            let mut s = self.state.borrow_mut();
+            let next = (s.thumbnail + delta).clamp(88, 264);
+            let changed = next != s.thumbnail;
+            s.thumbnail = next;
+            changed && !s.list
+        };
+        if changed {
+            self.render();
+        }
+    }
+    fn settings(&self) {
+        let dialog = adw::PreferencesDialog::new();
+        let page = adw::PreferencesPage::builder()
+            .title("Geral")
+            .icon_name("preferences-system-symbolic")
             .build();
-        expand.add_css_class("flat");
-        row.append(&expand);
-        let button = gtk::Button::new();
-        button.add_css_class("flat");
-        button.set_hexpand(true);
-        let title = label(&name(&path), "");
-        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        button.set_child(Some(&title));
-        button.set_tooltip_text(Some(&path.to_string_lossy()));
+        let group = adw::PreferencesGroup::builder().title("Navegação").build();
+        let toggle = adw::SwitchRow::builder()
+            .title("Mostrar arquivos na árvore")
+            .subtitle("Por padrão, apenas pastas aparecem na barra lateral.")
+            .active(self.state.borrow().preferences.show_files)
+            .build();
         let u = self.clone();
-        let p = path.clone();
-        button.connect_clicked(move |_| u.navigate(Source::Files(p.clone())));
-        row.append(&button);
-        node.append(&row);
-        let children = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        children.set_margin_start(12);
-        children.set_visible(false);
-        node.append(&children);
-        let u = self.clone();
-        expand.connect_toggled(move |b| {
-            let active = b.is_active();
-            children.set_visible(active);
-            b.set_icon_name(if active {
-                "pan-down-symbolic"
-            } else {
-                "pan-end-symbolic"
-            });
-            if !active || children.first_child().is_some() {
-                return;
+        toggle.connect_active_notify(move |row| {
+            let mut pref = u.state.borrow().preferences.clone();
+            pref.show_files = row.is_active();
+            match pref.save() {
+                Ok(()) => {
+                    u.state.borrow_mut().preferences = pref;
+                    let source = u.state.borrow().source.clone();
+                    if matches!(source, Source::Files(_)) {
+                        u.navigate(source);
+                    }
+                }
+                Err(e) => u.report(&e.to_string()),
             }
-            let p = path.clone();
-            let children = children.clone();
-            let u = u.clone();
-            work(
-                move || {
-                    result((|| {
-                        let mut dirs = vec![];
-                        for e in std::fs::read_dir(p)? {
-                            let e = e?;
-                            if e.file_type()?.is_dir() {
-                                dirs.push(e.path());
-                            }
-                        }
-                        dirs.sort();
-                        Ok(dirs)
-                    })())
-                },
-                move |r| match r {
-                    Ok(dirs) => {
-                        if dirs.is_empty() {
-                            children.append(&label("Sem subpastas", "dim-label"));
-                        } else {
-                            for p in dirs {
-                                children.append(&u.tree_node(p));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        children.append(&label("Não foi possível abrir", "dim-label"));
-                        u.report(&e);
-                    }
-                },
-            );
         });
-        node
+        group.add(&toggle);
+        let hidden = adw::SwitchRow::builder()
+            .title("Mostrar itens ocultos")
+            .subtitle("Inclui arquivos e pastas com nomes iniciados por ponto.")
+            .active(self.state.borrow().preferences.show_hidden)
+            .build();
+        let u = self.clone();
+        hidden.connect_active_notify(move |row| {
+            let mut pref = u.state.borrow().preferences.clone();
+            pref.show_hidden = row.is_active();
+            match pref.save() {
+                Ok(()) => {
+                    u.state.borrow_mut().preferences = pref;
+                    let source = u.state.borrow().source.clone();
+                    if matches!(source, Source::Files(_)) {
+                        u.navigate(source);
+                    }
+                }
+                Err(e) => u.report(&e.to_string()),
+            }
+        });
+        group.add(&hidden);
+        page.add(&group);
+        let shortcuts = adw::PreferencesGroup::builder().title("Atalhos").build();
+        for (title, key) in [
+            ("Zoom das miniaturas", "Ctrl + rolagem / Ctrl + + ou −"),
+            ("Selecionar tudo", "Ctrl + A"),
+            ("Editar caminho", "Ctrl + L"),
+            ("Pesquisar", "Ctrl + F"),
+            ("Atualizar", "F5"),
+            ("Adicionar à fila", "Ctrl + Enter"),
+        ] {
+            let row = adw::ActionRow::builder().title(title).subtitle(key).build();
+            shortcuts.add(&row);
+        }
+        page.add(&shortcuts);
+        dialog.add(&page);
+        dialog.present(Some(&self.window));
     }
     fn library_row(&self, path: PathBuf) {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
@@ -339,6 +417,7 @@ impl Ui {
         self.folders.append(&button);
     }
     fn render(&self) {
+        let selected = self.selected();
         self.grid.unselect_all();
         while let Some(child) = self.grid.first_child() {
             self.grid.remove(&child);
@@ -420,8 +499,20 @@ impl Ui {
             card.add_controller(drag);
             self.grid.insert(&card, -1);
         }
-        self.count
-            .set_text(&format!("{} matrizes", state.shown.len()));
+        let count = state.shown.len();
+        let restore = state
+            .shown
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &i)| selected.contains(&state.entries[i].path).then_some(index))
+            .collect::<Vec<_>>();
+        drop(state);
+        for index in restore {
+            if let Some(child) = self.grid.child_at_index(index as i32) {
+                self.grid.select_child(&child);
+            }
+        }
+        self.count.set_text(&format!("{} matrizes", count));
     }
     fn selected(&self) -> Vec<PathBuf> {
         let state = self.state.borrow();
@@ -723,6 +814,13 @@ fn build(app: &adw::Application) {
     sidebar.append(&label("Máquina de destino", "heading"));
     let machines = MachinePanel::new(&window);
     sidebar.append(&machines.widget);
+    let settings = gtk::Button::new();
+    settings.add_css_class("flat");
+    let settings_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    settings_row.append(&gtk::Image::from_icon_name("preferences-system-symbolic"));
+    settings_row.append(&label("Configurações", ""));
+    settings.set_child(Some(&settings_row));
+    sidebar.append(&settings);
     main.set_start_child(Some(&sidebar));
     let right = gtk::Paned::new(gtk::Orientation::Vertical);
     right.set_position(485);
@@ -736,48 +834,76 @@ fn build(app: &adw::Application) {
     content.append(&heading);
     let pathbar = gtk::Entry::builder()
         .placeholder_text("Caminho da pasta")
-        .build();
-    content.append(&pathbar);
-    let search = gtk::SearchEntry::builder()
-        .placeholder_text("Pesquisar matrizes")
         .hexpand(true)
         .build();
-    content.append(&search);
+    let breadcrumbs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let crumb_scroll = gtk::ScrolledWindow::builder()
+        .child(&breadcrumbs)
+        .hscrollbar_policy(gtk::PolicyType::External)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .hexpand(true)
+        .build();
+    let crumb_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    crumb_row.append(&crumb_scroll);
+    let edit_path = icon("document-edit-symbolic", "Editar caminho (Ctrl+L)");
+    edit_path.add_css_class("flat");
+    crumb_row.append(&edit_path);
+    let path_stack = gtk::Stack::new();
+    path_stack.add_named(&crumb_row, Some("crumbs"));
+    path_stack.add_named(&pathbar, Some("entry"));
+    content.append(&path_stack);
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text("Pesquisar matrizes (Ctrl+F)")
+        .hexpand(true)
+        .build();
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let count = label("0 matrizes", "dim-label");
-    count.set_hexpand(true);
-    toolbar.append(&count);
-    let refresh = icon("view-refresh-symbolic", "Atualizar pasta");
+    toolbar.append(&search);
+    let refresh = icon("view-refresh-symbolic", "Atualizar (F5)");
+    refresh.add_css_class("flat");
     toolbar.append(&refresh);
-    let sort = gtk::DropDown::from_strings(&["Nome", "Pontos", "Cores", "Dimensões"]);
-    sort.set_tooltip_text(Some("Ordenar matrizes"));
-    toolbar.append(&sort);
-    let size = gtk::Scale::with_range(gtk::Orientation::Horizontal, 88., 220., 22.);
-    size.set_value(124.);
-    size.set_width_request(88);
-    size.set_draw_value(false);
-    size.set_tooltip_text(Some("Tamanho das miniaturas"));
-    toolbar.append(&size);
-    let select_all = icon("edit-select-all-symbolic", "Selecionar todas as matrizes");
-    toolbar.append(&select_all);
-    let add_selected = gtk::Button::with_label("↓ Adicionar à fila");
-    toolbar.append(&add_selected);
-    let grid_button = gtk::ToggleButton::builder()
+    let view = gtk::MenuButton::builder()
         .icon_name("view-grid-symbolic")
-        .active(true)
-        .tooltip_text("Grade")
+        .tooltip_text("Visualização e ordenação")
         .build();
-    let list_button = gtk::ToggleButton::builder()
-        .icon_name("view-list-symbolic")
-        .tooltip_text("Lista")
-        .build();
-    list_button.set_group(Some(&grid_button));
+    view.add_css_class("flat");
+    let options = gtk::Popover::new();
+    let menu = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    menu.set_margin_top(8);
+    menu.set_margin_bottom(8);
+    menu.set_margin_start(8);
+    menu.set_margin_end(8);
+    menu.append(&label("Visualização", "heading"));
     let views = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     views.add_css_class("linked");
+    let grid_button = gtk::ToggleButton::builder()
+        .label("Grade")
+        .active(true)
+        .build();
+    let list_button = gtk::ToggleButton::with_label("Lista");
+    list_button.set_group(Some(&grid_button));
     views.append(&grid_button);
     views.append(&list_button);
-    toolbar.append(&views);
+    menu.append(&views);
+    menu.append(&label("Ordenar por", "heading"));
+    let sort = gtk::DropDown::from_strings(&["Nome", "Pontos", "Cores", "Dimensões"]);
+    menu.append(&sort);
+    let zoomrow = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let zoom_out = icon("zoom-out-symbolic", "Diminuir miniaturas");
+    let zoom_in = icon("zoom-in-symbolic", "Aumentar miniaturas");
+    zoomrow.append(&zoom_out);
+    let zoomlabel = label("Miniaturas", "");
+    zoomlabel.set_hexpand(true);
+    zoomrow.append(&zoomlabel);
+    zoomrow.append(&zoom_in);
+    menu.append(&zoomrow);
+    let select_all = gtk::Button::with_label("Selecionar tudo");
+    select_all.add_css_class("flat");
+    menu.append(&select_all);
+    options.set_child(Some(&menu));
+    view.set_popover(Some(&options));
+    toolbar.append(&view);
     content.append(&toolbar);
+    let count = label("0 matrizes", "dim-label");
     let grid = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::Multiple)
         .min_children_per_line(1)
@@ -860,7 +986,12 @@ fn build(app: &adw::Application) {
     let status = label("Pronto", "dim-label");
     status.add_css_class("statusbar");
     status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    root.append(&status);
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    status.set_hexpand(true);
+    footer.append(&status);
+    count.set_margin_end(12);
+    footer.append(&count);
+    root.append(&footer);
     window.set_content(Some(&root));
     let start =
         glib::user_special_dir(glib::UserDirectory::Documents).unwrap_or_else(glib::home_dir);
@@ -877,6 +1008,8 @@ fn build(app: &adw::Application) {
             sort: 0,
             jobs: vec![],
             last_folder: start.clone(),
+            preferences: Preferences::load().unwrap_or_default(),
+            pending_file: None,
         })),
         folders,
         grid,
@@ -885,6 +1018,8 @@ fn build(app: &adw::Application) {
         status,
         machines,
         pathbar,
+        breadcrumbs,
+        path_stack,
         tray,
         queue_title: title,
         count,
@@ -946,13 +1081,18 @@ fn build(app: &adw::Application) {
     }
     {
         let u = ui.clone();
-        size.connect_value_changed(move |s| {
-            u.state.borrow_mut().thumbnail = s.value() as i32;
-            u.render();
-        });
+        zoom_out.connect_clicked(move |_| u.zoom(-22));
     }
+    {
+        let u = ui.clone();
+        zoom_in.connect_clicked(move |_| u.zoom(22));
+    }
+    {
+        let u = ui.clone();
+        edit_path.connect_clicked(move |_| u.edit_path());
+    }
+    on!(settings, settings);
     on!(ui.add, enqueue);
-    on!(add_selected, enqueue);
     on!(remove_selected, remove_selected);
     {
         let u = ui.clone();
@@ -977,6 +1117,66 @@ fn build(app: &adw::Application) {
             }
         });
     }
+    let scroll_controller = gtk::EventControllerScroll::new(
+        gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
+    );
+    {
+        let u = ui.clone();
+        scroll_controller.connect_scroll(move |c, _, dy| {
+            if c.current_event_state()
+                .contains(gdk::ModifierType::CONTROL_MASK)
+                && dy != 0.
+            {
+                u.zoom(if dy < 0. { 22 } else { -22 });
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+    }
+    scroll_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    ui.grid.add_controller(scroll_controller);
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let u = ui.clone();
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+            let editing = gtk::prelude::GtkWindowExt::focus(&u.window)
+                .is_some_and(|w| w.is::<gtk::Text>() || w.is::<gtk::Entry>());
+            match (ctrl, key) {
+                (true, gdk::Key::l) => u.edit_path(),
+                (true, gdk::Key::f) => {
+                    u.search.grab_focus();
+                }
+                (true, gdk::Key::a) if !editing => {
+                    let queue_focused =
+                        gtk::prelude::GtkWindowExt::focus(&u.window).is_some_and(|w| {
+                            w == u.tray.clone().upcast::<gtk::Widget>() || w.is_ancestor(&u.tray)
+                        });
+                    if queue_focused {
+                        u.tray.select_all();
+                    } else {
+                        u.grid.select_all();
+                    }
+                }
+                (true, gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add) if !editing => {
+                    u.zoom(22)
+                }
+                (true, gdk::Key::minus | gdk::Key::KP_Subtract) if !editing => u.zoom(-22),
+                (true, gdk::Key::Return | gdk::Key::KP_Enter) if !editing => u.enqueue(),
+                (_, gdk::Key::F5) => u.refresh.emit_clicked(),
+                (_, gdk::Key::Escape)
+                    if u.path_stack.visible_child_name().as_deref() == Some("entry") =>
+                {
+                    u.path_stack.set_visible_child_name("crumbs")
+                }
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+    }
+    ui.window.add_controller(keys);
     on!(ui.send, send);
     on!(ui.choose, choose);
     on!(ui.pin, pin);
@@ -1080,7 +1280,7 @@ pub fn run() -> std::process::ExitCode {
         .build();
     app.connect_startup(|_|{
         let css=gtk::CssProvider::new();
-        css.load_from_data(".sidebar { padding: 12px; background: @sidebar_bg_color; } .workspace { padding: 14px; } .queue-panel { padding: 12px; background: @view_bg_color; border-top: 1px solid @borders; } .statusbar { padding: 6px 12px; border-top: 1px solid @borders; } .machine-card { padding: 10px; border-radius: 12px; background: @card_bg_color; } .design-card { padding: 8px; border-radius: 9px; } flowboxchild { border-radius: 10px; }");
+        css.load_from_data(".sidebar { padding: 12px; background: @sidebar_bg_color; } .workspace { padding: 14px; } .queue-panel { padding: 12px; background: @view_bg_color; border-top: 1px solid @borders; } .statusbar { padding: 6px 12px; border-top: 1px solid @borders; } .tree-expander { min-width: 22px; min-height: 26px; padding: 0; } .tree-button { min-height: 26px; padding: 2px 5px; } .tree-current { background: alpha(@accent_bg_color,0.23); } .breadcrumb { padding: 4px 7px; } .machine-card image.success { color: @success_color; } .machine-card image.error { color: @error_color; } .machine-card { padding: 10px; border-radius: 12px; background: @card_bg_color; } .design-card { padding: 8px; border-radius: 9px; } flowboxchild { border-radius: 10px; }");
         if let Some(display)=gdk::Display::default(){gtk::style_context_add_provider_for_display(&display,&css,gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);}
     });
     app.connect_activate(build);
