@@ -11,7 +11,8 @@ require further verification.
 ## Features
 
 - Browse local embroidery files and register indexed design libraries.
-- Preview PES/PEC stitch geometry, dimensions, stitch counts and color blocks.
+- Preview PES/PEC stitch geometry, dimensions, stitch counts and color blocks,
+  including embedded RGB thread charts where supported.
 - Inspect selections, compare BP1530L hoop presets and simulate stitch sequences.
 - Configure per-machine embroidery duration estimates.
 - Register and monitor local Brother machines, including storage checks.
@@ -56,7 +57,8 @@ confirmation in the GUI; uncertain deliveries must be reviewed before retrying.
 - [x] Configurable machine-specific embroidery estimates and preflight
 - [ ] Validate physical-machine batch delivery, reconnect and address recovery
 - [ ] Verify more machine and hoop profiles; improve compatibility guidance
-- [ ] Decode original PES thread charts and support additional formats
+- [x] Decode embedded PES RGB charts (versions 5–10 with supported headers)
+- [ ] Support additional formats
 - [ ] Add safe format conversion and improve library file monitoring and performance
 - [ ] Audit transport security, architecture and accessibility
 - [ ] Package and publish Linux releases

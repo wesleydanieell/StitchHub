@@ -277,7 +277,8 @@ machine before manually permitting a retry in the queue.
 - [x] Inspector sequence simulation: play/pause, seek, single-command stepping,
   visual speed presets, current color block, optional jump/trim markers and hoop overlay.
 - [x] Inspector zoom/pan and color-block navigation.
-- [ ] Decode custom thread colors from PES and verify thread charts.
+- [x] Decode custom PES RGB charts with PEC fallback and cache invalidation.
+- [ ] Extend thread metadata and validate complex PES header variants.
 - [x] Selectable hoop preset above the main preview, highlighted usable boundary,
   and expandable comparison of all three presets. The inspector stays in
   place when selection changes; multi-selection shows cached document details.
@@ -429,3 +430,25 @@ the selected or queued destination profile. GUI enqueue now checks every
 PES snapshot and known destination area before inserting any jobs.
 57 tests passed; Clippy and compilation were clean. Hardware verification
 of the new model mapping is still pending.
+
+## Original PES thread colors
+
+Native decoding reads bounded optional PES v5/5.5/5.6/6/7/8/9/10 header
+charts, using the embedded PEC block for geometry. Full charts preserve
+sewing order and repeated RGB values; shorter charts map distinct PEC
+indexes in first-use order, falling back to the standard chart when
+entries are missing. Complex pattern sections, invalid headers and
+unsupported versions safely fall back to PEC. The inspector identifies
+the color source; static SVG, simulation and queued previews use the
+same color mapping. Library decoder version 2 refreshes cached previews
+at the next scan.
+
+References: EduTechWiki PES format layout and MIT-licensed
+https://github.com/EmbroidePy/pyembroidery (PesReader and PecReader).
+59 tests passed, Clippy and compilation clean. A separately generated
+PES v6 fixture using pyembroidery preserved four exact RGB blocks,
+including a repeated RGB; v1 used the expected fixed chart. Both
+files were indexed and the inspector labels verified in an isolated
+desktop session. Header layouts for other versions are covered by
+synthetic tests, not independent files. No transfer or source-file
+modification was performed. Next: DST/JEF/EXP/VP3 readers.
