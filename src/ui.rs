@@ -1,6 +1,7 @@
 mod file_tree;
 mod machine_panel;
 mod preferences;
+mod rubberband;
 use crate::{
     library::{self, Entry, Library},
     queue::{self, JobView, Queue},
@@ -505,6 +506,51 @@ impl Ui {
         dialog.add(&page);
         dialog.present(Some(&self.window));
     }
+    fn rename_library(&self, collection: library::Collection) {
+        let dialog = adw::AlertDialog::new(
+            Some("Renomear biblioteca"),
+            Some("O nome da pasta e seus arquivos permanecerão intactos."),
+        );
+        let entry = gtk::Entry::builder()
+            .text(&collection.name)
+            .placeholder_text("Nome da biblioteca")
+            .activates_default(true)
+            .build();
+        dialog.set_extra_child(Some(&entry));
+        dialog.add_response("cancel", "Cancelar");
+        dialog.add_response("rename", "Renomear");
+        dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("rename"));
+        let d = dialog.downgrade();
+        entry.connect_changed(move |e| {
+            if let Some(d) = d.upgrade() {
+                d.set_response_enabled("rename", !e.text().trim().is_empty());
+            }
+        });
+        let u = self.clone();
+        let input = entry.clone();
+        dialog.connect_response(Some("rename"), move |_, _| {
+            let name = input.text().trim().to_owned();
+            let path = collection.path.clone();
+            let u = u.clone();
+            work(
+                move || result(Library::open().and_then(|db| db.rename(&path, &name))),
+                move |r| match r {
+                    Ok(()) => {
+                        let source = u.state.borrow().source.clone();
+                        if !matches!(source, Source::Files(_)) {
+                            u.navigate(source);
+                        }
+                    }
+                    Err(e) => u.report(&e),
+                },
+            );
+        });
+        dialog.present(Some(&self.window));
+        entry.grab_focus();
+        entry.select_region(0, -1);
+    }
+
     fn remove_library(&self, path: PathBuf) {
         let d = adw::AlertDialog::new(
             Some("Remover biblioteca?"),
@@ -1213,7 +1259,8 @@ fn build(app: &adw::Application) {
         .valign(gtk::Align::Start)
         .activate_on_single_click(false)
         .build();
-    content.append(&scroll(&grid));
+    let grid_scroll = scroll(&grid);
+    content.append(&rubberband::wrap(&grid, &grid_scroll));
     right.set_start_child(Some(&content));
     let queue = gtk::Box::new(gtk::Orientation::Vertical, 8);
     queue.add_css_class("queue-panel");
@@ -1276,7 +1323,7 @@ fn build(app: &adw::Application) {
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .vexpand(true)
         .build();
-    queue_stack.add_named(&queue_scroll, Some("jobs"));
+    queue_stack.add_named(&rubberband::wrap(&tray, &queue_scroll), Some("jobs"));
     queue_stack.set_visible_child_name("empty");
     let queue_area = gtk::Box::new(gtk::Orientation::Vertical, 0);
     queue_area.add_css_class("queue-drop");

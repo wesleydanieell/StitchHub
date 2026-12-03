@@ -186,20 +186,34 @@ impl Ui {
                 }
             }
         });
-        if collection.as_ref().is_some_and(|c| c.path == node.path) {
+        if let Some(collection) = collection.as_ref().filter(|c| c.path == node.path).cloned() {
             let gesture = gtk::GestureClick::new();
             gesture.set_button(3);
+            gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
             let u = self.clone();
             let path = node.path.clone();
             let anchor = button.downgrade();
-            gesture.connect_pressed(move |g, _, x, y| {
+            gesture.connect_pressed(|g, _, _, _| {
                 g.set_state(gtk::EventSequenceState::Claimed);
+            });
+            gesture.connect_released(move |_, _, x, y| {
                 let Some(anchor) = anchor.upgrade() else {
                     return;
                 };
                 let pop = gtk::Popover::new();
                 pop.set_parent(&anchor);
                 pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                let rename = gtk::Button::with_label("Renomear biblioteca");
+                rename.add_css_class("flat");
+                let u_rename = u.clone();
+                let c = collection.clone();
+                let p_rename = pop.clone();
+                rename.connect_clicked(move |_| {
+                    p_rename.popdown();
+                    u_rename.rename_library(c.clone());
+                });
+                menu.append(&rename);
                 let remove = gtk::Button::with_label("Remover biblioteca");
                 remove.add_css_class("flat");
                 let u = u.clone();
@@ -209,7 +223,8 @@ impl Ui {
                     p.popdown();
                     u.remove_library(path.clone());
                 });
-                pop.set_child(Some(&remove));
+                menu.append(&remove);
+                pop.set_child(Some(&menu));
                 pop.connect_closed(|p| p.unparent());
                 pop.popup();
             });

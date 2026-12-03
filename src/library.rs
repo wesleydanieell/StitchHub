@@ -235,6 +235,21 @@ impl Library {
         Ok(collections)
     }
 
+    pub fn rename(&self, root: &Path, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Informe um nome para a biblioteca".into());
+        }
+        if self.db.execute(
+            "UPDATE roots SET name=?1 WHERE path=?2",
+            params![name, utf8(root)?],
+        )? != 1
+        {
+            return Err("Biblioteca não encontrada".into());
+        }
+        Ok(())
+    }
+
     pub fn forget(&mut self, root: &Path) -> Result<()> {
         let key = utf8(root)?;
         let tx = self.db.transaction()?;
@@ -428,6 +443,25 @@ fn index(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn rename_preserves_catalog_and_does_not_require_folder_access() {
+        let lib = Library::new(Connection::open_in_memory().unwrap()).unwrap();
+        let path = Path::new("/unavailable/collection");
+        lib.db
+            .execute(
+                "INSERT INTO roots(path,name) VALUES (?1,'Old')",
+                [utf8(path).unwrap()],
+            )
+            .unwrap();
+        lib.db.execute("INSERT INTO designs(root,path,size,modified,nanos,version) VALUES (?1,'sample.pes',5,0,0,1)",[utf8(path).unwrap()]).unwrap();
+        assert!(lib.rename(path, "  ").is_err());
+        assert!(lib.rename(Path::new("/missing"), "New").is_err());
+        lib.rename(path, " New ").unwrap();
+        assert_eq!(lib.collections().unwrap()[0].name, "New");
+        assert_eq!(lib.entries(None).unwrap().len(), 1);
+        assert_eq!(lib.roots().unwrap(), vec![path.to_path_buf()]);
+    }
 
     #[test]
     fn recognized_formats_are_not_confused_with_decoding_support() {
