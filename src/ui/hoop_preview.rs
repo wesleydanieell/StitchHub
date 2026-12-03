@@ -655,6 +655,8 @@ impl PreviewState {
                         line.append(&status);
                         preview.append(&line);
                         let items = Rc::new(items);
+                        let (canvas, draw) = super::viewport::static_preview();
+                        main.append(&canvas);
                         let static_preview = main.downgrade();
                         let update = {
                             let items = items.clone();
@@ -662,11 +664,7 @@ impl PreviewState {
                             move |index: u32| {
                                 chosen.set(index);
                                 let item = index.checked_sub(1).and_then(|i| items.get(i as usize));
-                                clear(&main);
-                                main.append(&picture(
-                                    Some(item.map_or(svg.as_str(), |p| p.svg.as_str())),
-                                    248,
-                                ));
+                                draw(item.map_or(svg.as_str(), |p| p.svg.as_str()));
                                 set_status(&image, &status, item.map(|p| p.fit));
                             }
                         };

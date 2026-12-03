@@ -22,19 +22,26 @@ struct View {
 }
 
 impl View {
-    fn new(design: &Design, preset: u32, width: i32, height: i32) -> Self {
+    fn new(
+        design: &Design,
+        preset: u32,
+        width: i32,
+        height: i32,
+        camera: super::viewport::Camera,
+    ) -> Self {
         let (l, t, r, b) = design.bounds();
         let (w, h) = design.checked_dimensions();
         let hoop = preset.checked_sub(1).and_then(|i| BP1530L.get(i as usize));
         let (dw, dh) = hoop.map_or((w, h), |h0| (w.max(h0.width), h.max(h0.height)));
         let scale = ((f64::from(width) - 28.).max(1.) / f64::from(dw.max(1)))
-            .min((f64::from(height) - 28.).max(1.) / f64::from(dh.max(1)));
+            .min((f64::from(height) - 28.).max(1.) / f64::from(dh.max(1)))
+            * camera.zoom;
         Self {
             scale,
             cx: (f64::from(l) + f64::from(r)) / 2.,
             cy: (f64::from(t) + f64::from(b)) / 2.,
-            ox: f64::from(width) / 2.,
-            oy: f64::from(height) / 2.,
+            ox: f64::from(width) * (0.5 + camera.x),
+            oy: f64::from(height) * (0.5 + camera.y),
             hoop: hoop.map(|h0| {
                 (
                     f64::from(h0.width) * scale,
@@ -97,6 +104,7 @@ struct Raster {
     key: (i32, i32, u32, bool),
     rendered: usize,
     view: View,
+    camera: super::viewport::Camera,
 }
 
 impl Raster {
@@ -162,16 +170,47 @@ impl Raster {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct ColorBlock {
+    start: usize,
+    color: u32,
+    stitches: usize,
+}
+fn color_blocks(sequence: &[Step]) -> Vec<ColorBlock> {
+    let mut blocks = Vec::<ColorBlock>::new();
+    let mut previous = None;
+    for (i, step) in sequence.iter().enumerate() {
+        if previous != Some(step.block) {
+            blocks.push(ColorBlock {
+                start: if step.command == Command::ColorChange {
+                    i + 1
+                } else {
+                    i
+                },
+                color: step.color,
+                stitches: 0,
+            });
+            previous = Some(step.block);
+        }
+        if step.command == Command::Stitch {
+            blocks.last_mut().unwrap().stitches += 1;
+        }
+    }
+    blocks
+}
+fn active_block(blocks: &[ColorBlock], position: usize) -> usize {
+    blocks
+        .partition_point(|b| b.start <= position)
+        .saturating_sub(1)
+}
 pub(super) fn build(design: Design, picker: &gtk::DropDown) -> gtk::Box {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 7);
     let design = Rc::new(design);
     let total = design.sequence.len();
-    let area = gtk::DrawingArea::new();
-    area.set_content_width(248);
-    area.set_content_height(248);
-    area.set_hexpand(true);
-    area.add_css_class("card");
-    panel.append(&area);
+    let (viewport, canvas) = super::viewport::Viewport::new();
+    let area = viewport.area().clone();
+    let camera = viewport.state();
+    panel.append(&canvas);
     let progress =
         gtk::Scale::with_range(gtk::Orientation::Horizontal, 0., total.max(1) as f64, 1.);
     progress.set_draw_value(false);
@@ -202,6 +241,43 @@ pub(super) fn build(design: Design, picker: &gtk::DropDown) -> gtk::Box {
     panel.append(&controls);
     let travel = gtk::CheckButton::with_label("Mostrar saltos e cortes");
     panel.append(&travel);
+    let blocks = Rc::new(color_blocks(&design.sequence));
+    let block_names = blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| format!("{} · {} pontos", i + 1, b.stitches))
+        .collect::<Vec<_>>();
+    let names = block_names.iter().map(String::as_str).collect::<Vec<_>>();
+    let color_picker = gtk::DropDown::from_strings(&names);
+    color_picker.set_hexpand(true);
+    color_picker.set_sensitive(!blocks.is_empty());
+    color_picker.set_tooltip_text(Some("Ir ao início do bloco de cor"));
+    let swatch = gtk::DrawingArea::new();
+    swatch.set_content_width(18);
+    swatch.set_content_height(18);
+    swatch.set_valign(gtk::Align::Center);
+    let block_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    block_row.append(&label("Cor", "dim-label"));
+    block_row.append(&swatch);
+    block_row.append(&color_picker);
+    panel.append(&block_row);
+    let synchronizing = Rc::new(Cell::new(false));
+    {
+        let blocks = blocks.clone();
+        let picker = color_picker.downgrade();
+        swatch.set_draw_func(move |_, cr, w, h| {
+            if let Some(picker) = picker.upgrade()
+                && let Some(b) = blocks.get(picker.selected() as usize)
+            {
+                rgb(cr, b.color);
+                cr.rectangle(1., 1., f64::from(w) - 2., f64::from(h) - 2.);
+                let _ = cr.fill_preserve();
+                cr.set_source_rgba(0.5, 0.5, 0.5, 0.8);
+                cr.set_line_width(1.);
+                let _ = cr.stroke();
+            }
+        });
+    }
     let position = Rc::new(Cell::new(0usize));
     let playing = Rc::new(Cell::new(false));
     let cache = Rc::new(RefCell::new(None::<Raster>));
@@ -235,11 +311,12 @@ pub(super) fn build(design: Design, picker: &gtk::DropDown) -> gtk::Box {
                 return;
             }
             let key = (w, h, preset.get(), show_travel.get());
+            let camera = camera.get();
             let end = position.get().min(design.sequence.len());
             let mut cache = cache.borrow_mut();
             if cache
                 .as_ref()
-                .is_none_or(|r| r.key != key || r.rendered > end)
+                .is_none_or(|r| r.key != key || r.rendered > end || r.camera != camera)
             {
                 let Ok(surface) = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h) else {
                     return;
@@ -248,7 +325,8 @@ pub(super) fn build(design: Design, picker: &gtk::DropDown) -> gtk::Box {
                     surface,
                     key,
                     rendered: 0,
-                    view: View::new(&design, key.2, w, h),
+                    view: View::new(&design, key.2, w, h, camera),
+                    camera,
                 });
             }
             let raster = cache.as_mut().unwrap();
@@ -301,6 +379,43 @@ pub(super) fn build(design: Design, picker: &gtk::DropDown) -> gtk::Box {
                 if let Some(play) = play.upgrade() {
                     play.set_icon_name("media-playback-start-symbolic");
                 }
+            }
+        });
+    }
+    {
+        let progress = progress.downgrade();
+        let playing = playing.clone();
+        let play = play.downgrade();
+        let blocks = blocks.clone();
+        let syncing = synchronizing.clone();
+        let swatch = swatch.downgrade();
+        color_picker.connect_selected_notify(move |p| {
+            if let Some(swatch) = swatch.upgrade() {
+                swatch.queue_draw();
+            }
+            if syncing.get() {
+                return;
+            }
+            if let Some(block) = blocks.get(p.selected() as usize) {
+                playing.set(false);
+                if let Some(play) = play.upgrade() {
+                    play.set_icon_name("media-playback-start-symbolic");
+                }
+                if let Some(progress) = progress.upgrade() {
+                    progress.set_value(block.start as f64);
+                }
+            }
+        });
+    }
+    {
+        let picker = color_picker.downgrade();
+        let blocks = blocks.clone();
+        let syncing = synchronizing.clone();
+        progress.connect_value_changed(move |s| {
+            if let Some(p) = picker.upgrade() {
+                syncing.set(true);
+                p.set_selected(active_block(&blocks, s.value() as usize) as u32);
+                syncing.set(false);
             }
         });
     }
@@ -385,6 +500,57 @@ pub(super) fn build(design: Design, picker: &gtk::DropDown) -> gtk::Box {
 mod tests {
     use super::*;
     #[test]
+    fn navigation_uses_actual_color_changes_not_unique_rgb() {
+        let seq = [
+            Step {
+                x: 0,
+                y: 0,
+                color: 5,
+                block: 0,
+                command: Command::Stitch,
+            },
+            Step {
+                x: 0,
+                y: 0,
+                color: 5,
+                block: 1,
+                command: Command::ColorChange,
+            },
+            Step {
+                x: 1,
+                y: 0,
+                color: 5,
+                block: 1,
+                command: Command::Stitch,
+            },
+            Step {
+                x: 1,
+                y: 0,
+                color: 7,
+                block: 2,
+                command: Command::ColorChange,
+            },
+            Step {
+                x: 2,
+                y: 0,
+                color: 7,
+                block: 2,
+                command: Command::Jump,
+            },
+        ];
+        let blocks = color_blocks(&seq);
+        assert_eq!(
+            blocks
+                .iter()
+                .map(|b| (b.start, b.stitches))
+                .collect::<Vec<_>>(),
+            [(0, 1), (2, 1), (4, 0)]
+        );
+        assert_eq!(active_block(&blocks, 1), 0);
+        assert_eq!(active_block(&blocks, 2), 1);
+        assert_eq!(active_block(&blocks, 5), 2);
+    }
+    #[test]
     fn progressive_raster_omits_unsewn_travel() {
         let view = View {
             scale: 1.,
@@ -415,6 +581,7 @@ mod tests {
             key: (64, 32, 0, false),
             rendered: 0,
             view,
+            camera: Default::default(),
         };
         raster.advance(&seq, 1, view, false);
         assert_eq!(raster.rendered, 1);
