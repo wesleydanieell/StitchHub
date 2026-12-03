@@ -1135,7 +1135,13 @@ impl Ui {
                     u.busy(false);
                     match out {
                         Ok(()) => u.report("Operação concluída"),
-                        Err(e) => u.report(&e),
+                        Err(e) => {
+                            u.report(&e);
+                            let dialog =
+                                adw::AlertDialog::new(Some("Operação não concluída"), Some(&e));
+                            dialog.add_response("close", "Fechar");
+                            dialog.present(Some(&u.window));
+                        }
                     }
                 },
             );

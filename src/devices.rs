@@ -14,9 +14,15 @@ pub struct Device {
     pub firmware: String,
     pub width: u32,
     pub height: u32,
+    pub model: u32,
     pub timing: Option<crate::timing::Timing>,
 }
 
+impl Device {
+    pub fn profile(&self) -> crate::hoops::Profile {
+        crate::hoops::Profile::detected(self.model, self.width, self.height)
+    }
+}
 fn db() -> Result<Connection> {
     let mut db = Connection::open(crate::data_dir()?.join("devices.sqlite3"))?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -25,6 +31,7 @@ fn db() -> Result<Connection> {
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);")?;
     for (column, definition) in [
         ("firmware", "TEXT NOT NULL DEFAULT ''"),
+        ("model", "INTEGER NOT NULL DEFAULT 0"),
         ("width", "INTEGER NOT NULL DEFAULT 0"),
         ("height", "INTEGER NOT NULL DEFAULT 0"),
         ("speed_ppm", "INTEGER NOT NULL DEFAULT 0"),
@@ -53,8 +60,8 @@ fn remember(db: &Connection, host: Ipv4Addr, info: Info) -> Result<Device> {
         .machine_id
         .filter(|id| !id.is_empty())
         .ok_or("Machine did not report a stable ID")?;
-    db.execute("INSERT INTO devices(id,name,host,firmware,width,height) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET name=excluded.name,host=excluded.host,firmware=excluded.firmware,width=excluded.width,height=excluded.height",
-        params![id,info.name,host.to_string(),info.version,info.features.embwidth,info.features.embheight])?;
+    db.execute("INSERT INTO devices(id,name,host,firmware,width,height,model) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET name=excluded.name,host=excluded.host,firmware=excluded.firmware,width=excluded.width,height=excluded.height,model=excluded.model",
+        params![id,info.name,host.to_string(),info.version,info.features.embwidth,info.features.embheight,info.model])?;
     Ok(Device {
         id: id.clone(),
         name: info.name,
@@ -62,6 +69,7 @@ fn remember(db: &Connection, host: Ipv4Addr, info: Info) -> Result<Device> {
         firmware: info.version,
         width: info.features.embwidth,
         height: info.features.embheight,
+        model: info.model,
         timing: read_timing(db, &id)?,
     })
 }
@@ -69,7 +77,7 @@ fn remember(db: &Connection, host: Ipv4Addr, info: Info) -> Result<Device> {
 pub fn list() -> Result<Vec<Device>> {
     let db = db()?;
     let mut stmt =
-        db.prepare("SELECT id,name,host,firmware,width,height,speed_ppm,change_seconds FROM devices ORDER BY name,id")?;
+        db.prepare("SELECT id,name,host,firmware,width,height,speed_ppm,change_seconds,model FROM devices ORDER BY name,id")?;
     let mut rows = stmt.query([])?;
     let mut devices = vec![];
     while let Some(r) = rows.next()? {
@@ -80,6 +88,7 @@ pub fn list() -> Result<Vec<Device>> {
             firmware: r.get(3)?,
             width: r.get(4)?,
             height: r.get(5)?,
+            model: r.get(8)?,
             timing: timing(r.get(6)?, r.get(7)?),
         });
     }
@@ -162,7 +171,7 @@ pub(crate) fn poll(device: &Device, recover: bool) -> Result<DeviceStatus> {
     // Do not recreate forgotten devices or overwrite a newer address.
     let db = db()?;
     if db.execute(
-        "UPDATE devices SET name=?1,host=?2,firmware=?3,width=?4,height=?5 WHERE id=?6 AND host=?7",
+        "UPDATE devices SET name=?1,host=?2,firmware=?3,width=?4,height=?5,model=?8 WHERE id=?6 AND host=?7",
         params![
             info.name,
             host.to_string(),
@@ -170,7 +179,7 @@ pub(crate) fn poll(device: &Device, recover: bool) -> Result<DeviceStatus> {
             info.features.embwidth,
             info.features.embheight,
             device.id,
-            device.host.to_string()
+            device.host.to_string(),info.model
         ],
     )? != 1
     {
@@ -183,6 +192,7 @@ pub(crate) fn poll(device: &Device, recover: bool) -> Result<DeviceStatus> {
         firmware: info.version,
         width: info.features.embwidth,
         height: info.features.embheight,
+        model: info.model,
         timing: read_timing(&db, &device.id)?,
     };
     let storage = Brother::new(host)?.probe_storage(&device.id).ok().flatten();
@@ -363,12 +373,19 @@ mod tests {
     #[test]
     fn identity_updates_address() {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT,host TEXT,firmware TEXT,width INTEGER,height INTEGER,speed_ppm INTEGER DEFAULT 0,change_seconds INTEGER DEFAULT 30)")
+        db.execute_batch("CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT,host TEXT,firmware TEXT,width INTEGER,height INTEGER,model INTEGER DEFAULT 0,speed_ppm INTEGER DEFAULT 0,change_seconds INTEGER DEFAULT 30)")
             .unwrap();
         let info = || {
             serde_json::from_str::<Info>(r#"{"model":56,"machine-id":"abc","name":"Brother","version":"1.73","apis":{"pedxml":{"version":1}},"features":{"embwidth":1600,"embheight":2600,"postsize":3000000}}"#).unwrap()
         };
-        remember(&db, "10.42.1.24".parse().unwrap(), info()).unwrap();
+        let device = remember(&db, "10.42.1.24".parse().unwrap(), info()).unwrap();
+        assert_eq!(device.profile(), crate::hoops::Profile::Bp1530l);
+        assert_eq!(
+            db.query_row("SELECT model FROM devices WHERE id='abc'", [], |r| r
+                .get::<_, u32>(0))
+                .unwrap(),
+            56
+        );
         remember(&db, "10.42.1.25".parse().unwrap(), info()).unwrap();
         assert_eq!(
             db.query_row("SELECT count(*) FROM devices", [], |r| r.get::<_, i32>(0))

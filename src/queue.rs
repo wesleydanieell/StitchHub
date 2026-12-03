@@ -13,6 +13,7 @@ pub struct JobView {
     pub name: String,
     pub host: String,
     pub timing: Option<crate::timing::Timing>,
+    pub profile: crate::hoops::Profile,
     pub state: String,
     pub detail: String,
     pub preview: Option<String>,
@@ -37,12 +38,11 @@ pub fn views() -> Result<Vec<JobView>> {
         let pes: Vec<u8> = r.get(4)?;
         let design = crate::pec::decode(&pes).ok();
         let machine_id: String = r.get(6)?;
-        let timing = devices
-            .iter()
-            .find(|d| d.id == machine_id)
-            .and_then(|d| d.timing);
+        let device = devices.iter().find(|d| d.id == machine_id);
+        let timing = device.and_then(|d| d.timing);
         Ok(JobView {
             timing,
+            profile: device.map_or(crate::hoops::Profile::Reference, |d| d.profile()),
             id: r.get(0)?,
             name: r.get(1)?,
             host: r.get(2)?,
@@ -177,6 +177,16 @@ impl Queue {
         Brother::new(host)?;
         if machine_id.is_empty() {
             return Err("Choose a verified machine".into());
+        }
+        let devices = crate::devices::list()?;
+        let device = devices
+            .iter()
+            .find(|d| d.id == machine_id)
+            .ok_or("Machine is no longer registered")?;
+        for (name, pes) in &designs {
+            crate::brother::checked_pes_dimensions(pes)
+                .and_then(|(w, h)| check_area(w, h, Some(device)))
+                .map_err(|e| format!("{name}: {e}"))?;
         }
         let tx = self.db.transaction()?;
         for (name, pes) in designs {
@@ -772,6 +782,7 @@ mod tests {
             firmware: "".into(),
             width: 1600,
             height: 2600,
+            model: 56,
             timing: None,
         };
         assert!(check_area(1600, 2600, Some(&d)).is_ok());

@@ -20,7 +20,12 @@ struct State {
     last_recovery: HashMap<String, std::time::Instant>,
 }
 
-type ProfileSignature = Vec<(String, Option<crate::timing::Timing>, bool)>;
+type ProfileSignature = Vec<(
+    String,
+    Option<crate::timing::Timing>,
+    crate::hoops::Profile,
+    bool,
+)>;
 type ChangeCallback = Rc<RefCell<Option<Box<dyn Fn()>>>>;
 
 #[derive(Clone)]
@@ -126,6 +131,7 @@ impl MachinePanel {
                 (
                     d.id.clone(),
                     d.timing,
+                    d.profile(),
                     state.selected.as_ref() == Some(&d.id),
                 )
             })
@@ -450,8 +456,13 @@ fn storage_text(free: u64, total: u64) -> String {
 fn details(d: &Device) -> String {
     if d.width > 0 && d.height > 0 {
         format!(
-            "{}\n{:.1} × {:.1} mm · FW {}",
+            "{} · {}\n{:.1} × {:.1} mm · FW {}",
             d.host,
+            if d.profile() == crate::hoops::Profile::Bp1530l {
+                "BP1530L"
+            } else {
+                "Modelo não identificado"
+            },
             f64::from(d.width) / 10.,
             f64::from(d.height) / 10.,
             d.firmware

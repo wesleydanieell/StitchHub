@@ -1,6 +1,6 @@
 use super::{Ui, clear, label, name, picture, result, work};
 use crate::{
-    hoops::{BP1530L, Fit, Hoop},
+    hoops::{Fit, Hoop, Profile},
     pec::Design,
 };
 use adw::prelude::*;
@@ -22,6 +22,7 @@ pub(super) struct SelectionItem {
     job: Option<(i64, String, String)>,
     invalid: bool,
     timing: Option<crate::timing::Timing>,
+    profile: Profile,
 }
 
 impl SelectionItem {
@@ -30,6 +31,7 @@ impl SelectionItem {
             path: job.name.clone().into(),
             metadata: job.metadata,
             timing: job.timing,
+            profile: job.profile,
             invalid: job.metadata.is_none(),
             job: Some((job.id, job.host.clone(), job.state.clone())),
         }
@@ -113,8 +115,8 @@ fn fit_status(fit: Fit) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-fn hoop_fits(w: u32, h: u32) -> [Fit; 3] {
-    BP1530L.map(|hoop| hoop.fit(w, h))
+fn hoop_fits(profile: Profile, w: u32, h: u32) -> Vec<Fit> {
+    profile.hoops().iter().map(|hoop| hoop.fit(w, h)).collect()
 }
 
 fn compact_fit(fit: Option<Fit>) -> (&'static str, &'static str, &'static str) {
@@ -474,7 +476,7 @@ impl Inspector {
         }
         page.append(&overview);
         page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        page.append(&label("Documentos · BP1530L", "heading"));
+        page.append(&label("Documentos", "heading"));
         let hint = label(
             "Bastidores em mm. Clique em uma matriz para abrir seus detalhes.",
             "caption",
@@ -527,14 +529,23 @@ impl Inspector {
                 text.set_wrap(true);
                 body.append(&text);
             }
-            let pending = !item.invalid && item.metadata.is_some();
+            let profile = label(item.profile.name(), "caption");
+            profile.set_wrap(true);
+            body.append(&profile);
+            let pending =
+                !item.invalid && item.metadata.is_some() && !item.profile.hoops().is_empty();
             let fits = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             fits.set_homogeneous(true);
-            let indicators = BP1530L.map(|hoop| {
-                let (widget, cell) = FitCell::new(hoop, pending);
-                fits.append(&widget);
-                cell
-            });
+            let indicators = item
+                .profile
+                .hoops()
+                .iter()
+                .map(|&hoop| {
+                    let (widget, cell) = FitCell::new(hoop, pending);
+                    fits.append(&widget);
+                    cell
+                })
+                .collect::<Vec<_>>();
             body.append(&fits);
             row.set_child(Some(&body));
             documents.append(&row);
@@ -542,7 +553,7 @@ impl Inspector {
             if pending {
                 if item.job.is_some() {
                     let (w, h, _, _) = item.metadata.unwrap();
-                    let fits = hoop_fits(w, h);
+                    let fits = hoop_fits(item.profile, w, h);
                     for (cell, fit) in cells[index].iter().zip(fits) {
                         cell.update(Some(fit));
                     }
@@ -570,7 +581,7 @@ impl Inspector {
                     }
                     let fits = item.read().ok().map(|d| {
                         let (w, h) = d.checked_dimensions();
-                        hoop_fits(w, h)
+                        hoop_fits(item.profile, w, h)
                     });
                     if tx.send((index, fits)).is_err() {
                         break;
@@ -588,7 +599,7 @@ impl Inspector {
                 match rx.try_recv() {
                     Ok((index, fits)) => {
                         for (i, cell) in cells[index].iter().enumerate() {
-                            cell.update(fits.map(|f| f[i]));
+                            cell.update(fits.as_ref().and_then(|f| f.get(i)).copied());
                         }
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -637,6 +648,7 @@ impl PreviewState {
         let panel = self.clone();
         let simulation_item = item.clone();
         let timing = item.timing;
+        let profile = item.profile;
         let preview = preview.clone();
         let loading = label("Carregando matriz…", "dim-label");
         preview.append(&loading);
@@ -645,16 +657,19 @@ impl PreviewState {
                 (|| {
                     let d = item.read()?;
                     let (w, h) = d.checked_dimensions();
-                    let fits = hoop_fits(w, h);
-                    let previews = std::array::from_fn::<_, 3, _>(|i| {
-                        let hoop = BP1530L[i];
-                        let fit = fits[i];
-                        Preview {
-                            hoop,
-                            fit,
-                            svg: d.hoop_svg(hoop, fit),
-                        }
-                    });
+                    let previews = profile
+                        .hoops()
+                        .iter()
+                        .copied()
+                        .map(|hoop| {
+                            let fit = hoop.fit(w, h);
+                            Preview {
+                                hoop,
+                                fit,
+                                svg: d.hoop_svg(hoop, fit),
+                            }
+                        })
+                        .collect::<Vec<_>>();
                     Ok((w, h, d.stitches, d.colors, d.svg(), previews))
                 })()
             },
@@ -665,9 +680,11 @@ impl PreviewState {
                 match out {
                     Ok((w, h, stitches, colors, svg, items)) => {
                         preview.remove(&loading);
-                        preview.append(&label("Bastidor · BP1530L", "dim-label"));
+                        let title = label(profile.name(), "dim-label");
+                        title.set_wrap(true);
+                        preview.append(&title);
                         let names = std::iter::once("Sem bastidor".to_owned())
-                            .chain(BP1530L.into_iter().map(hoop_name))
+                            .chain(profile.hoops().iter().copied().map(hoop_name))
                             .collect::<Vec<_>>();
                         let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
                         let picker = gtk::DropDown::from_strings(&refs);
@@ -700,7 +717,7 @@ impl PreviewState {
                                 set_status(&image, &status, item.map(|p| p.fit));
                             }
                         };
-                        picker.set_selected(panel.preset.get());
+                        picker.set_selected(panel.preset.get().min(items.len() as u32));
                         update(picker.selected());
                         picker.connect_selected_notify(move |p| update(p.selected()));
                         let simulate = gtk::ToggleButton::with_label("Simular bordado");
@@ -743,9 +760,8 @@ impl PreviewState {
                                     };
                                     clear(&simulator);
                                     match out {
-                                        Ok(d) => {
-                                            simulator.append(&super::simulation::build(d, &picker))
-                                        }
+                                        Ok(d) => simulator
+                                            .append(&super::simulation::build(d, &picker, profile)),
                                         Err(e) => {
                                             let hint = label(&e, "dim-label");
                                             hint.set_wrap(true);
@@ -799,8 +815,10 @@ impl PreviewState {
                         expander.set_expanded(panel.compare.get());
                         let compare = panel.compare.clone();
                         expander.connect_expanded_notify(move |e| compare.set(e.is_expanded()));
-                        preview.append(&expander);
-                        *panel.expander.borrow_mut() = Some(expander);
+                        if !items.is_empty() {
+                            preview.append(&expander);
+                            *panel.expander.borrow_mut() = Some(expander);
+                        }
                     }
                     Err(e) => {
                         preview.remove(&loading);
@@ -845,6 +863,10 @@ impl Ui {
                             .map(|_| (e.width.into(), e.height.into(), e.stitches, e.colors)),
                         job: None,
                         timing: self.machines.selected().and_then(|d| d.timing),
+                        profile: self
+                            .machines
+                            .selected()
+                            .map_or(Profile::Reference, |d| d.profile()),
                         invalid: e.error.is_some(),
                     })
                     .collect()
@@ -886,16 +908,20 @@ mod tests {
             invalid: false,
             job: None,
             timing: None,
+            profile: Profile::Reference,
         }
     }
     #[test]
     fn summary_reports_each_hoop_separately() {
         assert_eq!(
-            hoop_fits(1700, 1200),
+            hoop_fits(Profile::Bp1530l, 1700, 1200),
             [Fit::TooLarge, Fit::Rotated, Fit::Rotated]
         );
-        assert_eq!(hoop_fits(1200, 1700), [Fit::TooLarge, Fit::Fits, Fit::Fits]);
-        assert_eq!(hoop_fits(3000, 3000), [Fit::TooLarge; 3]);
+        assert_eq!(
+            hoop_fits(Profile::Bp1530l, 1200, 1700),
+            [Fit::TooLarge, Fit::Fits, Fit::Fits]
+        );
+        assert_eq!(hoop_fits(Profile::Bp1530l, 3000, 3000), [Fit::TooLarge; 3]);
         assert_eq!(compact_fit(None).0, "Indefinido");
     }
     #[test]
