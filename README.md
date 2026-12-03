@@ -257,7 +257,7 @@ machine before manually permitting a retry in the queue.
 - [x] Batch execution for all or selected pending jobs, preserving queue order.
 - [x] Overall confirmed-job progress and per-job sending/confirmed indicators.
 - [x] Safe pause between jobs; pending jobs remain available for later execution.
-- [x] Explicit cleanup of confirmed jobs only.
+- [x] Confirmed jobs leave the active queue without deleting receipts.
 - [x] Right-side resizable/collapsible inspector with PES/PEC preview and metadata.
 - [x] Initial BP1530L hoop presets (100 x 100, 130 x 180, 160 x 260 mm),
   from https://www.brother.com.br/products/bp1530lbrdv .
@@ -266,7 +266,7 @@ machine before manually permitting a retry in the queue.
 - [ ] Validate real selected/batch transfers and pause against the physical machine.
 - [x] Drag reorder individual and grouped pending jobs.
 - [x] Explicit destination reassignment for pending jobs.
-- [ ] Separate persistent transfer history from the active queue.
+- [x] Separate persistent transfer history from the active queue.
 - [x] Periodic selected-machine availability checks and storage display.
 - [x] Recover a registered machine at a known neighbouring LAN address and
   refresh pending queue addresses by identity before sending.
@@ -398,3 +398,20 @@ Next: separate persistent transfer history; improve verified model
 profiles and compatibility warnings; decode original PES thread charts;
 then broaden formats and optimize library indexing. Add measured
 machine-specific timing calibration later.
+
+Confirmed and operator-confirmed deliveries are retained in the jobs table
+and excluded from the active queue. A dedicated searchable history window
+and CLI queue history command display receipt details. New confirmations
+record UTC Unix timestamps (shown in local time); pre-migration receipts
+have unknown dates. Failed, pending and unresolved deliveries remain in
+the active queue. Removal is limited to pending and failed jobs, and
+uncertain deliveries still block uploads. The history retains original
+payloads; retention limits, export and explicit history cleanup are future
+options. Previously deleted receipts cannot be reconstructed.
+
+56 tests passed; Clippy and compilation were clean. The GUI migration
+and history search were checked against an isolated copy of the four-job
+queue with one synthetic legacy confirmed receipt. No hardware upload
+was initiated. The original pending jobs were preserved.
+Next: verified machine model profiles and compatibility warnings,
+then original PES thread charts and more format readers.
