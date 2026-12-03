@@ -15,6 +15,7 @@ pub struct JobView {
     pub state: String,
     pub detail: String,
     pub preview: Option<String>,
+    pub metadata: Option<(u32, u32, usize, usize)>,
 }
 
 pub fn views() -> Result<Vec<JobView>> {
@@ -31,16 +32,36 @@ pub fn views() -> Result<Vec<JobView>> {
         db.prepare("SELECT id,name,host,state,pes,detail FROM jobs ORDER BY position,id")?;
     let rows = stmt.query_map([], |r| {
         let pes: Vec<u8> = r.get(4)?;
+        let design = crate::pec::decode(&pes).ok();
         Ok(JobView {
             id: r.get(0)?,
             name: r.get(1)?,
             host: r.get(2)?,
             state: r.get(3)?,
-            preview: crate::pec::preview_bytes(&pes),
+            preview: design.as_ref().map(|d| d.svg()),
+            metadata: design.as_ref().map(|d| {
+                let (w, h) = d.checked_dimensions();
+                (w, h, d.stitches, d.colors)
+            }),
             detail: r.get(5)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+// Read the immutable queued payload, without opening the mutating queue or
+// acquiring its transfer lock.
+pub(crate) fn read_design(id: i64) -> Result<crate::pec::Design> {
+    let db = Connection::open_with_flags(
+        crate::data_dir()?.join("queue.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    db.busy_timeout(std::time::Duration::from_secs(2))?;
+    design_from_job(&db, id)
+}
+fn design_from_job(db: &Connection, id: i64) -> Result<crate::pec::Design> {
+    let data: Vec<u8> = db.query_row("SELECT pes FROM jobs WHERE id=?1", [id], |r| r.get(0))?;
+    crate::pec::decode(&data)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

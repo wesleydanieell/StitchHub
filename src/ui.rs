@@ -64,6 +64,17 @@ fn name(path: &Path) -> String {
         .to_string_lossy()
         .into_owned()
 }
+fn job_status(state: &str) -> &str {
+    match state {
+        "pending" => "Pendente",
+        "sending" => "Enviando",
+        "confirmed" | "operator-confirmed" => "Recebido",
+        "failed" => "Falha",
+        "acknowledged" => "Verificar",
+        "uncertain" => "Incerto",
+        _ => state,
+    }
+}
 fn picture(svg: Option<&str>, size: i32) -> gtk::Picture {
     let picture = gtk::Picture::builder()
         .width_request(size)
@@ -116,6 +127,7 @@ struct State {
     thumbnail: i32,
     sort: u32,
     jobs: Vec<i64>,
+    job_details: HashMap<i64, hoop_preview::SelectionItem>,
     pending_jobs: usize,
     pending_ids: HashSet<i64>,
     job_indicators: HashMap<i64, (gtk::Image, gtk::Label)>,
@@ -140,6 +152,8 @@ struct Ui {
     machines: MachinePanel,
     inspector: hoop_preview::Inspector,
     inspector_toggle: gtk::ToggleButton,
+    inspector_queue: Rc<std::cell::Cell<bool>>,
+    rebuilding_inspector_source: Rc<std::cell::Cell<bool>>,
     pathbar: gtk::Entry,
     breadcrumbs: gtk::Box,
     path_stack: gtk::Stack,
@@ -638,6 +652,7 @@ impl Ui {
         self.folders.append(&button);
     }
     fn render(&self) {
+        self.rebuilding_inspector_source.set(true);
         let selected = self.selected();
         self.grid.unselect_all();
         while let Some(child) = self.grid.first_child() {
@@ -795,6 +810,8 @@ impl Ui {
                 self.grid.select_child(&child);
             }
         }
+        self.rebuilding_inspector_source.set(false);
+        self.sync_inspector();
         self.count.set_text(&format!(
             "{} {}",
             count,
@@ -834,6 +851,7 @@ impl Ui {
         );
     }
     fn render_queue(&self, jobs: Vec<JobView>) {
+        self.rebuilding_inspector_source.set(true);
         let selected = self.selected_jobs();
         while let Some(child) = self.tray.first_child() {
             self.tray.remove(&child);
@@ -841,6 +859,10 @@ impl Ui {
         {
             let mut state = self.state.borrow_mut();
             state.jobs = jobs.iter().map(|j| j.id).collect();
+            state.job_details = jobs
+                .iter()
+                .map(|j| (j.id, hoop_preview::SelectionItem::queued(j)))
+                .collect();
             state.job_indicators.clear();
             state.completed_jobs = jobs
                 .iter()
@@ -914,15 +936,7 @@ impl Ui {
             title.set_max_width_chars(16);
             title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             card.append(&title);
-            let status = match job.state.as_str() {
-                "pending" => "Pendente",
-                "sending" => "Enviando",
-                "confirmed" | "operator-confirmed" => "Recebido",
-                "failed" => "Falha",
-                "acknowledged" => "Verificar",
-                "uncertain" => "Incerto",
-                _ => &job.state,
-            };
+            let status = job_status(&job.state);
             let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 5);
             let (symbol, class) = match job.state.as_str() {
                 "confirmed" | "operator-confirmed" => ("emblem-ok-symbolic", "success"),
@@ -950,7 +964,9 @@ impl Ui {
                 self.tray.select_child(&child);
             }
         }
+        self.rebuilding_inspector_source.set(false);
         self.update_queue_actions();
+        self.sync_inspector();
     }
     fn update_queue_actions(&self) {
         let enabled = !self.state.borrow().busy && !self.selected_jobs().is_empty();
@@ -1682,6 +1698,7 @@ fn build(app: &adw::Application) {
             thumbnail: 124,
             sort: 0,
             jobs: vec![],
+            job_details: HashMap::new(),
             pending_jobs: 0,
             pending_ids: HashSet::new(),
             job_indicators: HashMap::new(),
@@ -1702,6 +1719,8 @@ fn build(app: &adw::Application) {
         machines,
         inspector,
         inspector_toggle: inspector_toggle.clone(),
+        inspector_queue: Rc::new(std::cell::Cell::new(false)),
+        rebuilding_inspector_source: Rc::new(std::cell::Cell::new(false)),
         pathbar,
         breadcrumbs,
         path_stack,
@@ -1763,8 +1782,16 @@ fn build(app: &adw::Application) {
     ui.queue_area.add_controller(drop);
     {
         let u = ui.clone();
-        ui.tray
-            .connect_selected_children_changed(move |_| u.update_queue_actions());
+        ui.tray.connect_selected_children_changed(move |_| {
+            u.update_queue_actions();
+            if !u.rebuilding_inspector_source.get() {
+                if !u.tray.selected_children().is_empty() {
+                    u.inspector_queue.set(true);
+                }
+                let u = u.clone();
+                glib::idle_add_local_once(move || u.sync_inspector());
+            }
+        });
     }
     ui.update_queue_actions();
     ui.send.set_sensitive(false);
@@ -1915,11 +1942,29 @@ fn build(app: &adw::Application) {
     {
         let u = ui.clone();
         ui.grid.connect_selected_children_changed(move |_| {
+            if u.rebuilding_inspector_source.get() {
+                return;
+            }
+            if !u.grid.selected_children().is_empty() {
+                u.inspector_queue.set(false);
+            }
             let u = u.clone();
             glib::idle_add_local_once(move || {
                 u.sync_inspector();
             });
         });
+    }
+    for (widget, is_queue) in [(&ui.grid, false), (&ui.tray, true)] {
+        let click = gtk::GestureClick::new();
+        click.set_button(1);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let u = ui.clone();
+        click.connect_pressed(move |_, _, _, _| {
+            u.inspector_queue.set(is_queue);
+            let u = u.clone();
+            glib::idle_add_local_once(move || u.sync_inspector());
+        });
+        widget.add_controller(click);
     }
     on!(ui.send, send);
     on!(stop_batch, stop_batch);
@@ -2054,7 +2099,7 @@ pub fn run() -> std::process::ExitCode {
         .build();
     app.connect_startup(|_|{
         let css=gtk::CssProvider::new();
-        css.load_from_data(".sidebar { padding: 12px; background: @sidebar_bg_color; } .workspace { padding: 14px; } .queue-drop { border: 1px dashed @borders; border-radius: 10px; padding: 6px; } .queue-drop.drop-active { border-color: @accent_color; background: alpha(@accent_bg_color,0.14); } .queue-card { padding: 6px; border-radius: 8px; background: @card_bg_color; } .queue-action { padding: 2px; min-width: 24px; min-height: 24px; } .queue-card .success { color: @success_color; } .queue-card .warning { color: @warning_color; } .queue-card .error { color: @error_color; } .queue-panel { padding: 12px; background: @view_bg_color; border-top: 1px solid @borders; } .statusbar { padding: 6px 12px; border-top: 1px solid @borders; } .tree-expander { min-width: 22px; min-height: 26px; padding: 0; } .tree-button { min-height: 26px; padding: 2px 5px; } .tree-current { background: alpha(@accent_bg_color,0.23); } .breadcrumb { padding: 4px 7px; } .machine-card image.success { color: @success_color; } .machine-card image.error { color: @error_color; } .machine-card { padding: 10px; border-radius: 12px; background: @card_bg_color; } .design-placeholder { background: @card_bg_color; border-radius: 6px; padding: 6px; } .design-card { padding: 8px; border-radius: 9px; } flowboxchild { border-radius: 10px; }");
+        css.load_from_data(".inspector { border-left: 1px solid @borders; } .inspector-detail-button { padding: 2px; min-width: 24px; min-height: 24px; } .inspector-documents row:selected { background: alpha(@accent_bg_color,0.18); color: @view_fg_color; } .inspector-summary { background: @card_bg_color; padding: 10px; border-radius: 9px; } .hoop-cell { background: alpha(@view_fg_color,0.055); padding: 5px 2px; border-radius: 6px; } .inspector .success { color: @success_color; } .inspector .warning { color: @warning_color; } .inspector .error { color: @error_color; } .sidebar { padding: 12px; background: @sidebar_bg_color; } .workspace { padding: 14px; } .queue-drop { border: 1px dashed @borders; border-radius: 10px; padding: 6px; } .queue-drop.drop-active { border-color: @accent_color; background: alpha(@accent_bg_color,0.14); } .queue-card { padding: 6px; border-radius: 8px; background: @card_bg_color; } .queue-action { padding: 2px; min-width: 24px; min-height: 24px; } .queue-card .success { color: @success_color; } .queue-card .warning { color: @warning_color; } .queue-card .error { color: @error_color; } .queue-panel { padding: 12px; background: @view_bg_color; border-top: 1px solid @borders; } .statusbar { padding: 6px 12px; border-top: 1px solid @borders; } .tree-expander { min-width: 22px; min-height: 26px; padding: 0; } .tree-button { min-height: 26px; padding: 2px 5px; } .tree-current { background: alpha(@accent_bg_color,0.23); } .breadcrumb { padding: 4px 7px; } .machine-card image.success { color: @success_color; } .machine-card image.error { color: @error_color; } .machine-card { padding: 10px; border-radius: 12px; background: @card_bg_color; } .design-placeholder { background: @card_bg_color; border-radius: 6px; padding: 6px; } .design-card { padding: 8px; border-radius: 9px; } flowboxchild { border-radius: 10px; }");
         if let Some(display)=gdk::Display::default(){gtk::style_context_add_provider_for_display(&display,&css,gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);}
     });
     app.connect_activate(build);
