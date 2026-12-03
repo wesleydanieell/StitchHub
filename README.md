@@ -268,7 +268,10 @@ machine before manually permitting a retry in the queue.
 - [ ] Improve discovery, reconnection, device model mapping and storage display.
 - [ ] Add interactive inspector zoom/pan, thread colors, stitch sequence simulation,
   jumps and trims.
-- [ ] Integrate selectable hoop presets with positioning and simulation; verify
+- [x] Selectable hoop preset above the main preview, highlighted usable boundary,
+  and expandable comparison of all three presets. The inspector stays in
+  place when selection changes; multi-selection shows cached document details.
+- [ ] Integrate hoop positioning and simulation; verify
   actual machine-supported optional frames, physical safe areas and origin.
 - [ ] Add hoop fit warnings before queuing/sending; a rotated preview does not
   rotate the original file. Keep strict upload preflight unchanged.
@@ -284,3 +287,11 @@ The selected-batch and pause paths were tested with a simulated sender.
 The desktop inspector was checked with a real 49.0 x 48.6 mm PES; all three
 standard frames were shown as fitting. No physical upload was initiated in
 this session. 39 automated tests passed; Clippy was clean.
+
+The inspector keeps its width when the selection is empty, single or multiple.
+Manual visibility is controlled by the header button. Hoop previews retain
+original orientation and highlight the usable boundary in green or red.
+The preset and expanded comparison persist across selection changes in a session.
+39 tests passed and Clippy was clean. Desktop accessibility checks confirmed
+constant grid width across selection changes and manual hide/reopen.
+No physical transfers were initiated.
