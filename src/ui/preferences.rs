@@ -1,11 +1,22 @@
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Preferences {
     pub show_files: bool,
     pub show_hidden: bool,
+    pub auto_monitor: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            show_files: false,
+            show_hidden: false,
+            auto_monitor: true,
+        }
+    }
 }
 
 fn path() -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -34,6 +45,11 @@ mod tests {
     #[test]
     fn folders_only_by_default() {
         assert!(!Preferences::default().show_files);
+        assert!(
+            serde_json::from_str::<Preferences>("{}")
+                .unwrap()
+                .auto_monitor
+        );
         assert!(
             !serde_json::from_str::<Preferences>("{}")
                 .unwrap()

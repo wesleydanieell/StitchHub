@@ -1,3 +1,4 @@
+mod catalog_monitor;
 mod export_batch;
 mod file_tree;
 mod history;
@@ -520,6 +521,25 @@ impl Ui {
         });
         group.add(&hidden);
         page.add(&group);
+        let libraries = adw::PreferencesGroup::builder()
+            .title("Bibliotecas")
+            .build();
+        let auto = adw::SwitchRow::builder()
+            .title("Monitorar alterações automaticamente")
+            .subtitle("Verifica arquivos das bibliotecas em segundo plano a cada 15 segundos.")
+            .active(self.state.borrow().preferences.auto_monitor)
+            .build();
+        let u = self.clone();
+        auto.connect_active_notify(move |row| {
+            let mut pref = u.state.borrow().preferences.clone();
+            pref.auto_monitor = row.is_active();
+            match pref.save() {
+                Ok(()) => u.state.borrow_mut().preferences = pref,
+                Err(e) => u.report(&e.to_string()),
+            }
+        });
+        libraries.add(&auto);
+        page.add(&libraries);
         let shortcuts = adw::PreferencesGroup::builder().title("Atalhos").build();
         for (title, key) in [
             ("Zoom das miniaturas", "Ctrl + rolagem / Ctrl + + ou −"),
@@ -656,8 +676,10 @@ impl Ui {
         self.folders.append(&button);
     }
     fn render(&self) {
+        self.render_with_selection(self.selected());
+    }
+    fn render_with_selection(&self, selected: Vec<PathBuf>) {
         self.rebuilding_inspector_source.set(true);
-        let selected = self.selected();
         self.grid.unselect_all();
         while let Some(child) = self.grid.first_child() {
             self.grid.remove(&child);
@@ -2301,6 +2323,7 @@ fn build(app: &adw::Application) {
         );
     }
     window.present();
+    catalog_monitor::start(&ui);
 }
 
 pub fn run() -> std::process::ExitCode {

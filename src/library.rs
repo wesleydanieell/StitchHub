@@ -8,7 +8,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const DECODER_VERSION: i64 = 6;
 static SCAN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Entry {
     pub path: std::path::PathBuf,
     pub width: u16,
@@ -17,13 +17,16 @@ pub struct Entry {
     pub colors: usize,
     pub preview: Option<String>,
     pub error: Option<String>,
+    pub revision: Option<(i64, i64, i64)>,
 }
 
 impl Entry {
     pub fn read(path: std::path::PathBuf) -> Self {
+        let revision = fs::symlink_metadata(&path).ok().map(|m| signature(&m));
         if !preview_supported(&path) {
             return Self {
                 path,
+                revision,
                 width: 0,
                 height: 0,
                 stitches: 0,
@@ -35,6 +38,7 @@ impl Entry {
         match Design::read(&path) {
             Ok(d) => Self {
                 path,
+                revision,
                 width: d.width,
                 height: d.height,
                 stitches: d.stitches,
@@ -44,6 +48,7 @@ impl Entry {
             },
             Err(e) => Self {
                 path,
+                revision,
                 width: 0,
                 height: 0,
                 stitches: 0,
@@ -158,7 +163,11 @@ impl Library {
         let _guard = SCAN_LOCK
             .lock()
             .map_err(|_| "Library indexing lock poisoned")?;
-        let root = root.canonicalize()?;
+        let canonical = root.canonicalize()?;
+        if canonical != root {
+            return Err("Library root changed identity".into());
+        }
+        let root = canonical;
         if !root.is_dir() {
             return Err("Library root must be a directory".into());
         }
@@ -204,6 +213,48 @@ impl Library {
         )?;
         tx.commit()?;
         Ok(result)
+    }
+
+    // Compare metadata without decoding files or writing persistent tables.
+    pub(crate) fn needs_scan(&self, root: &Path) -> Result<bool> {
+        if root.canonicalize()? != root {
+            return Err("Library root changed identity".into());
+        }
+        let mut stmt = self
+            .db
+            .prepare("SELECT path,size,modified,nanos,version FROM designs WHERE root=?1")?;
+        let rows = stmt.query_map([utf8(root)?], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ),
+            ))
+        })?;
+        let mut known =
+            rows.collect::<std::result::Result<std::collections::HashMap<_, _>, _>>()?;
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                let ty = entry.file_type()?;
+                let path = entry.path();
+                if ty.is_dir() {
+                    pending.push(path);
+                } else if ty.is_file() && supported(&path) {
+                    let (size, modified, nanos) = signature(&entry.metadata()?);
+                    if known.remove(utf8(path.strip_prefix(root)?)?)
+                        != Some((size, modified, nanos, DECODER_VERSION))
+                    {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(!known.is_empty())
     }
 
     pub fn roots(&self) -> Result<Vec<std::path::PathBuf>> {
@@ -277,7 +328,7 @@ impl Library {
             _ => None,
         };
         let root = root.map(utf8).transpose()?;
-        let mut stmt=self.db.prepare("SELECT root,path,width,height,stitches,colors,preview,error FROM designs WHERE (?1 IS NULL OR root=?1) AND (?2 IS NULL OR (substr(path,1,length(?2))=?2 AND instr(substr(path,length(?2)+1),'/')=0)) ORDER BY path")?;
+        let mut stmt=self.db.prepare("SELECT root,path,width,height,stitches,colors,preview,error,size,modified,nanos FROM designs WHERE (?1 IS NULL OR root=?1) AND (?2 IS NULL OR (substr(path,1,length(?2))=?2 AND instr(substr(path,length(?2)+1),'/')=0)) ORDER BY path")?;
         let rows = stmt.query_map(params![root, prefix], |r| {
             Ok(Entry {
                 path: std::path::PathBuf::from(r.get::<_, String>(0)?).join(r.get::<_, String>(1)?),
@@ -287,6 +338,7 @@ impl Library {
                 colors: r.get::<_, Option<u32>>(5)?.unwrap_or_default() as usize,
                 preview: r.get(6)?,
                 error: r.get(7)?,
+                revision: Some((r.get(8)?, r.get(9)?, r.get(10)?)),
             })
         })?;
         let mut entries = rows.collect::<std::result::Result<Vec<_>, _>>()?;
@@ -503,6 +555,46 @@ mod tests {
         lib.forget(&root).unwrap();
         assert!(lib.scan_registered(&root).is_err());
         assert!(lib.collections().unwrap().is_empty());
+    }
+
+    #[test]
+    fn detects_catalog_changes_without_writing_and_preserves_unavailable_root() {
+        let root = std::env::temp_dir().join(format!("stitchhub-watch-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let folder = root.join("library");
+        fs::create_dir(&folder).unwrap();
+        let mut lib = Library::new(Connection::open_in_memory().unwrap()).unwrap();
+        let path = lib.register(&folder, "Test").unwrap();
+        assert!(!lib.needs_scan(&path).unwrap());
+        fs::create_dir(folder.join("sub")).unwrap();
+        fs::write(folder.join("sub/a.exp"), [10, 20, 5, 6]).unwrap();
+        assert!(lib.needs_scan(&path).unwrap());
+        assert!(lib.entries(None).unwrap().is_empty());
+        lib.scan_registered(&path).unwrap();
+        assert!(!lib.needs_scan(&path).unwrap());
+        fs::write(folder.join("ignore.txt"), b"ignore").unwrap();
+        assert!(!lib.needs_scan(&path).unwrap());
+        fs::write(folder.join("sub/a.exp"), [10, 20, 5, 6, 3, 2]).unwrap();
+        assert!(lib.needs_scan(&path).unwrap());
+        lib.scan_registered(&path).unwrap();
+        assert_eq!(lib.entries(None).unwrap()[0].stitches, 3);
+        fs::rename(&folder, root.join("offline")).unwrap();
+        assert!(lib.needs_scan(&path).is_err());
+        assert!(lib.scan_registered(&path).is_err());
+        assert_eq!(lib.entries(None).unwrap().len(), 1);
+        fs::rename(root.join("offline"), &folder).unwrap();
+        fs::remove_file(folder.join("sub/a.exp")).unwrap();
+        assert!(lib.needs_scan(&path).unwrap());
+        lib.scan_registered(&path).unwrap();
+        assert!(lib.entries(None).unwrap().is_empty());
+        assert!(!lib.needs_scan(&path).unwrap());
     }
 
     #[test]

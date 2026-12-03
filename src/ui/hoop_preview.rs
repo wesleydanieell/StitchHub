@@ -21,6 +21,7 @@ pub(super) struct SelectionItem {
     metadata: Option<(u32, u32, usize, usize)>,
     job: Option<(i64, String, String)>,
     invalid: bool,
+    revision: Option<(i64, i64, i64)>,
     timing: Option<crate::timing::Timing>,
     profile: Profile,
 }
@@ -33,6 +34,7 @@ impl SelectionItem {
             timing: job.timing,
             profile: job.profile,
             invalid: job.metadata.is_none(),
+            revision: None,
             job: Some((job.id, job.host.clone(), job.state.clone())),
         }
     }
@@ -899,6 +901,7 @@ impl Ui {
                             .selected()
                             .map_or(Profile::Reference, |d| d.profile()),
                         invalid: e.error.is_some(),
+                        revision: e.revision,
                     })
                     .collect()
             }
@@ -937,6 +940,7 @@ mod tests {
             path: path.into(),
             metadata: None,
             invalid: false,
+            revision: None,
             job: None,
             timing: None,
             profile: Profile::Reference,
