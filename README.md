@@ -11,7 +11,7 @@ require further verification.
 ## Features
 
 - Browse local embroidery files and register indexed design libraries.
-- Preview PES/PEC and DST stitch geometry, dimensions, stitch counts and color blocks,
+- Preview PES/PEC, DST and JEF stitch geometry, dimensions, stitch counts and color blocks,
   including embedded RGB thread charts where supported.
 - Inspect selections, compare BP1530L hoop presets and simulate stitch sequences.
 - Configure per-machine embroidery duration estimates.
@@ -59,7 +59,8 @@ confirmation in the GUI; uncertain deliveries must be reviewed before retrying.
 - [ ] Verify more machine and hoop profiles; improve compatibility guidance
 - [x] Decode embedded PES RGB charts (versions 5–10 with supported headers)
 - [x] Read standard and extended Tajima DST files
-- [ ] Support additional formats (JEF, EXP, VP3)
+- [x] Read Janome JEF with indexed threads and stop commands
+- [ ] Support additional formats (EXP, VP3)
 - [ ] Add safe format conversion and improve library file monitoring and performance
 - [ ] Audit transport security, architecture and accessibility
 - [ ] Package and publish Linux releases
@@ -69,4 +70,4 @@ detailed roadmap, validation records and known limitations.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). Third-party palette attribution: [PyEmbroidery MIT notice](licenses/pyembroidery-MIT.txt).

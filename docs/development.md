@@ -471,3 +471,23 @@ used illustrative colors. Isolated library scanning, cache reuse, both
 inspector color labels and simulation single-step were verified. Real
 industrial files, trim conventions and sequin support remain to be tested.
 No uploads or original-file changes. Next: JEF, EXP and VP3 readers.
+
+## Janome JEF reader
+
+The native JEF reader uses the indexed Janome thread chart and signed
+relative coordinates with the appropriate Y-axis direction. Palette entry
+zero in a color-change command represents an operator stop; simulation
+preserves it without changing thread block. Jump commands remain raw
+movements; implicit trim sequences are not inferred. The bounded shared
+geometry builder is now used by both JEF and DST. PES upload remains
+unchanged; JEF+ and conversion are not supported yet.
+Library decoder version 4 reindexes formerly unsupported JEF files.
+The Janome palette and structure were cross-checked with the MIT-licensed
+PyEmbroidery reference; its license notice is included.
+
+64 tests passed, Clippy and build clean. Independently generated JEF
+files with and without an operator stop matched 32 x 18 mm dimensions,
+8 stitches, two color blocks and palette colors. Isolated library scans,
+cache reuse, inspector label and simulation stop command were verified.
+Physical Janome files and unusual control variants remain unverified.
+No transfer was initiated. Next: EXP, VP3, then safe PES conversion.
