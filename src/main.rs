@@ -1,12 +1,27 @@
 mod brother;
 mod discovery;
+mod queue;
 
-use brother::{Brother, Delivery};
+use brother::Brother;
+use queue::Queue;
 use std::path::Path;
 use std::process::ExitCode;
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "queue") {
+        let queue = Queue::open()?;
+        match &args[1..] {
+            [command, host, file] if command == "add" => {
+                println!("Queued job {}", queue.add(host.parse()?, Path::new(file))?);
+            }
+            [command] if command == "list" => queue.list()?,
+            [command] if command == "run" => queue.run(None)?,
+            [command, id, resolution] if command == "resolve" => queue.resolve(id.parse()?, resolution)?,
+            _ => return Err("Usage: stitchhub queue add <IP> <file.pes> | list | run | resolve <id> <received|not-received>".into()),
+        }
+        return Ok(());
+    }
     let [command, host, rest @ ..] = args.as_slice() else {
         return Err("Usage: stitchhub <info|status|send> <private IPv4 address> [file.pes] | discover <private network/24>".into());
     };
@@ -48,18 +63,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{file}");
             }
         }
-        ("send", [file]) => match machine.send(Path::new(file))? {
-            Delivery::Confirmed(name) => println!("Confirmed: {name}"),
-            Delivery::Acknowledged => {
-                println!(
-                    "Machine acknowledged the upload, but storage verification is incomplete."
-                );
-                return Err("Check the machine before sending again".into());
-            }
-            Delivery::Uncertain => {
-                return Err("Delivery uncertain; check the machine before sending again".into());
-            }
-        },
+        ("send", [file]) => {
+            let queue = Queue::open()?;
+            queue.ensure_clear()?;
+            let id = queue.add(host.parse()?, Path::new(file))?;
+            queue.run(Some(id))?;
+        }
         _ => {
             return Err(
                 "Usage: stitchhub <info|status|send> <private IPv4 address> [file.pes] | discover <private network/24>".into(),

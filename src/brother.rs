@@ -58,6 +58,8 @@ pub struct Brother {
 #[derive(Debug, Deserialize)]
 pub struct Info {
     pub model: u32,
+    #[serde(rename = "machine-id")]
+    pub machine_id: Option<String>,
     pub name: String,
     pub version: String,
     pub apis: Apis,
@@ -157,27 +159,12 @@ impl Brother {
         parse_storage(&data.body)
     }
 
-    pub fn send(&self, path: &Path) -> Result<Delivery> {
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or("Invalid PES filename")?;
-        if !name.to_ascii_lowercase().ends_with(".pes")
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
-        {
-            return Err("Use a PES filename containing only ASCII letters, digits, spaces, dots, hyphens or underscores".into());
-        }
-        let mut pes = Vec::new();
-        std::fs::File::open(path)?
-            .take(3_000_001)
-            .read_to_end(&mut pes)?;
-        if pes.len() > 3_000_000 {
-            return Err("PES exceeds the initial client size limit".into());
-        }
-        let (width, height) = pes_dimensions(&pes)?;
+    pub fn send(&self, machine_id: &str, name: &str, pes: &[u8]) -> Result<Delivery> {
+        let (width, height) = pes_dimensions(pes)?;
         let info = self.info()?;
+        if info.machine_id.as_deref() != Some(machine_id) {
+            return Err("Machine identity changed; verify the address before sending".into());
+        }
         if u32::from(width) > info.features.embwidth || u32::from(height) > info.features.embheight
         {
             return Err("Declared design dimensions exceed the machine embroidery area".into());
@@ -188,7 +175,7 @@ impl Brother {
             .as_ref()
             .ok_or("Machine did not return a session ID")?
             .session_id;
-        let body = upload_body(session, name, &pes)?;
+        let body = upload_body(session, name, pes)?;
         if body.len() as u64 > info.features.postsize
             || pes.len() as u64 > before.data_path.upload_freesize
         {
@@ -305,6 +292,29 @@ impl Brother {
             body: bytes,
         })
     }
+}
+
+pub(crate) fn read_pes(path: &Path) -> Result<(String, Vec<u8>)> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("Invalid PES filename")?;
+    if !name.to_ascii_lowercase().ends_with(".pes")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
+    {
+        return Err("Use a PES filename containing only ASCII letters, digits, spaces, dots, hyphens or underscores".into());
+    }
+    let mut pes = Vec::new();
+    std::fs::File::open(path)?
+        .take(3_000_001)
+        .read_to_end(&mut pes)?;
+    if pes.len() > 3_000_000 {
+        return Err("PES exceeds the initial client size limit".into());
+    }
+    pes_dimensions(&pes)?;
+    Ok((name.to_owned(), pes))
 }
 
 fn parameter_part(session: u32, state: u8) -> String {
