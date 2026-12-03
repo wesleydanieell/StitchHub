@@ -3,6 +3,7 @@ mod discovery;
 mod library;
 mod pec;
 mod queue;
+mod ui;
 
 use brother::Brother;
 use queue::Queue;
@@ -145,6 +146,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().len() == 1 {
+        return ui::run();
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

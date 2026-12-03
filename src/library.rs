@@ -7,6 +7,59 @@ use std::path::Path;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const DECODER_VERSION: i64 = 1;
 
+#[derive(Debug)]
+pub struct Entry {
+    pub path: std::path::PathBuf,
+    pub width: u16,
+    pub height: u16,
+    pub stitches: usize,
+    pub colors: usize,
+    pub preview: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Entry {
+    pub fn read(path: std::path::PathBuf) -> Self {
+        match Design::read(&path) {
+            Ok(d) => Self {
+                path,
+                width: d.width,
+                height: d.height,
+                stitches: d.stitches,
+                colors: d.colors,
+                preview: Some(d.svg()),
+                error: None,
+            },
+            Err(e) => Self {
+                path,
+                width: 0,
+                height: 0,
+                stitches: 0,
+                colors: 0,
+                preview: None,
+                error: Some(e.to_string()),
+            },
+        }
+    }
+}
+
+pub fn browse(root: &Path) -> Result<(Vec<std::path::PathBuf>, Vec<Entry>)> {
+    let mut folders = Vec::new();
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        if ty.is_dir() {
+            folders.push(entry.path());
+        } else if ty.is_file() && supported(&entry.path()) {
+            entries.push(Entry::read(entry.path()));
+        }
+    }
+    folders.sort();
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok((folders, entries))
+}
+
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Scan {
     pub updated: usize,
@@ -35,6 +88,8 @@ impl Library {
             jumps INTEGER, trims INTEGER, preview TEXT, error TEXT,
             PRIMARY KEY(root,path)
         );
+        CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY);
+        INSERT OR IGNORE INTO roots SELECT DISTINCT root FROM designs;
         CREATE TEMP TABLE IF NOT EXISTS seen(path TEXT PRIMARY KEY);",
         )?;
         Ok(Self { db })
@@ -69,8 +124,33 @@ impl Library {
             "DELETE FROM designs WHERE root=?1 AND path NOT IN (SELECT path FROM seen)",
             [key],
         )?;
+        tx.execute("INSERT OR IGNORE INTO roots VALUES (?1)", [key])?;
         tx.commit()?;
         Ok(result)
+    }
+
+    pub fn roots(&self) -> Result<Vec<std::path::PathBuf>> {
+        let mut stmt = self.db.prepare("SELECT path FROM roots ORDER BY path")?;
+        Ok(stmt
+            .query_map([], |r| Ok(std::path::PathBuf::from(r.get::<_, String>(0)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn entries(&self, root: Option<&Path>) -> Result<Vec<Entry>> {
+        let root = root.map(utf8).transpose()?;
+        let mut stmt=self.db.prepare("SELECT root,path,width,height,stitches,colors,preview,error FROM designs WHERE ?1 IS NULL OR root=?1 ORDER BY path")?;
+        let rows = stmt.query_map([root], |r| {
+            Ok(Entry {
+                path: std::path::PathBuf::from(r.get::<_, String>(0)?).join(r.get::<_, String>(1)?),
+                width: r.get::<_, Option<u16>>(2)?.unwrap_or_default(),
+                height: r.get::<_, Option<u16>>(3)?.unwrap_or_default(),
+                stitches: r.get::<_, Option<u32>>(4)?.unwrap_or_default() as usize,
+                colors: r.get::<_, Option<u32>>(5)?.unwrap_or_default() as usize,
+                preview: r.get(6)?,
+                error: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
     pub fn list(&self, query: &str) -> Result<()> {
@@ -210,6 +290,12 @@ mod tests {
                 ..Scan::default()
             }
         );
+        assert_eq!(lib.roots().unwrap(), vec![temp.canonicalize().unwrap()]);
+        assert_eq!(lib.entries(None).unwrap().len(), 1);
+        assert!(lib.entries(None).unwrap()[0].error.is_some());
+        let (folders, files) = browse(&temp).unwrap();
+        assert_eq!(folders, vec![temp.join("sub")]);
+        assert!(files.is_empty());
         fs::remove_file(temp.join("sub/a.PES")).unwrap();
         assert_eq!(
             lib.scan(&temp).unwrap(),
@@ -218,5 +304,7 @@ mod tests {
                 ..Scan::default()
             }
         );
+        assert_eq!(lib.roots().unwrap().len(), 1);
+        assert!(lib.entries(None).unwrap().is_empty());
     }
 }

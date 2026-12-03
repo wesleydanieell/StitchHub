@@ -123,6 +123,10 @@ fn coordinate(data: &[u8], cursor: &mut usize) -> Result<(i32, u8)> {
     Ok((raw - if raw >= 2048 { 4096 } else { 0 }, first & 0x30))
 }
 
+pub(crate) fn preview_bytes(data: &[u8]) -> Option<String> {
+    decode(data).ok().map(|d| d.svg())
+}
+
 fn decode(data: &[u8]) -> Result<Design> {
     let p = pec_block(data)?;
     let (width, height) = dimensions(data)?;

@@ -7,6 +7,35 @@ use std::path::Path;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+pub struct JobView {
+    pub id: i64,
+    pub name: String,
+    pub host: String,
+    pub state: String,
+    pub preview: Option<String>,
+}
+
+pub fn views() -> Result<Vec<JobView>> {
+    let path = crate::data_dir()?.join("queue.sqlite3");
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(std::time::Duration::from_secs(2))?;
+    let mut stmt = db.prepare("SELECT id,name,host,state,pes FROM jobs ORDER BY id")?;
+    let rows = stmt.query_map([], |r| {
+        let pes: Vec<u8> = r.get(4)?;
+        Ok(JobView {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            host: r.get(2)?,
+            state: r.get(3)?,
+            preview: crate::pec::preview_bytes(&pes),
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
 pub struct Queue {
     db: Connection,
     _lock: File,
@@ -45,6 +74,31 @@ impl Queue {
             .filter(|id| !id.is_empty())
             .ok_or("Machine did not report a stable ID")?;
         insert(&self.db, &host.to_string(), &machine_id, &name, &pes)
+    }
+
+    pub fn add_batch(&mut self, host: Ipv4Addr, paths: &[std::path::PathBuf]) -> Result<()> {
+        let designs = paths
+            .iter()
+            .map(|p| read_pes(p))
+            .collect::<Result<Vec<_>>>()?;
+        let machine_id = Brother::new(host)?
+            .info()?
+            .machine_id
+            .filter(|id| !id.is_empty())
+            .ok_or("Machine did not report a stable ID")?;
+        let tx = self.db.transaction()?;
+        for (name, pes) in designs {
+            insert(&tx, &host.to_string(), &machine_id, &name, &pes)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn remove(&self, id: i64) -> Result<()> {
+        if self.db.execute("DELETE FROM jobs WHERE id=?1 AND state IN ('pending','failed','confirmed','operator-confirmed')",[id])?!=1 {
+            return Err("Resolve uncertain deliveries before removing them".into());
+        }
+        Ok(())
     }
 
     pub fn list(&self) -> Result<()> {
