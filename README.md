@@ -128,6 +128,21 @@ a single view menu beside search. Shortcuts: Ctrl+scroll or Ctrl+plus/minus
 for thumbnail size, Ctrl+A to select, Ctrl+F to search, F5 to refresh,
 Ctrl+Enter to enqueue. No transfer is triggered by these view controls.
 
+Library registration is a short metadata write, independent of indexing.
+The sidebar loads independently of previews; the selected folder can be
+browsed while recursive indexing is in progress. Indexing stages changes in
+connection-local SQLite tables and commits the catalog atomically at the end.
+WAL permits catalog reads during indexing. Registered libraries are rescanned
+incrementally at startup and on explicit refresh; existing valid previews
+are reused. Aggregate results are refreshed when indexing completes.
+
+The explorer, optional tree files and library catalog share an
+embroidery-extension filter (case-insensitive), including PES, PEC, PXF,
+JEF/JEF+, JPX, DST, EXP, VP3/VP4, VIP, HUS, XXX, EMB, ART, OFM and other
+recognized embroidery formats. Files without a decoder are listed with a
+format placeholder and no fabricated metadata. Only PES/PEC have native
+preview decoding currently; Brother upload remains restricted to PES.
+
 Named libraries use the same expandable directory tree and design grid as
 Files. Selecting a library or subfolder shows matrices directly in that
 folder; All Libraries aggregates indexed matrices recursively and removes
@@ -146,7 +161,7 @@ Queue buttons for selection and sending are disabled when not applicable.
 
 ## Local design library
 
-Scan an explicit folder recursively for PES and PEC files. The SQLite catalog
+Scan an explicit folder recursively for recognized embroidery file extensions. The SQLite catalog
 and vector-preview cache live in $XDG_DATA_HOME/stitchhub/library.sqlite3
 (default ~/.local/share/stitchhub). Scanning does not move, copy or modify
 the original matrices. Subsequent scans reuse results when file size,
@@ -227,5 +242,12 @@ machine before manually permitting a retry in the queue.
   selected root, its subfolder, and a non-selectable empty queue.
   External drag gesture and context-menu removal still need manual validation.
   No hardware upload was attempted.
+- Library registration/indexing decoupled and embroidery-format filtering
+  unified. 31 tests passed. In an isolated GUI test, a new three-matrix
+  library appeared in approximately 0.4 s (AT-SPI polling); the aggregate
+  displayed seven entries, including a nested DST, and excluded PDF/JPG.
+  PXF/JEF/DST test entries were extension-only placeholders, not decoded
+  real designs. Migration of a copy of the real catalog preserved its
+  one root and five PES entries. No files were uploaded or deleted.
 - Next: validate UI interactions, improve discovery reliability and large
   library performance, add inspector and live queue progress.
