@@ -1,16 +1,17 @@
 mod brother;
 
-use brother::Brother;
+use brother::{Brother, Delivery};
+use std::path::Path;
 use std::process::ExitCode;
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [command, host] = args.as_slice() else {
-        return Err("Usage: stitchhub <info|status> <private IPv4 address>".into());
+    let [command, host, rest @ ..] = args.as_slice() else {
+        return Err("Usage: stitchhub <info|status|send> <private IPv4 address> [file.pes]".into());
     };
     let machine = Brother::new(host.parse()?)?;
-    match command.as_str() {
-        "info" => {
+    match (command.as_str(), rest) {
+        ("info", []) => {
             let info = machine.info()?;
             println!(
                 "{} (model {}, firmware {})",
@@ -23,7 +24,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             );
             println!("Maximum request: {} bytes", info.features.postsize);
         }
-        "status" => {
+        ("status", []) => {
             let status = machine.storage()?;
             println!(
                 "Storage: {} / {} bytes free",
@@ -33,7 +34,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{file}");
             }
         }
-        _ => return Err("Unknown command; use info or status".into()),
+        ("send", [file]) => match machine.send(Path::new(file))? {
+            Delivery::Confirmed(name) => println!("Confirmed: {name}"),
+            Delivery::Acknowledged => {
+                println!(
+                    "Machine acknowledged the upload, but storage verification is incomplete."
+                );
+                return Err("Check the machine before sending again".into());
+            }
+            Delivery::Uncertain => {
+                return Err("Delivery uncertain; check the machine before sending again".into());
+            }
+        },
+        _ => {
+            return Err(
+                "Usage: stitchhub <info|status|send> <private IPv4 address> [file.pes]".into(),
+            );
+        }
     }
     Ok(())
 }

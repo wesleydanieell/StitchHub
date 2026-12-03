@@ -1,7 +1,8 @@
 use serde::Deserialize;
 use std::fmt;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::Ipv4Addr;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -82,10 +83,29 @@ pub struct Features {
 
 #[derive(Debug, Deserialize)]
 pub struct Storage {
+    term_info: Option<TermInfo>,
     respose_status: ResponseStatus,
     pub data_path: DataPath,
     #[serde(default)]
     pub files: Files,
+}
+
+#[derive(Debug, Deserialize)]
+struct TermInfo {
+    session_id: u32,
+}
+
+#[derive(Debug)]
+struct Response {
+    status: u16,
+    body: Vec<u8>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Delivery {
+    Confirmed(String),
+    Acknowledged,
+    Uncertain,
 }
 
 #[derive(Debug, Deserialize)]
@@ -115,20 +135,95 @@ impl Brother {
 
     pub fn info(&self) -> Result<Info> {
         let data = retry_read(|| self.request_once("/info", None), std::thread::sleep)?;
-        parse_info(&data)
+        parse_info(&data.body)
     }
 
     pub fn storage(&self) -> Result<Storage> {
         self.info()?;
+        self.read_storage()
+    }
+
+    fn read_storage(&self) -> Result<Storage> {
         let body = storage_body();
         let data = retry_read(
             || self.request_once("/sewing/sewing.cgi", Some(body.as_bytes())),
             std::thread::sleep,
         )?;
-        parse_storage(&data)
+        parse_storage(&data.body)
     }
 
-    fn request_once(&self, path: &str, body: Option<&[u8]>) -> Result<Vec<u8>> {
+    pub fn send(&self, path: &Path) -> Result<Delivery> {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Invalid PES filename")?;
+        if !name.to_ascii_lowercase().ends_with(".pes")
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
+        {
+            return Err("Use a PES filename containing only ASCII letters, digits, spaces, dots, hyphens or underscores".into());
+        }
+        let mut pes = Vec::new();
+        std::fs::File::open(path)?
+            .take(3_000_001)
+            .read_to_end(&mut pes)?;
+        if pes.len() > 3_000_000 {
+            return Err("PES exceeds the initial client size limit".into());
+        }
+        let (width, height) = pes_dimensions(&pes)?;
+        let info = self.info()?;
+        if u32::from(width) > info.features.embwidth || u32::from(height) > info.features.embheight
+        {
+            return Err("Declared design dimensions exceed the machine embroidery area".into());
+        }
+        let before = self.read_storage()?;
+        let session = before
+            .term_info
+            .as_ref()
+            .ok_or("Machine did not return a session ID")?
+            .session_id;
+        let body = upload_body(session, name, &pes)?;
+        if body.len() as u64 > info.features.postsize
+            || pes.len() as u64 > before.data_path.upload_freesize
+        {
+            return Err("Insufficient machine storage or POST capacity".into());
+        }
+        eprintln!(
+            "Sending {name} ({} bytes) once; do not retry until delivery is verified",
+            pes.len()
+        );
+        let acknowledged = match self.request_once("/sewing/sewing.cgi", Some(&body)) {
+            Ok(response) if response.status == 204 => true,
+            Ok(response) => {
+                eprintln!("Unexpected upload HTTP status {}", response.status);
+                false
+            }
+            Err(error) => {
+                eprintln!("Upload result unknown: {error}");
+                false
+            }
+        };
+        // Never retry the upload, including when the acknowledgement is lost.
+        match self.read_storage() {
+            Ok(after) => {
+                if let Some(name) = received_file(&before, &after, pes.len() as u64) {
+                    eprintln!("Storage evidence: new file {name}, expected byte count");
+                    if acknowledged {
+                        return Ok(Delivery::Confirmed(name));
+                    }
+                }
+            }
+            Err(error) => eprintln!("Cannot verify storage: {error}"),
+        }
+        Ok(if acknowledged {
+            Delivery::Acknowledged
+        } else {
+            Delivery::Uncertain
+        })
+    }
+
+    fn request_once(&self, path: &str, body: Option<&[u8]>) -> Result<Response> {
         // The machine has a self-signed certificate and legacy RSA TLS.
         // Restrict the exception to this explicit LAN address; do not use proxies.
         let mut cmd = Command::new("curl");
@@ -153,6 +248,8 @@ impl Brother {
             "30",
             "--max-filesize",
             "1048576",
+            "--write-out",
+            "%{http_code}",
         ]);
         if body.is_some() {
             cmd.args([
@@ -184,14 +281,76 @@ impl Brother {
             .into());
         }
         write?;
-        Ok(output.stdout)
+        let mut bytes = output.stdout;
+        let status_at = bytes.len().checked_sub(3).ok_or("Missing HTTP status")?;
+        let status = std::str::from_utf8(&bytes[status_at..])?.parse()?;
+        bytes.truncate(status_at);
+        Ok(Response {
+            status,
+            body: bytes,
+        })
     }
 }
 
-fn storage_body() -> String {
+fn parameter_part(session: u32, state: u8) -> String {
     format!(
-        "--{BOUNDARY}\r\nContent-Disposition:form-data;name=\"req_parameter\";filename=\"req_parameter\"\r\nContent-Type:text/plain\r\n\r\nreq_sessionid=0&req_appid=23&req_appver=120&req_appstate=2\r\n--{BOUNDARY}--\r\n"
+        "--{BOUNDARY}\r\nContent-Disposition:form-data;name=\"req_parameter\";filename=\"req_parameter\"\r\nContent-Type:text/plain\r\n\r\nreq_sessionid={session}&req_appid=23&req_appver=120&req_appstate={state}\r\n"
     )
+}
+
+fn storage_body() -> String {
+    format!("{}--{BOUNDARY}--\r\n", parameter_part(0, 2))
+}
+
+fn upload_body(session: u32, name: &str, pes: &[u8]) -> Result<Vec<u8>> {
+    if pes
+        .windows(BOUNDARY.len())
+        .any(|bytes| bytes == BOUNDARY.as_bytes())
+    {
+        return Err("PES contains the fixed multipart boundary".into());
+    }
+    let mut body = format!("{}--{BOUNDARY}\r\nContent-Disposition:form-data;name=\"myfile\";filename=\"{name}\"\r\nContent-Type:application/octet-stream\r\n\r\n", parameter_part(session, 3)).into_bytes();
+    body.extend_from_slice(pes);
+    body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+    Ok(body)
+}
+
+// Minimal PES/PEC header validation, not a complete stitch decoder.
+fn pes_dimensions(pes: &[u8]) -> Result<(u16, u16)> {
+    if pes.len() < 12 || !pes.starts_with(b"#PES") || !pes[4..8].iter().all(u8::is_ascii_digit) {
+        return Err("Invalid PES header".into());
+    }
+    let offset = u32::from_le_bytes(pes[8..12].try_into()?) as usize;
+    let pec = pes
+        .get(offset..)
+        .filter(|p| offset >= 12 && p.len() >= 524 && p.starts_with(b"LA:"))
+        .ok_or("Invalid PEC block")?;
+    let width = u16::from_le_bytes(pec[520..522].try_into()?);
+    let height = u16::from_le_bytes(pec[522..524].try_into()?);
+    if width == 0 || height == 0 {
+        return Err("Empty design dimensions".into());
+    }
+    Ok((width, height))
+}
+
+fn received_file(before: &Storage, after: &Storage, size: u64) -> Option<String> {
+    if before.data_path.upload_size != after.data_path.upload_size
+        || before.data_path.upload_freesize.checked_sub(size)? != after.data_path.upload_freesize
+        || after.files.file_name.len() != before.files.file_name.len() + 1
+        || !before
+            .files
+            .file_name
+            .iter()
+            .all(|name| after.files.file_name.contains(name))
+    {
+        return None;
+    }
+    after
+        .files
+        .file_name
+        .iter()
+        .find(|name| !before.files.file_name.contains(name))
+        .cloned()
 }
 
 fn parse_info(data: &[u8]) -> Result<Info> {
@@ -282,6 +441,59 @@ mod tests {
             retry_read(|| Ok(42), |_| panic!("unexpected retry")).unwrap(),
             42
         );
+    }
+
+    #[test]
+    fn validates_pes_header_and_dimensions() {
+        let mut pes = vec![0; 12 + 524];
+        pes[..8].copy_from_slice(b"#PES0001");
+        pes[8..12].copy_from_slice(&12u32.to_le_bytes());
+        pes[12..15].copy_from_slice(b"LA:");
+        pes[532..534].copy_from_slice(&490u16.to_le_bytes());
+        pes[534..536].copy_from_slice(&486u16.to_le_bytes());
+        assert_eq!(pes_dimensions(&pes).unwrap(), (490, 486));
+        assert!(pes_dimensions(&pes[..535]).is_err());
+        pes[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(pes_dimensions(&pes).is_err());
+    }
+
+    #[test]
+    fn upload_body_preserves_binary_and_session() {
+        let pes = b"\x00\xff\r\n";
+        let body = upload_body(7, "test.pes", pes).unwrap();
+        let prefix = format!(
+            "{}--{BOUNDARY}\r\nContent-Disposition:form-data;name=\"myfile\";filename=\"test.pes\"\r\nContent-Type:application/octet-stream\r\n\r\n",
+            parameter_part(7, 3)
+        );
+        assert!(body.starts_with(prefix.as_bytes()));
+        assert_eq!(&body[prefix.len()..prefix.len() + pes.len()], pes);
+        assert!(body.ends_with(format!("\r\n--{BOUNDARY}--\r\n").as_bytes()));
+        assert!(upload_body(0, "test.pes", BOUNDARY.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn verification_requires_exact_delta_and_one_new_file() {
+        fn storage(free: u64, names: &[&str]) -> Storage {
+            Storage {
+                term_info: Some(TermInfo { session_id: 0 }),
+                respose_status: ResponseStatus { error_code: 0 },
+                data_path: DataPath {
+                    upload_size: 1000,
+                    upload_freesize: free,
+                },
+                files: Files {
+                    file_name: names.iter().map(|s| s.to_string()).collect(),
+                },
+            }
+        }
+        let before = storage(900, &["40001.PES"]);
+        assert_eq!(
+            received_file(&before, &storage(850, &["40001.PES", "40002.PES"]), 50).as_deref(),
+            Some("40002.PES")
+        );
+        assert!(received_file(&before, &storage(851, &["40001.PES", "40002.PES"]), 50).is_none());
+        assert!(received_file(&before, &storage(850, &["40002.PES", "40003.PES"]), 50).is_none());
+        assert!(received_file(&before, &before, 50).is_none());
     }
 
     #[test]

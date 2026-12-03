@@ -1,7 +1,8 @@
 # StitchHub (working title)
 
 Experimental Linux embroidery library and transfer client. Phase 1 implements
-read-only Brother WLAN diagnostics in Rust; no upload, deletion, or sewing control.
+Brother WLAN diagnostics and experimental single-file PES upload in Rust;
+no deletion or sewing control.
 
 ## Run
 
@@ -9,6 +10,7 @@ Requires Rust and curl with OpenSSL-compatible TLS.
 
     cargo run -- info 10.42.1.50
     cargo run -- status 10.42.1.50
+    cargo run -- send 10.42.1.50 design.pes
     cargo test
 
 Replace the example IP with the machine's actual address. Connect only to a
@@ -24,6 +26,16 @@ transport failures, with 1s and 2s backoff. Permanent HTTP/TLS errors and invali
 responses fail without retrying. Each attempt has a 15s connection timeout and
 30s total timeout. Uploads must never inherit this automatic retry policy:
 a lost reply may mean that the machine already stored the design.
+
+## Experimental PES upload
+
+Use only when no other clients are transferring to the same machine.
+The CLI validates the PES/PEC header and declared dimensions (not every
+stitch), storage capacity and multipart request size. It sends state 3 once
+and compares the returned HTTP 204 with the change in file list and memory.
+It does not use state 4, whose purpose is not established. If acknowledgement
+or verification fails, delivery remains incomplete or uncertain: inspect the
+machine before manually repeating a send. No durable queue exists yet.
 
 ## References and status
 
