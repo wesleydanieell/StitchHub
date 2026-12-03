@@ -1,8 +1,7 @@
 use crate::brother::{Brother, Info};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::Ipv4Addr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 fn addresses(network: &str) -> Result<Vec<Ipv4Addr>, Box<dyn std::error::Error>> {
     let (ip, prefix) = network
@@ -18,8 +17,6 @@ fn addresses(network: &str) -> Result<Vec<Ipv4Addr>, Box<dyn std::error::Error>>
 
 fn probe(ip: Ipv4Addr) -> Option<Info> {
     // No ICMP dependency: the BP1530L can answer HTTPS even when ping fails.
-    let socket = SocketAddr::from((ip, 443));
-    TcpStream::connect_timeout(&socket, Duration::from_millis(1200)).ok()?;
     Brother::new(ip).ok()?.probe().ok()
 }
 
@@ -30,7 +27,7 @@ fn sweep<T: Send>(
     let next = AtomicUsize::new(0);
     let found = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
-        for _ in 0..16.min(hosts.len()) {
+        for _ in 0..24.min(hosts.len()) {
             scope.spawn(|| {
                 while let Some(&ip) = hosts.get(next.fetch_add(1, Ordering::Relaxed)) {
                     if let Some(info) = check(ip) {
