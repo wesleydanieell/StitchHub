@@ -281,7 +281,8 @@ machine before manually permitting a retry in the queue.
   place when selection changes; multi-selection shows cached document details.
 - [ ] Add interactive hoop positioning; verify
   actual machine-supported optional frames, physical safe areas and origin.
-- [ ] Add hoop fit warnings before queuing/sending; a rotated preview does not
+- [x] Validate queued PES geometry and known machine area before confirmation and batch execution.
+- [ ] Add per-item compatibility warnings before queuing; a rotated preview does not
   rotate the original file. Keep strict upload preflight unchanged.
 - [ ] Expand hoop profiles to more machine models based on documented compatibility.
 - [ ] Expand format readers, library watching and large-catalog virtualization.
@@ -362,3 +363,38 @@ GUI test with simulated curl/ip responses recovered a machine from
 machine was unreachable, and the offline card was verified. Hardware
 reconnection, storage queries and multi-machine delivery remain unverified
 for this change. No upload was initiated.
+
+## Machine-specific embroidery duration and batch preflight
+
+Each registered device can store an effective average stitch rate and
+seconds per color-block change. Configure it from the machine manager
+("Estimativa"). The initial editable planning values are 600 stitches/min
+and 30 seconds per change, not measured performance. Brother documents a
+maximum of 850 stitches/min for the BP1530L:
+https://www.brother.com.br/products/bp1530lbrdv .
+Unknown/unconfigured machines do not receive invented rates.
+The estimate adds sewing time and changes after the first color block;
+it excludes setup, operator pauses, independent jump/trim overhead and
+acceleration effects. The inspector and queue display estimates for the
+actual destination. Multi-selection sums unrounded known durations and
+labels partial coverage; this is not elapsed time for parallel machines.
+The current BP1530L was configured with the editable initial values.
+
+Before confirmation, the GUI validates every selected pending PES payload
+using its actual decoded geometry and known machine area. The core
+rechecks the entire batch under its queue lock before any upload, and
+each send still checks live identity, area and storage/POST capacity.
+Files that cannot be decoded by the current PEC reader are rejected.
+A rotated fit is not authorization to send an unrotated file.
+
+54 automated tests passed; Clippy and compilation were clean. Real
+queued PES previews displayed duration, two selected items displayed
+19 minutes of aggregate estimated embroidery, and the four pending jobs
+passed local preflight. The confirmation was cancelled. No uploads were
+initiated; actual sewing-time calibration and live hardware verification
+remain pending.
+
+Next: separate persistent transfer history; improve verified model
+profiles and compatibility warnings; decode original PES thread charts;
+then broaden formats and optimize library indexing. Add measured
+machine-specific timing calibration later.
