@@ -614,3 +614,33 @@ retained across addition and removal. The regression test also verified
 that unavailable roots do not erase the catalog. No source files or
 queue records from the real library were modified. Next: file
 management, navigation state and large-library performance.
+
+## Local file management
+
+The explorer and library design context menus support renaming individual
+files (preserving extensions), copying and moving single or multiple
+designs into existing local folders. Invalid or preview-unsupported
+designs can also be organized. GIO performs filesystem operations
+without overwrite flags; regular source files are required and direct
+source symlinks are rejected. Duplicate names within a batch are
+rejected for all conflicting sources. Other files proceed independently,
+with per-file results. A move between filesystems may use GIO's
+copy/delete fallback and is not an atomic batch transaction. No
+automatic deletion, replacement or renaming is performed to resolve
+conflicts. Queue payloads remain independent of original paths.
+
+Affected registered libraries are scanned immediately after successful
+operations, even with automatic monitoring disabled. Catalog scan errors
+are reported separately. The explorer refreshes its current folder.
+Folder creation, folder moves, trash, clipboard actions and persistent
+navigation history are not yet implemented. The main window refuses
+normal close requests while file operations are in progress.
+
+73 tests passed; Clippy and build clean. Isolated GTK verification
+confirmed rename with extension preservation, two-file copy, and a
+two-file move with one destination collision: the successful source
+was moved, the conflicting source and existing destination were
+preserved, and SQLite reflected the new paths. Cross-filesystem moves
+and close-request behavior were not manually tested. No real library
+files or queue records were modified. Next: safe folder organization,
+navigation and performance.

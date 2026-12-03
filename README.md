@@ -71,7 +71,8 @@ confirmation in the GUI; uncertain deliveries must be reviewed before retrying.
 - [x] Batch PES export with per-file outcomes and collision protection
 - [ ] Validate converted PES on hardware and add transfer integration
 - [x] Background monitoring of registered libraries
-- [ ] Improve large-library performance and file management
+- [x] Rename designs and copy or move selections without overwriting
+- [ ] Folder management, navigation improvements and large-library performance
 - [ ] Audit transport security, architecture and accessibility
 - [ ] Package and publish Linux releases
 
