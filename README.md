@@ -6,7 +6,15 @@ PES transfers and a local PES/PEC catalog in Rust; no deletion or sewing control
 
 ## Run
 
-Requires Rust, SQLite 3 development headers and curl with OpenSSL-compatible TLS.
+Requires Rust, SQLite 3 development headers, GTK 4.10+, Libadwaita 1.5+
+and curl with OpenSSL-compatible TLS.
+
+Launch the graphical application with:
+
+    cargo run
+
+Optionally prefill a known machine address with STITCHHUB_MACHINE.
+The command-line interface remains available:
 
     cargo run -- info 10.42.1.50
     cargo run -- status 10.42.1.50
@@ -63,6 +71,30 @@ preflight jobs can also be explicitly returned to pending. A per-data-directory
 file lock prevents concurrent queue operations by this application; other
 clients must still be excluded. No background worker, offline enqueue, automatic
 IP relocation or history cleanup is implemented yet.
+
+## Desktop interface (initial implementation)
+
+The native GTK/Libadwaita window follows the FigCraft layout: left navigation,
+central design grid/list, lower resizable and collapsible transfer tray,
+header actions and status bar. It follows the system theme and accent.
+Files mode browses one directory at a time without registering a library.
+Libraries mode lists persistent indexed roots; use the pin button in Files
+mode to register a folder recursively. Refresh a selected fixed root to
+rescan it. Search filters the currently loaded designs.
+
+Select designs with Ctrl/Shift, enter a destination IPv4 address, and add
+them to the persistent queue. Enqueue validates the whole selection before
+inserting jobs in a single transaction. Sending requires explicit confirmation.
+The tray shows job snapshots and status, supports removal of safe states and
+operator resolution of uncertain results. Network and indexing operations
+run outside the GTK main thread. No actual upload was performed in UI testing.
+
+Initial limitations: manual IP, no offline enqueue, no automatic directory
+watching, no sort/filter controls beyond search, no queue reordering,
+no live progress per item, no persistent device configuration, and no detailed
+inspector. The folder navigation is one level at a time rather than a full
+expandable tree. The grid eagerly creates thumbnail widgets; virtualization
+and thumbnail scaling for large libraries are future work.
 
 ## Local design library
 
@@ -121,7 +153,9 @@ machine before manually permitting a retry in the queue.
   designs were decoded and indexed in an isolated database. The second scan
   reused all five records, substring search returned the expected design,
   and SVG export parsed successfully. 23 unit tests passed.
-- Next: native Linux UI with library grid, properties and transfer queue;
-  verify discovery and queued sends on hardware with reliable Wi-Fi.
-  Full custom PES thread charts, folder watching and additional formats
-  remain future work.
+- Initial GTK/Libadwaita desktop UI compiled and launched on Niri; five
+  actual PES previews rendered in the grid. 23 tests passed and Clippy
+  reported no warnings. The initial empty CSS class warning was fixed;
+  the revised window was launched again. No UI-driven transfer tested.
+- Next: polish UI from operator feedback, improve large-library performance,
+  device configuration/discovery, and validate queued sends on hardware.
