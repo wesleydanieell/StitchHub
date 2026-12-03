@@ -21,7 +21,9 @@ require further verification.
 - Search confirmed transfer history.
 
 Other recognized embroidery formats can be cataloged without preview.
-Format conversion is not yet supported. The current upload path accepts PES only.
+Experimental offline PES export is available from the file context menu
+and CLI for PEC, DST, JEF, EXP and VP3. Converted files have not yet been
+validated on physical machines. The current upload path accepts PES only.
 
 ## Build and run
 
@@ -40,6 +42,7 @@ operations. For example:
 
     cargo run -- info 10.42.1.50
     cargo run -- inspect design.pes preview.svg
+    cargo run -- convert design.dst converted.pes
     cargo run -- library scan /path/to/designs
     cargo run -- queue list
     cargo run -- queue history
@@ -63,7 +66,9 @@ confirmation in the GUI; uncertain deliveries must be reviewed before retrying.
 - [x] Read Melco EXP with explicit trim commands
 - [x] Read single-design VP3 files with RGB thread blocks
 - [ ] Support external EXP thread charts and additional VP3 variants
-- [ ] Add safe format conversion and improve library file monitoring and performance
+- [x] Experimental offline PES export with exact internal round-trip validation
+- [ ] Validate converted PES on hardware, add batch conversion and transfer integration
+- [ ] Improve library file monitoring and performance
 - [ ] Audit transport security, architecture and accessibility
 - [ ] Package and publish Linux releases
 

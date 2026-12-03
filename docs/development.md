@@ -530,3 +530,31 @@ library scanning, cache reuse, inspector metadata and simulation of
 trim/color changes were verified. Real machine VP3 variants remain
 unverified. No transfer was initiated. Next: safe offline conversion
 to PES, with round-trip checks before enabling transfer integration.
+
+## Experimental PES export
+
+Offline conversion from PEC, DST, JEF, EXP and VP3 uses a stitch-only
+PES v6 envelope with a custom RGB chart, PEC fallback indices, encoded
+movements and monochrome previews. The converter requires identical
+decoded positions, commands, color blocks and RGB values before writing.
+No automatic rotation, scaling, repositioning, stitch subdivision or
+replacement of an existing destination occurs. The source is never
+modified. It rejects explicit operator stops, adjacent identical RGB
+blocks, empty blocks, moving color changes, deltas outside +/-2047
+units, zero dimensions and more than 127 blocks rather than silently
+altering the design. Illustrative source colors remain illustrative
+choices in the exported chart; they are not recovered original threads.
+The PES object tree is not reconstructed. Explicit trim movements follow
+PEC encoding; their jump counters may differ between formats.
+
+70 tests passed; Clippy and build clean. Independent PyEmbroidery
+re-reading verified all stitch coordinates and color-change counts
+for DST, JEF, EXP, VP3 and PEC, including 4,820 stitches in a PEC
+derived from a real local design. Embedded RGB matched the source
+where present. Stop rejection and no-overwrite behavior verified.
+The isolated GTK context menu, confirmation and file chooser produced
+a byte-identical PES to the CLI. No transfer was initiated. Physical
+machine acceptance and actual stitch-out remain unverified, as do
+complex variants. Next: manually validate one converted PES on the
+BP1530L before automatic conversion-to-queue integration; add batch
+export, auxiliary thread charts and library monitoring.
