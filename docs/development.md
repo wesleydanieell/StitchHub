@@ -644,3 +644,28 @@ preserved, and SQLite reflected the new paths. Cross-filesystem moves
 and close-request behavior were not manually tested. No real library
 files or queue records were modified. Next: safe folder organization,
 navigation and performance.
+
+## Folder organization
+
+The workspace toolbar creates a subfolder in the current directory.
+Directory tree context menus provide creation, renaming and moving;
+library-root menus retain their separate catalog-name and unregister
+actions. Physical relocation refuses the home folder, filesystem root,
+registered library roots and ancestors of registered roots, existing
+destinations and moves into the source tree itself. Folder moves use
+GIO native moves without recursive copy/delete fallback, so cross-device
+moves are rejected. No permanent deletion is introduced. Successful
+operations immediately rescan affected registered libraries; navigation
+inside a renamed or moved folder follows the new path when it remains
+within the current library, otherwise falls back to its former parent.
+The destination is entered as a local absolute path for folder moves.
+
+75 tests passed, Clippy and build clean. In an isolated GUI session,
+toolbar creation appeared in the tree; renaming a directory while
+viewing a nested design preserved navigation and updated SQLite;
+moving that directory into a new folder preserved the nested design
+and the catalog path. Root protection, name collisions, self-nesting
+and scope fallback were checked by automated tests. Cross-device
+behavior was not manually tested. Real library and queue files were
+not modified. Next: navigation history, clipboard, batch renaming and
+trash; then performance and release preparation.

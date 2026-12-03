@@ -72,7 +72,8 @@ confirmation in the GUI; uncertain deliveries must be reviewed before retrying.
 - [ ] Validate converted PES on hardware and add transfer integration
 - [x] Background monitoring of registered libraries
 - [x] Rename designs and copy or move selections without overwriting
-- [ ] Folder management, navigation improvements and large-library performance
+- [x] Create folders and safely relocate directory trees
+- [ ] Batch rename, clipboard actions, trash, navigation improvements and large-library performance
 - [ ] Audit transport security, architecture and accessibility
 - [ ] Package and publish Linux releases
 
