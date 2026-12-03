@@ -510,3 +510,23 @@ Isolated library scanning, cache reuse, inspector metadata and simulation
 of the trim command were verified. Real machine files and other EXP
 variants remain unverified. No transfer was initiated. Next: VP3 and
 safe conversion to PES.
+
+## VP3 reader
+
+The bounded native VP3 reader validates the nested file, design, color
+and stitch blocks and their declared lengths. Single-design files with
+one RGB per thread block preserve sewing order, repeated colors, short
+and long movements, trims and repositioning at block boundaries. The
+absolute start position combines center and block offset, rounded to
+tenths of a millimeter. Long movements retain their stitch encoding;
+no heuristic conversion into jumps is performed. Multi-design files,
+multi-color threads and unknown control variants are rejected explicitly.
+Library decoder version 6 refreshes formerly unsupported VP3 files.
+
+68 tests passed; Clippy and build clean. A separately generated
+PyEmbroidery VP3 matched dimensions 58 x 23 mm, 12 stitches, three
+blocks and three trims, with identical repeated RGB colors. Isolated
+library scanning, cache reuse, inspector metadata and simulation of
+trim/color changes were verified. Real machine VP3 variants remain
+unverified. No transfer was initiated. Next: safe offline conversion
+to PES, with round-trip checks before enabling transfer integration.

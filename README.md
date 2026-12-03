@@ -11,7 +11,7 @@ require further verification.
 ## Features
 
 - Browse local embroidery files and register indexed design libraries.
-- Preview PES/PEC, DST, JEF and EXP stitch geometry, dimensions, stitch counts and color blocks,
+- Preview PES/PEC, DST, JEF, EXP and VP3 stitch geometry, dimensions, stitch counts and color blocks,
   including embedded RGB thread charts where supported.
 - Inspect selections, compare BP1530L hoop presets and simulate stitch sequences.
 - Configure per-machine embroidery duration estimates.
@@ -61,7 +61,8 @@ confirmation in the GUI; uncertain deliveries must be reviewed before retrying.
 - [x] Read standard and extended Tajima DST files
 - [x] Read Janome JEF with indexed threads and stop commands
 - [x] Read Melco EXP with explicit trim commands
-- [ ] Support VP3 and external EXP thread charts
+- [x] Read single-design VP3 files with RGB thread blocks
+- [ ] Support external EXP thread charts and additional VP3 variants
 - [ ] Add safe format conversion and improve library file monitoring and performance
 - [ ] Audit transport security, architecture and accessibility
 - [ ] Package and publish Linux releases
