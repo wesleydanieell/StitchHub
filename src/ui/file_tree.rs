@@ -1,4 +1,5 @@
-use super::{Ui, label, name, result, work};
+use super::{Source, Ui, label, name, result, work};
+use crate::library::Collection;
 use adw::prelude::*;
 use std::path::{Path, PathBuf};
 
@@ -42,7 +43,7 @@ fn children(
 }
 
 impl Ui {
-    pub(super) fn file_tree(&self, current: &Path, _dirs: Vec<PathBuf>) {
+    pub(super) fn file_tree(&self, current: &Path) {
         // One coherent hierarchy; the current directory is expanded along its full path.
         // Home is the natural root for user files, with filesystem root as an alternative.
         let home = gtk::glib::home_dir();
@@ -85,10 +86,34 @@ impl Ui {
             },
             current.to_path_buf(),
             0,
+            None,
         ));
     }
 
-    fn tree_row(&self, node: Node, current: PathBuf, depth: i32) -> gtk::Box {
+    pub(super) fn library_tree(&self, collection: Collection, current: Option<(&Path, &Path)>) {
+        let path = collection.path.clone();
+        let selected = current
+            .filter(|(root, _)| *root == path)
+            .map(|(_, p)| p.to_path_buf())
+            .unwrap_or_default();
+        self.folders.append(&self.tree_row(
+            Node {
+                path,
+                directory: true,
+            },
+            selected,
+            0,
+            Some(collection),
+        ));
+    }
+
+    fn tree_row(
+        &self,
+        node: Node,
+        current: PathBuf,
+        depth: i32,
+        collection: Option<Collection>,
+    ) -> gtk::Box {
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         row.set_margin_start((depth * 12).min(72));
@@ -116,7 +141,9 @@ impl Ui {
         let home = gtk::glib::home_dir();
         let node_name = name(&node.path);
         let title = label(
-            if node.path == home {
+            if let Some(c) = collection.as_ref().filter(|c| c.path == node.path) {
+                &c.name
+            } else if node.path == home {
                 "Pasta pessoal"
             } else if node.path == Path::new("/") {
                 "Sistema de arquivos"
@@ -136,13 +163,77 @@ impl Ui {
         let u = self.clone();
         let p = node.path.clone();
         let directory = node.directory;
+        let scope = collection.clone();
         button.connect_clicked(move |_| {
             if directory {
-                u.navigate(super::Source::Files(p.clone()));
+                u.navigate(if let Some(c) = &scope {
+                    Source::within(&c.path, p.clone())
+                } else {
+                    Source::Files(p.clone())
+                });
             } else {
-                u.select_tree_file(&p);
+                if let Some(c) = &scope {
+                    if let Some(parent) = p.parent() {
+                        if !p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                            e.eq_ignore_ascii_case("pes") || e.eq_ignore_ascii_case("pec")
+                        }) {
+                            u.report("A grade exibe matrizes PES e PEC.");
+                            return;
+                        }
+                        u.state.borrow_mut().pending_file = Some(p.clone());
+                        u.navigate(Source::within(&c.path, parent.to_path_buf()));
+                    }
+                } else {
+                    u.select_tree_file(&p);
+                }
             }
         });
+        if collection.as_ref().is_some_and(|c| c.path == node.path) {
+            let gesture = gtk::GestureClick::new();
+            gesture.set_button(3);
+            let u = self.clone();
+            let path = node.path.clone();
+            let anchor = button.downgrade();
+            gesture.connect_pressed(move |g, _, x, y| {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                let Some(anchor) = anchor.upgrade() else {
+                    return;
+                };
+                let pop = gtk::Popover::new();
+                pop.set_parent(&anchor);
+                pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                let remove = gtk::Button::with_label("Remover biblioteca");
+                remove.add_css_class("flat");
+                let u = u.clone();
+                let path = path.clone();
+                let p = pop.clone();
+                remove.connect_clicked(move |_| {
+                    p.popdown();
+                    u.remove_library(path.clone());
+                });
+                pop.set_child(Some(&remove));
+                pop.connect_closed(|p| p.unparent());
+                pop.popup();
+            });
+            button.add_controller(gesture);
+        }
+        if !node.directory
+            && node
+                .path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("pes"))
+        {
+            let drag = gtk::DragSource::builder()
+                .actions(gtk::gdk::DragAction::COPY)
+                .build();
+            let path = node.path.clone();
+            drag.connect_prepare(move |_, _, _| {
+                let list = gtk::gdk::FileList::from_array(&[gtk::gio::File::for_path(&path)]);
+                Some(gtk::gdk::ContentProvider::for_value(&list.to_value()))
+            });
+            button.add_controller(drag);
+        }
         row.append(&button);
         outer.append(&row);
         let nested = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -174,6 +265,7 @@ impl Ui {
                 let u = u.clone();
                 let nested = nested.clone();
                 let current = active_path.clone();
+                let collection = collection.clone();
                 work(
                     {
                         let current = current.clone();
@@ -187,7 +279,12 @@ impl Ui {
                     move |r| match r {
                         Ok(nodes) => {
                             for node in nodes {
-                                nested.append(&u.tree_row(node, current.clone(), depth + 1));
+                                nested.append(&u.tree_row(
+                                    node,
+                                    current.clone(),
+                                    depth + 1,
+                                    collection.clone(),
+                                ));
                             }
                         }
                         Err(e) => {

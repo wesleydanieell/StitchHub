@@ -85,6 +85,23 @@ fn picture(svg: Option<&str>, size: i32) -> gtk::Picture {
 enum Source {
     Files(PathBuf),
     Fixed(Option<PathBuf>),
+    LibraryFolder(PathBuf, PathBuf),
+}
+impl Source {
+    fn collection(&self) -> Option<(&Path, &Path)> {
+        match self {
+            Self::Fixed(Some(root)) => Some((root, root)),
+            Self::LibraryFolder(root, folder) => Some((root, folder)),
+            _ => None,
+        }
+    }
+    fn within(root: &Path, folder: PathBuf) -> Self {
+        if root == folder {
+            Self::Fixed(Some(folder))
+        } else {
+            Self::LibraryFolder(root.to_path_buf(), folder)
+        }
+    }
 }
 struct State {
     source: Source,
@@ -96,6 +113,7 @@ struct State {
     thumbnail: i32,
     sort: u32,
     jobs: Vec<i64>,
+    pending_jobs: usize,
     last_folder: PathBuf,
     preferences: Preferences,
     pending_file: Option<PathBuf>,
@@ -114,6 +132,9 @@ struct Ui {
     breadcrumbs: gtk::Box,
     path_stack: gtk::Stack,
     tray: gtk::FlowBox,
+    queue_stack: gtk::Stack,
+    queue_area: gtk::Box,
+    queue_buttons: [gtk::Button; 3],
     queue_title: gtk::Label,
     count: gtk::Label,
     add: gtk::Button,
@@ -145,29 +166,48 @@ impl Ui {
         clear(&self.folders);
         self.heading.set_text(match &task_source {
             Source::Files(_) => "Explorar arquivos",
-            Source::Fixed(Some(p)) => p
+            Source::Fixed(Some(p)) | Source::LibraryFolder(_, p) => p
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("Biblioteca"),
             Source::Fixed(None) => "Todas as bibliotecas",
         });
         let is_files = matches!(task_source, Source::Files(_));
-        self.path_stack.set_visible(is_files);
+        self.path_stack
+            .set_visible(is_files || task_source.collection().is_some());
         if let Source::Files(p) = &task_source {
             self.pathbar.set_text(&p.to_string_lossy());
             self.update_breadcrumbs(p);
             self.path_stack.set_visible_child_name("crumbs");
         }
-        self.parent.set_sensitive(is_files);
-        self.pin.set_sensitive(is_files);
+        self.parent
+            .set_sensitive(is_files || task_source.collection().is_some());
+        self.pin.set_visible(is_files);
+        self.choose.set_hexpand(!is_files);
+        if is_files {
+            self.choose.set_icon_name("folder-open-symbolic");
+            self.choose.set_tooltip_text(Some("Escolher pasta"));
+        } else {
+            self.choose.set_label("Adicionar biblioteca");
+            self.choose
+                .set_tooltip_text(Some("Adicionar uma pasta como biblioteca"));
+        }
         self.report("Carregando matrizes…");
         let ui = self.clone();
         work(
             move || match task_source {
-                Source::Files(p) => result(library::browse(&p)),
-                Source::Fixed(root) => result((|| {
+                Source::Files(p) => {
+                    result(library::browse(&p).map(|(_, entries)| (Vec::new(), entries)))
+                }
+                source => result((|| {
                     let db = Library::open()?;
-                    Ok((db.roots()?, db.entries(root.as_deref())?))
+                    let collections = db.collections()?;
+                    let entries = if let Some((root, folder)) = source.collection() {
+                        db.entries_at(Some(root), Some(folder))?
+                    } else {
+                        db.entries(None)?
+                    };
+                    Ok((collections, entries))
                 })()),
             },
             move |out| {
@@ -175,7 +215,7 @@ impl Ui {
                     return;
                 }
                 match out {
-                    Ok((dirs, entries)) => {
+                    Ok((collections, entries)) => {
                         if !is_files {
                             ui.folder_button("Todas as bibliotecas", Source::Fixed(None));
                         }
@@ -183,10 +223,30 @@ impl Ui {
                             let Source::Files(current) = ui.state.borrow().source.clone() else {
                                 return;
                             };
-                            ui.file_tree(&current, dirs);
+                            ui.file_tree(&current);
                         } else {
-                            for path in dirs {
-                                ui.library_row(path);
+                            let source = ui.state.borrow().source.clone();
+                            let current = source.collection();
+                            if let Some((root, folder)) = current {
+                                let title = collections
+                                    .iter()
+                                    .find(|c| c.path == root)
+                                    .map(|c| c.name.clone())
+                                    .unwrap_or_else(|| name(root));
+                                ui.heading.set_text(if folder == root {
+                                    &title
+                                } else {
+                                    folder
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("Biblioteca")
+                                });
+                                ui.pathbar.set_text(&folder.to_string_lossy());
+                                ui.update_library_breadcrumbs(root, folder, &title);
+                                ui.path_stack.set_visible_child_name("crumbs");
+                            }
+                            for collection in collections {
+                                ui.library_tree(collection, current);
                             }
                         }
                         ui.state.borrow_mut().entries = entries;
@@ -257,7 +317,13 @@ impl Ui {
         let Some(parent) = path.parent() else {
             return;
         };
-        let same = matches!(&self.state.borrow().source,Source::Files(p) if p==parent);
+        let source = self.state.borrow().source.clone();
+        let same = match &source {
+            Source::Files(p) => p == parent,
+            _ => source
+                .collection()
+                .is_some_and(|(_, folder)| folder == parent),
+        };
         if same {
             self.highlight_file(path);
         } else {
@@ -314,9 +380,7 @@ impl Ui {
                 Ok(()) => {
                     u.state.borrow_mut().preferences = pref;
                     let source = u.state.borrow().source.clone();
-                    if matches!(source, Source::Files(_)) {
-                        u.navigate(source);
-                    }
+                    u.navigate(source);
                 }
                 Err(e) => u.report(&e.to_string()),
             }
@@ -335,9 +399,7 @@ impl Ui {
                 Ok(()) => {
                     u.state.borrow_mut().preferences = pref;
                     let source = u.state.borrow().source.clone();
-                    if matches!(source, Source::Files(_)) {
-                        u.navigate(source);
-                    }
+                    u.navigate(source);
                 }
                 Err(e) => u.report(&e.to_string()),
             }
@@ -360,51 +422,69 @@ impl Ui {
         dialog.add(&page);
         dialog.present(Some(&self.window));
     }
-    fn library_row(&self, path: PathBuf) {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        let button = gtk::Button::with_label(&name(&path));
-        button.add_css_class("flat");
-        button.set_hexpand(true);
-        button.set_tooltip_text(Some(&path.to_string_lossy()));
-        let u = self.clone();
-        let p = path.clone();
-        button.connect_clicked(move |_| u.navigate(Source::Fixed(Some(p.clone()))));
-        row.append(&button);
-        let remove = icon(
-            "list-remove-symbolic",
-            "Remover biblioteca (preserva arquivos)",
+    fn remove_library(&self, path: PathBuf) {
+        let d = adw::AlertDialog::new(
+            Some("Remover biblioteca?"),
+            Some(
+                "Apenas a biblioteca será removida do catálogo. Os arquivos originais permanecerão na pasta.",
+            ),
         );
+        d.add_response("cancel", "Cancelar");
+        d.add_response("remove", "Remover");
+        d.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
         let u = self.clone();
-        remove.connect_clicked(move |_| {
-            let d = adw::AlertDialog::new(
-                Some("Remover biblioteca?"),
-                Some("Apenas o catálogo será removido. Os arquivos originais não serão alterados."),
-            );
-            d.add_response("cancel", "Cancelar");
-            d.add_response("remove", "Remover");
-            d.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
-            let window = u.window.clone();
+        d.connect_response(Some("remove"), move |_, _| {
             let u = u.clone();
-            let p = path.clone();
-            d.connect_response(Some("remove"), move |_, _| {
-                let u = u.clone();
-                let p = p.clone();
-                work(
-                    move || result(Library::open().and_then(|mut l| l.forget(&p))),
-                    move |r| match r {
-                        Ok(()) => u.navigate(Source::Fixed(None)),
-                        Err(e) => u.report(&e),
-                    },
-                );
-            });
-            d.present(Some(&window));
+            let path = path.clone();
+            work(
+                move || result(Library::open().and_then(|mut db| db.forget(&path))),
+                move |r| match r {
+                    Ok(()) => u.navigate(Source::Fixed(None)),
+                    Err(e) => u.report(&e),
+                },
+            );
         });
-        row.append(&remove);
-        self.folders.append(&row);
+        d.present(Some(&self.window));
+    }
+    fn update_library_breadcrumbs(&self, root: &Path, folder: &Path, title: &str) {
+        clear(&self.breadcrumbs);
+        let all = gtk::Button::with_label("Bibliotecas");
+        all.add_css_class("flat");
+        let u = self.clone();
+        all.connect_clicked(move |_| u.navigate(Source::Fixed(None)));
+        self.breadcrumbs.append(&all);
+        let mut paths = folder
+            .ancestors()
+            .take_while(|p| p.starts_with(root))
+            .map(Path::to_path_buf)
+            .collect::<Vec<_>>();
+        paths.reverse();
+        for path in paths {
+            self.breadcrumbs
+                .append(&gtk::Image::from_icon_name("go-next-symbolic"));
+            let label = if path == root {
+                title.to_owned()
+            } else {
+                name(&path)
+            };
+            let button = gtk::Button::with_label(&label);
+            button.add_css_class("flat");
+            button.add_css_class("breadcrumb");
+            let u = self.clone();
+            let source = Source::within(root, path.clone());
+            button.set_tooltip_text(Some(&path.to_string_lossy()));
+            button.connect_clicked(move |_| u.navigate(source.clone()));
+            self.breadcrumbs.append(&button);
+        }
     }
     fn folder_button(&self, title: &str, source: Source) {
         let button = gtk::Button::new();
         button.add_css_class("flat");
+        if matches!(source, Source::Fixed(None))
+            && matches!(self.state.borrow().source, Source::Fixed(None))
+        {
+            button.add_css_class("tree-current");
+        }
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.append(&gtk::Image::from_icon_name("folder-symbolic"));
         let title = label(title, "");
@@ -493,8 +573,10 @@ impl Ui {
                 if !paths.contains(&path) {
                     paths = vec![path.clone()];
                 }
-                let data = serde_json::to_string(&paths).ok()?;
-                Some(gdk::ContentProvider::for_value(&data.to_value()))
+                let files = paths.iter().map(gio::File::for_path).collect::<Vec<_>>();
+                Some(gdk::ContentProvider::for_value(
+                    &gdk::FileList::from_array(&files).to_value(),
+                ))
             });
             card.add_controller(drag);
             self.grid.insert(&card, -1);
@@ -528,7 +610,9 @@ impl Ui {
     fn busy(&self, value: bool) {
         self.state.borrow_mut().busy = value;
         self.add.set_sensitive(!value);
-        self.send.set_sensitive(!value);
+        self.send
+            .set_sensitive(!value && self.state.borrow().pending_jobs > 0);
+        self.update_queue_actions();
     }
     fn reload_queue(&self) {
         let ui = self.clone();
@@ -541,24 +625,27 @@ impl Ui {
         );
     }
     fn render_queue(&self, jobs: Vec<JobView>) {
+        let selected = self.selected_jobs();
         while let Some(child) = self.tray.first_child() {
             self.tray.remove(&child);
         }
-        self.state.borrow_mut().jobs = jobs.iter().map(|j| j.id).collect();
+        {
+            let mut state = self.state.borrow_mut();
+            state.jobs = jobs.iter().map(|j| j.id).collect();
+            state.pending_jobs = jobs.iter().filter(|j| j.state == "pending").count();
+        }
         self.queue_title
             .set_text(&format!("Fila de transferências · {}", jobs.len()));
-        if jobs.is_empty() {
-            self.tray.insert(
-                &label("Selecione matrizes e adicione à fila.", "dim-label"),
-                -1,
-            );
-        }
-        for job in jobs {
-            let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
-            card.add_css_class("design-card");
+        self.queue_stack
+            .set_visible_child_name(if jobs.is_empty() { "empty" } else { "jobs" });
+        self.send
+            .set_sensitive(!self.state.borrow().busy && self.state.borrow().pending_jobs > 0);
+        for (index, job) in jobs.into_iter().enumerate() {
+            let card = gtk::Box::new(gtk::Orientation::Vertical, 5);
+            card.add_css_class("queue-card");
             card.set_width_request(120);
             let top = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-            let id = label(&format!("#{}", job.id), "dim-label");
+            let id = label(&format!("{:02}", index + 1), "dim-label");
             id.set_hexpand(true);
             top.append(&id);
             if job.state == "failed" {
@@ -570,6 +657,8 @@ impl Ui {
                         result(Queue::open().and_then(|q| q.resolve(id, "not-received")))
                     })
                 });
+                retry.add_css_class("flat");
+                retry.add_css_class("queue-action");
                 top.append(&retry);
             }
             if matches!(
@@ -582,12 +671,16 @@ impl Ui {
                 remove.connect_clicked(move |_| {
                     ui.queue_action(move || result(Queue::open().and_then(|mut q| q.remove(id))))
                 });
+                remove.add_css_class("flat");
+                remove.add_css_class("queue-action");
                 top.append(&remove);
             } else if matches!(job.state.as_str(), "uncertain" | "acknowledged") {
                 let review = icon("dialog-warning-symbolic", "Verificar recebimento");
                 let ui = self.clone();
                 let id = job.id;
                 review.connect_clicked(move |_| ui.review(id));
+                review.add_css_class("flat");
+                review.add_css_class("queue-action");
                 top.append(&review);
             }
             card.append(&top);
@@ -605,10 +698,60 @@ impl Ui {
                 "uncertain" => "Incerto",
                 _ => &job.state,
             };
-            card.append(&label(status, "dim-label"));
+            let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+            let (symbol, class) = match job.state.as_str() {
+                "confirmed" | "operator-confirmed" => ("emblem-ok-symbolic", "success"),
+                "failed" => ("dialog-error-symbolic", "error"),
+                "uncertain" | "acknowledged" => ("dialog-warning-symbolic", "warning"),
+                "sending" => ("network-transmit-receive-symbolic", "dim-label"),
+                _ => ("document-send-symbolic", "dim-label"),
+            };
+            let image = gtk::Image::from_icon_name(symbol);
+            image.add_css_class(class);
+            status_row.append(&image);
+            status_row.append(&label(status, class));
+            card.append(&status_row);
             card.set_tooltip_text(Some(&format!("Destino: {}", job.host)));
             self.tray.insert(&card, -1);
+            if selected.contains(&job.id)
+                && let Some(child) = self.tray.child_at_index(index as i32)
+            {
+                self.tray.select_child(&child);
+            }
         }
+        self.update_queue_actions();
+    }
+    fn update_queue_actions(&self) {
+        let enabled = !self.state.borrow().busy && !self.selected_jobs().is_empty();
+        for button in &self.queue_buttons {
+            button.set_sensitive(enabled);
+        }
+    }
+    fn clear_drag_feedback(&self) {
+        self.queue_area.remove_css_class("drop-active");
+        self.queue_title.set_text(&format!(
+            "Fila de transferências · {}",
+            self.state.borrow().jobs.len()
+        ));
+    }
+    fn drag_feedback(&self, target: &gtk::DropTarget) -> gdk::DragAction {
+        if self.state.borrow().busy || self.machines.selected().is_none() {
+            self.clear_drag_feedback();
+            return gdk::DragAction::empty();
+        }
+        let hint = match target.value() {
+            Some(value) => match drop_paths(&value) {
+                Some(paths) => format!("Solte para adicionar {} matriz(es)", paths.len()),
+                None => {
+                    self.clear_drag_feedback();
+                    return gdk::DragAction::empty();
+                }
+            },
+            None => "Solte para adicionar à fila".into(),
+        };
+        self.queue_area.add_css_class("drop-active");
+        self.queue_title.set_text(&hint);
+        gdk::DragAction::COPY
     }
     fn selected_jobs(&self) -> Vec<i64> {
         let state = self.state.borrow();
@@ -715,22 +858,62 @@ impl Ui {
         });
         dialog.present(Some(&self.window));
     }
+    fn register_library(&self, path: PathBuf) {
+        let dialog = adw::AlertDialog::new(
+            Some("Adicionar biblioteca"),
+            Some("Escolha um nome para esta pasta. Os arquivos não serão movidos."),
+        );
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let location = label(&path.to_string_lossy(), "dim-label");
+        location.set_wrap(true);
+        content.append(&location);
+        let entry = gtk::Entry::builder()
+            .placeholder_text("Nome da biblioteca")
+            .text(name(&path))
+            .activates_default(true)
+            .build();
+        content.append(&entry);
+        dialog.set_extra_child(Some(&content));
+        dialog.add_response("cancel", "Cancelar");
+        dialog.add_response("add", "Adicionar");
+        dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("add"));
+        {
+            let d = dialog.clone();
+            entry.connect_changed(move |e| {
+                d.set_response_enabled("add", !e.text().trim().is_empty())
+            });
+        }
+        let u = self.clone();
+        dialog.connect_response(Some("add"), move |_, _| {
+            let u = u.clone();
+            let path = path.clone();
+            let title = entry.text().trim().to_owned();
+            u.report("Indexando biblioteca…");
+            work(
+                move || {
+                    result((|| {
+                        let path = path.canonicalize()?;
+                        Library::open()?.register(&path, &title)?;
+                        Ok(path)
+                    })())
+                },
+                move |r| match r {
+                    Ok(path) => {
+                        u.fixed.set_active(true);
+                        u.navigate(Source::Fixed(Some(path)));
+                    }
+                    Err(e) => u.report(&e),
+                },
+            );
+        });
+        dialog.present(Some(&self.window));
+    }
     fn pin(&self) {
         let Source::Files(path) = self.state.borrow().source.clone() else {
             return;
         };
-        self.report("Indexando biblioteca…");
-        let ui = self.clone();
-        work(
-            move || result(Library::open().and_then(|mut db| db.scan(&path))),
-            move |out| match out {
-                Ok(_) => {
-                    ui.fixed.set_active(true);
-                    ui.navigate(Source::Fixed(None));
-                }
-                Err(e) => ui.report(&e),
-            },
-        );
+        self.register_library(path);
     }
     fn choose(&self) {
         let fixed = self.fixed.is_active();
@@ -747,24 +930,30 @@ impl Ui {
                 && let Some(path) = file.path()
             {
                 if fixed {
-                    let dest = path.clone();
-                    let u = u.clone();
-                    u.report("Indexando biblioteca…");
-                    work(
-                        move || result(Library::open().and_then(|mut db| db.scan(&path))),
-                        move |r| match r {
-                            Ok(_) => {
-                                u.navigate(Source::Fixed(Some(dest.canonicalize().unwrap_or(dest))))
-                            }
-                            Err(e) => u.report(&e),
-                        },
-                    );
+                    u.register_library(path);
                 } else {
                     u.navigate(Source::Files(path));
                 }
             }
         });
     }
+}
+
+fn drop_paths(value: &glib::Value) -> Option<Vec<PathBuf>> {
+    let files = value.get::<gdk::FileList>().ok()?;
+    let paths = files
+        .files()
+        .iter()
+        .map(gio::File::path)
+        .collect::<Option<Vec<_>>>()?;
+    (!paths.is_empty()
+        && paths.iter().all(|p| {
+            p.is_absolute()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("pes"))
+        }))
+    .then_some(paths)
 }
 
 fn build(app: &adw::Application) {
@@ -944,20 +1133,51 @@ fn build(app: &adw::Application) {
         .activate_on_single_click(false)
         .build();
     tray.set_valign(gtk::Align::Start);
-    queue.append(
-        &gtk::ScrolledWindow::builder()
-            .child(&tray)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .vexpand(true)
-            .build(),
+    let queue_stack = gtk::Stack::new();
+    queue_stack.set_vexpand(true);
+    let empty = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    empty.set_halign(gtk::Align::Center);
+    empty.set_valign(gtk::Align::Center);
+    let empty_icon = gtk::Image::from_icon_name("document-send-symbolic");
+    empty_icon.set_pixel_size(32);
+    empty_icon.add_css_class("dim-label");
+    empty.append(&empty_icon);
+    let empty_title = label("Nenhuma matriz na fila", "heading");
+    empty_title.set_xalign(0.5);
+    empty.append(&empty_title);
+    let empty_hint = label(
+        "Arraste arquivos PES para cá ou use Adicionar à fila.",
+        "dim-label",
     );
+    empty_hint.set_xalign(0.5);
+    empty.append(&empty_hint);
+    let empty_area = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    empty_area.set_vexpand(true);
+    empty_area.set_hexpand(true);
+    empty_area.set_can_target(false);
+    empty_area.set_focusable(false);
+    empty_area.set_valign(gtk::Align::Fill);
+    empty.set_vexpand(true);
+    empty_area.append(&empty);
+    queue_stack.add_named(&empty_area, Some("empty"));
+    let queue_scroll = gtk::ScrolledWindow::builder()
+        .child(&tray)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .vexpand(true)
+        .build();
+    queue_stack.add_named(&queue_scroll, Some("jobs"));
+    queue_stack.set_visible_child_name("empty");
+    let queue_area = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    queue_area.add_css_class("queue-drop");
+    queue_area.append(&queue_stack);
+    queue.append(&queue_area);
     let collapse = icon("pan-down-symbolic", "Recolher ou expandir fila");
     controls.prepend(&collapse);
     {
         let panel = queue.clone();
         let split = right.clone();
-        let tray = tray.clone();
+        let tray = queue_area.clone();
         collapse.connect_clicked(move |button| {
             if tray.is_visible() {
                 tray.set_visible(false);
@@ -1007,6 +1227,7 @@ fn build(app: &adw::Application) {
             thumbnail: 124,
             sort: 0,
             jobs: vec![],
+            pending_jobs: 0,
             last_folder: start.clone(),
             preferences: Preferences::load().unwrap_or_default(),
             pending_file: None,
@@ -1021,6 +1242,9 @@ fn build(app: &adw::Application) {
         breadcrumbs,
         path_stack,
         tray,
+        queue_stack,
+        queue_area: queue_area.clone(),
+        queue_buttons: [up.clone(), down.clone(), remove_selected.clone()],
         queue_title: title,
         count,
         add,
@@ -1038,23 +1262,44 @@ fn build(app: &adw::Application) {
             $widget.connect_clicked(move |_| u.$method());
         }};
     }
-    let drop = gtk::DropTarget::new(String::static_type(), gdk::DragAction::COPY);
+    let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+    drop.set_preload(true);
+    {
+        let u = ui.clone();
+        drop.connect_enter(move |target, _, _| u.drag_feedback(target));
+    }
+    {
+        let u = ui.clone();
+        drop.connect_motion(move |target, _, _| u.drag_feedback(target));
+    }
+    {
+        let u = ui.clone();
+        drop.connect_leave(move |_| u.clear_drag_feedback());
+    }
     {
         let u = ui.clone();
         drop.connect_drop(move |_, value, _, _| {
-            if let Ok(text) = value.get::<String>()
-                && let Ok(paths) = serde_json::from_str::<Vec<PathBuf>>(&text)
-                && !paths.is_empty()
-                && paths.iter().all(|p| p.is_absolute())
-            {
-                u.enqueue_paths(paths);
-                true
-            } else {
-                false
+            u.clear_drag_feedback();
+            let Some(paths) = drop_paths(value) else {
+                u.report("Arraste apenas arquivos PES locais.");
+                return false;
+            };
+            if u.state.borrow().busy || u.machines.selected().is_none() {
+                u.report("Selecione uma máquina disponível para preparar a fila.");
+                return false;
             }
+            u.enqueue_paths(paths);
+            true
         });
     }
-    ui.tray.add_controller(drop);
+    ui.queue_area.add_controller(drop);
+    {
+        let u = ui.clone();
+        ui.tray
+            .connect_selected_children_changed(move |_| u.update_queue_actions());
+    }
+    ui.update_queue_actions();
+    ui.send.set_sensitive(false);
     {
         let u = ui.clone();
         ui.grid.connect_child_activated(move |_, child| {
@@ -1111,7 +1356,17 @@ fn build(app: &adw::Application) {
         ui.pathbar.connect_activate(move |e| {
             let p = PathBuf::from(e.text().as_str());
             if p.is_absolute() && p.is_dir() {
-                u.navigate(Source::Files(p));
+                let source = u.state.borrow().source.clone();
+                if let Some((root, _)) = source.collection() {
+                    match p.canonicalize() {
+                        Ok(path) if path.starts_with(root) => {
+                            u.navigate(Source::within(root, path))
+                        }
+                        _ => u.report("O caminho deve estar dentro da biblioteca."),
+                    }
+                } else {
+                    u.navigate(Source::Files(p));
+                }
             } else {
                 u.report("Informe um caminho absoluto de pasta válido.");
             }
@@ -1189,10 +1444,19 @@ fn build(app: &adw::Application) {
         let u = ui.clone();
         ui.parent.connect_clicked(move |_| {
             let s = u.state.borrow().source.clone();
-            if let Source::Files(p) = s
-                && let Some(parent) = p.parent()
-            {
-                u.navigate(Source::Files(parent.to_path_buf()));
+            match s {
+                Source::Files(p) => {
+                    if let Some(parent) = p.parent() {
+                        u.navigate(Source::Files(parent.to_path_buf()));
+                    }
+                }
+                Source::Fixed(Some(_)) => u.navigate(Source::Fixed(None)),
+                Source::LibraryFolder(root, folder) => {
+                    if let Some(parent) = folder.parent() {
+                        u.navigate(Source::within(&root, parent.to_path_buf()));
+                    }
+                }
+                _ => {}
             }
         });
     }
@@ -1201,13 +1465,14 @@ fn build(app: &adw::Application) {
         ui.refresh.connect_clicked(move |_| {
             let s = u.state.borrow().source.clone();
             match s {
-                Source::Fixed(Some(p)) => {
+                Source::Fixed(Some(_)) | Source::LibraryFolder(_, _) => {
                     let ui = u.clone();
-                    let dest = p.clone();
+                    let p = s.collection().unwrap().0.to_path_buf();
+                    let dest = s.clone();
                     work(
                         move || result(Library::open().and_then(|mut db| db.scan(&p))),
                         move |r| match r {
-                            Ok(_) => ui.navigate(Source::Fixed(Some(dest))),
+                            Ok(_) => ui.navigate(dest),
                             Err(e) => ui.report(&e),
                         },
                     );
@@ -1280,7 +1545,7 @@ pub fn run() -> std::process::ExitCode {
         .build();
     app.connect_startup(|_|{
         let css=gtk::CssProvider::new();
-        css.load_from_data(".sidebar { padding: 12px; background: @sidebar_bg_color; } .workspace { padding: 14px; } .queue-panel { padding: 12px; background: @view_bg_color; border-top: 1px solid @borders; } .statusbar { padding: 6px 12px; border-top: 1px solid @borders; } .tree-expander { min-width: 22px; min-height: 26px; padding: 0; } .tree-button { min-height: 26px; padding: 2px 5px; } .tree-current { background: alpha(@accent_bg_color,0.23); } .breadcrumb { padding: 4px 7px; } .machine-card image.success { color: @success_color; } .machine-card image.error { color: @error_color; } .machine-card { padding: 10px; border-radius: 12px; background: @card_bg_color; } .design-card { padding: 8px; border-radius: 9px; } flowboxchild { border-radius: 10px; }");
+        css.load_from_data(".sidebar { padding: 12px; background: @sidebar_bg_color; } .workspace { padding: 14px; } .queue-drop { border: 1px dashed @borders; border-radius: 10px; padding: 6px; } .queue-drop.drop-active { border-color: @accent_color; background: alpha(@accent_bg_color,0.14); } .queue-card { padding: 6px; border-radius: 8px; background: @card_bg_color; } .queue-action { padding: 2px; min-width: 24px; min-height: 24px; } .queue-card .success { color: @success_color; } .queue-card .warning { color: @warning_color; } .queue-card .error { color: @error_color; } .queue-panel { padding: 12px; background: @view_bg_color; border-top: 1px solid @borders; } .statusbar { padding: 6px 12px; border-top: 1px solid @borders; } .tree-expander { min-width: 22px; min-height: 26px; padding: 0; } .tree-button { min-height: 26px; padding: 2px 5px; } .tree-current { background: alpha(@accent_bg_color,0.23); } .breadcrumb { padding: 4px 7px; } .machine-card image.success { color: @success_color; } .machine-card image.error { color: @error_color; } .machine-card { padding: 10px; border-radius: 12px; background: @card_bg_color; } .design-card { padding: 8px; border-radius: 9px; } flowboxchild { border-radius: 10px; }");
         if let Some(display)=gdk::Display::default(){gtk::style_context_add_provider_for_display(&display,&css,gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);}
     });
     app.connect_activate(build);
