@@ -452,3 +452,22 @@ files were indexed and the inspector labels verified in an isolated
 desktop session. Header layouts for other versions are covered by
 synthetic tests, not independent files. No transfer or source-file
 modification was performed. Next: DST/JEF/EXP/VP3 readers.
+
+## Tajima DST reader
+
+Native read-only DST support shares the existing stitch geometry, SVG,
+inspector, hoop comparison and sequence simulation. Three-byte records
+use balanced ternary coordinates in tenths of a millimeter. Dimensions
+include the origin and movement extents, including jumps. Extended TC
+header RGB entries are read in order; missing colors are illustrative.
+Raw jumps are preserved; trim sequences are not inferred, and sequin
+commands are rejected rather than silently converted. DST cannot enter
+the PES upload path. Library decoder version 3 refreshes cached metadata.
+
+62 tests passed; Clippy and build clean. Two independently generated
+PyEmbroidery DST files (standard and extended) matched dimensions
+32 x 18 mm, 8 stitches and 2 color blocks. Extended RGB matched; standard
+used illustrative colors. Isolated library scanning, cache reuse, both
+inspector color labels and simulation single-step were verified. Real
+industrial files, trim conventions and sequin support remain to be tested.
+No uploads or original-file changes. Next: JEF, EXP and VP3 readers.

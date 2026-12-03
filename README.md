@@ -11,7 +11,7 @@ require further verification.
 ## Features
 
 - Browse local embroidery files and register indexed design libraries.
-- Preview PES/PEC stitch geometry, dimensions, stitch counts and color blocks,
+- Preview PES/PEC and DST stitch geometry, dimensions, stitch counts and color blocks,
   including embedded RGB thread charts where supported.
 - Inspect selections, compare BP1530L hoop presets and simulate stitch sequences.
 - Configure per-machine embroidery duration estimates.
@@ -20,8 +20,8 @@ require further verification.
   progress, safe pause between files and explicit uncertain-delivery recovery.
 - Search confirmed transfer history.
 
-Other recognized embroidery formats can be cataloged, but decoding and
-conversion are not yet supported. The current upload path accepts PES only.
+Other recognized embroidery formats can be cataloged without preview.
+Format conversion is not yet supported. The current upload path accepts PES only.
 
 ## Build and run
 
@@ -58,7 +58,8 @@ confirmation in the GUI; uncertain deliveries must be reviewed before retrying.
 - [ ] Validate physical-machine batch delivery, reconnect and address recovery
 - [ ] Verify more machine and hoop profiles; improve compatibility guidance
 - [x] Decode embedded PES RGB charts (versions 5–10 with supported headers)
-- [ ] Support additional formats
+- [x] Read standard and extended Tajima DST files
+- [ ] Support additional formats (JEF, EXP, VP3)
 - [ ] Add safe format conversion and improve library file monitoring and performance
 - [ ] Audit transport security, architecture and accessibility
 - [ ] Package and publish Linux releases
