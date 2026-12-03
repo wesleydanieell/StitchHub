@@ -1,5 +1,5 @@
 use crate::{
-    brother::Brother,
+    devices::{self, Device},
     library::{self, Entry, Library},
     queue::{self, JobView, Queue},
 };
@@ -89,6 +89,11 @@ struct State {
     generation: u64,
     busy: bool,
     list: bool,
+    thumbnail: i32,
+    sort: u32,
+    jobs: Vec<i64>,
+    devices: Vec<Device>,
+    last_folder: PathBuf,
 }
 #[derive(Clone)]
 struct Ui {
@@ -100,8 +105,11 @@ struct Ui {
     heading: gtk::Label,
     status: gtk::Label,
     address: gtk::Entry,
+    device_picker: gtk::DropDown,
+    pathbar: gtk::Entry,
     machine: gtk::Label,
-    tray: gtk::Box,
+    tray: gtk::FlowBox,
+    queue_title: gtk::Label,
     count: gtk::Label,
     add: gtk::Button,
     send: gtk::Button,
@@ -119,6 +127,9 @@ impl Ui {
     fn navigate(&self, source: Source) {
         let (generation, task_source) = {
             let mut state = self.state.borrow_mut();
+            if let Source::Files(p) = &source {
+                state.last_folder = p.clone();
+            }
             state.source = source.clone();
             state.generation += 1;
             state.entries.clear();
@@ -128,11 +139,18 @@ impl Ui {
         self.render();
         clear(&self.folders);
         self.heading.set_text(match &task_source {
-            Source::Files(p) => p.to_str().unwrap_or("Arquivos"),
-            Source::Fixed(Some(p)) => p.to_str().unwrap_or("Biblioteca"),
+            Source::Files(_) => "Explorar arquivos",
+            Source::Fixed(Some(p)) => p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Biblioteca"),
             Source::Fixed(None) => "Todas as bibliotecas",
         });
         let is_files = matches!(task_source, Source::Files(_));
+        self.pathbar.set_visible(is_files);
+        if let Source::Files(p) = &task_source {
+            self.pathbar.set_text(&p.to_string_lossy());
+        }
         self.parent.set_sensitive(is_files);
         self.pin.set_sensitive(is_files);
         self.report("Carregando matrizes…");
@@ -154,13 +172,15 @@ impl Ui {
                         if !is_files {
                             ui.folder_button("Todas as bibliotecas", Source::Fixed(None));
                         }
-                        for path in dirs {
-                            let dest = if is_files {
-                                Source::Files(path.clone())
-                            } else {
-                                Source::Fixed(Some(path.clone()))
+                        if is_files {
+                            let Source::Files(current) = ui.state.borrow().source.clone() else {
+                                return;
                             };
-                            ui.folder_button(&name(&path), dest);
+                            ui.file_tree(&current, dirs);
+                        } else {
+                            for path in dirs {
+                                ui.library_row(path);
+                            }
                         }
                         ui.state.borrow_mut().entries = entries;
                         ui.render();
@@ -169,6 +189,218 @@ impl Ui {
                     }
                     Err(e) => ui.report(&e),
                 }
+            },
+        );
+    }
+    fn file_tree(&self, current: &Path, dirs: Vec<PathBuf>) {
+        let home = glib::home_dir();
+        for (title, path) in [
+            ("Pasta pessoal", home.clone()),
+            ("Sistema de arquivos", PathBuf::from("/")),
+        ] {
+            self.folder_button(title, Source::Files(path));
+        }
+        self.folders
+            .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let ancestors = current.ancestors().collect::<Vec<_>>();
+        for (depth, path) in ancestors.into_iter().rev().enumerate() {
+            let title = format!("{}{}", "  ".repeat(depth.min(6)), name(path));
+            self.folder_button(&title, Source::Files(path.to_path_buf()));
+        }
+        for p in dirs {
+            self.folders.append(&self.tree_node(p));
+        }
+    }
+    fn tree_node(&self, path: PathBuf) -> gtk::Box {
+        let node = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        let expand = gtk::ToggleButton::builder()
+            .icon_name("pan-end-symbolic")
+            .tooltip_text("Expandir pasta")
+            .build();
+        expand.add_css_class("flat");
+        row.append(&expand);
+        let button = gtk::Button::new();
+        button.add_css_class("flat");
+        button.set_hexpand(true);
+        let title = label(&name(&path), "");
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        button.set_child(Some(&title));
+        button.set_tooltip_text(Some(&path.to_string_lossy()));
+        let u = self.clone();
+        let p = path.clone();
+        button.connect_clicked(move |_| u.navigate(Source::Files(p.clone())));
+        row.append(&button);
+        node.append(&row);
+        let children = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        children.set_margin_start(12);
+        children.set_visible(false);
+        node.append(&children);
+        let u = self.clone();
+        expand.connect_toggled(move |b| {
+            let active = b.is_active();
+            children.set_visible(active);
+            b.set_icon_name(if active {
+                "pan-down-symbolic"
+            } else {
+                "pan-end-symbolic"
+            });
+            if !active || children.first_child().is_some() {
+                return;
+            }
+            let p = path.clone();
+            let children = children.clone();
+            let u = u.clone();
+            work(
+                move || {
+                    result((|| {
+                        let mut dirs = vec![];
+                        for e in std::fs::read_dir(p)? {
+                            let e = e?;
+                            if e.file_type()?.is_dir() {
+                                dirs.push(e.path());
+                            }
+                        }
+                        dirs.sort();
+                        Ok(dirs)
+                    })())
+                },
+                move |r| match r {
+                    Ok(dirs) => {
+                        if dirs.is_empty() {
+                            children.append(&label("Sem subpastas", "dim-label"));
+                        } else {
+                            for p in dirs {
+                                children.append(&u.tree_node(p));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        children.append(&label("Não foi possível abrir", "dim-label"));
+                        u.report(&e);
+                    }
+                },
+            );
+        });
+        node
+    }
+    fn library_row(&self, path: PathBuf) {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        let button = gtk::Button::with_label(&name(&path));
+        button.add_css_class("flat");
+        button.set_hexpand(true);
+        button.set_tooltip_text(Some(&path.to_string_lossy()));
+        let u = self.clone();
+        let p = path.clone();
+        button.connect_clicked(move |_| u.navigate(Source::Fixed(Some(p.clone()))));
+        row.append(&button);
+        let remove = icon(
+            "list-remove-symbolic",
+            "Remover biblioteca (preserva arquivos)",
+        );
+        let u = self.clone();
+        remove.connect_clicked(move |_| {
+            let d = adw::AlertDialog::new(
+                Some("Remover biblioteca?"),
+                Some("Apenas o catálogo será removido. Os arquivos originais não serão alterados."),
+            );
+            d.add_response("cancel", "Cancelar");
+            d.add_response("remove", "Remover");
+            d.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+            let window = u.window.clone();
+            let u = u.clone();
+            let p = path.clone();
+            d.connect_response(Some("remove"), move |_, _| {
+                let u = u.clone();
+                let p = p.clone();
+                work(
+                    move || result(Library::open().and_then(|mut l| l.forget(&p))),
+                    move |r| match r {
+                        Ok(()) => u.navigate(Source::Fixed(None)),
+                        Err(e) => u.report(&e),
+                    },
+                );
+            });
+            d.present(Some(&window));
+        });
+        row.append(&remove);
+        self.folders.append(&row);
+    }
+    fn reload_devices(&self, preferred: Option<String>) {
+        let u = self.clone();
+        work(
+            || result((|| Ok((devices::list()?, devices::selected()?)))()),
+            move |r| match r {
+                Ok((devices, selected)) => {
+                    let preferred = preferred.or(selected);
+                    let position = preferred
+                        .and_then(|id| devices.iter().position(|d| d.id == id))
+                        .unwrap_or(0);
+                    let names = devices
+                        .iter()
+                        .map(|d| format!("{} · {}", d.name, d.host))
+                        .collect::<Vec<_>>();
+                    let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
+                    u.state.borrow_mut().devices = devices;
+                    u.device_picker
+                        .set_model(Some(&gtk::StringList::new(&refs)));
+                    u.device_picker.set_selected(if refs.is_empty() {
+                        gtk::INVALID_LIST_POSITION
+                    } else {
+                        position as u32
+                    });
+                    u.device_changed();
+                }
+                Err(e) => u.report(&e),
+            },
+        );
+    }
+    fn device(&self) -> Option<Device> {
+        self.state
+            .borrow()
+            .devices
+            .get(self.device_picker.selected() as usize)
+            .cloned()
+    }
+    fn device_changed(&self) {
+        if let Some(d) = self.device() {
+            self.address.set_text(&d.host.to_string());
+            self.machine
+                .set_text("Máquina cadastrada · conexão não verificada");
+            let id = d.id;
+            if let Err(e) = devices::select(&id) {
+                self.report(&e.to_string());
+            }
+        } else {
+            self.machine.set_text("Nenhuma máquina selecionada");
+        }
+    }
+    fn discover(&self) {
+        self.report("Buscando máquinas na rede local…");
+        let u = self.clone();
+        work(
+            || result(devices::discover_local()),
+            move |r| match r {
+                Ok(n) => {
+                    u.report(&format!(
+                        "{n} máquinas encontradas. Cadastros anteriores preservados."
+                    ));
+                    u.reload_devices(None);
+                }
+                Err(e) => u.report(&e),
+            },
+        );
+    }
+    fn forget_device(&self) {
+        let Some(d) = self.device() else {
+            return;
+        };
+        let u = self.clone();
+        work(
+            move || result(devices::forget(&d.id)),
+            move |r| match r {
+                Ok(()) => u.reload_devices(None),
+                Err(e) => u.report(&e),
             },
         );
     }
@@ -202,6 +434,17 @@ impl Ui {
             .collect();
         self.grid
             .set_max_children_per_line(if state.list { 1 } else { 8 });
+        let mut shown = std::mem::take(&mut state.shown);
+        shown.sort_by(|&a, &b| {
+            let (a, b) = (&state.entries[a], &state.entries[b]);
+            match state.sort {
+                1 => b.stitches.cmp(&a.stitches),
+                2 => b.colors.cmp(&a.colors),
+                3 => (b.width as u32 * b.height as u32).cmp(&(a.width as u32 * a.height as u32)),
+                _ => a.path.cmp(&b.path),
+            }
+        });
+        state.shown = shown;
         for &i in &state.shown {
             let e = &state.entries[i];
             let card = gtk::Box::new(
@@ -213,10 +456,10 @@ impl Ui {
                 8,
             );
             card.add_css_class("design-card");
-            card.set_size_request(if state.list { 300 } else { 132 }, -1);
+            card.set_size_request(if state.list { 300 } else { state.thumbnail + 8 }, -1);
             card.append(&picture(
                 e.preview.as_deref(),
-                if state.list { 56 } else { 124 },
+                if state.list { 56 } else { state.thumbnail },
             ));
             let meta = gtk::Box::new(gtk::Orientation::Vertical, 3);
             let title = label(&name(&e.path), "");
@@ -241,6 +484,20 @@ impl Ui {
                 ));
             }
             card.append(&meta);
+            let drag = gtk::DragSource::builder()
+                .actions(gdk::DragAction::COPY)
+                .build();
+            let u = self.clone();
+            let path = e.path.clone();
+            drag.connect_prepare(move |_, _, _| {
+                let mut paths = u.selected();
+                if !paths.contains(&path) {
+                    paths = vec![path.clone()];
+                }
+                let data = serde_json::to_string(&paths).ok()?;
+                Some(gdk::ContentProvider::for_value(&data.to_value()))
+            });
+            card.add_controller(drag);
             self.grid.insert(&card, -1);
         }
         self.count
@@ -273,10 +530,17 @@ impl Ui {
         );
     }
     fn render_queue(&self, jobs: Vec<JobView>) {
-        clear(&self.tray);
+        while let Some(child) = self.tray.first_child() {
+            self.tray.remove(&child);
+        }
+        self.state.borrow_mut().jobs = jobs.iter().map(|j| j.id).collect();
+        self.queue_title
+            .set_text(&format!("Fila de transferências · {}", jobs.len()));
         if jobs.is_empty() {
-            self.tray
-                .append(&label("Selecione matrizes e adicione à fila.", "dim-label"));
+            self.tray.insert(
+                &label("Selecione matrizes e adicione à fila.", "dim-label"),
+                -1,
+            );
         }
         for job in jobs {
             let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -305,7 +569,7 @@ impl Ui {
                 let ui = self.clone();
                 let id = job.id;
                 remove.connect_clicked(move |_| {
-                    ui.queue_action(move || result(Queue::open().and_then(|q| q.remove(id))))
+                    ui.queue_action(move || result(Queue::open().and_then(|mut q| q.remove(id))))
                 });
                 top.append(&remove);
             } else if matches!(job.state.as_str(), "uncertain" | "acknowledged") {
@@ -332,8 +596,32 @@ impl Ui {
             };
             card.append(&label(status, "dim-label"));
             card.set_tooltip_text(Some(&format!("Destino: {}", job.host)));
-            self.tray.append(&card);
+            self.tray.insert(&card, -1);
         }
+    }
+    fn selected_jobs(&self) -> Vec<i64> {
+        let state = self.state.borrow();
+        self.tray
+            .selected_children()
+            .iter()
+            .filter_map(|c| state.jobs.get(c.index() as usize).copied())
+            .collect()
+    }
+    fn remove_selected(&self) {
+        let ids = self.selected_jobs();
+        if ids.is_empty() {
+            return;
+        }
+        self.queue_action(move || result(Queue::open().and_then(|mut q| q.remove_many(&ids))));
+    }
+    fn move_selected(&self, direction: i32) {
+        let ids = self.selected_jobs();
+        if ids.is_empty() {
+            return;
+        }
+        self.queue_action(move || {
+            result(Queue::open().and_then(|mut q| q.reorder(&ids, direction)))
+        });
     }
     fn queue_action(&self, task: impl FnOnce() -> Outcome<()> + Send + 'static) {
         if self.state.borrow().busy {
@@ -372,17 +660,29 @@ impl Ui {
         dialog.present(Some(&self.window));
     }
     fn enqueue(&self) {
-        let paths = self.selected();
+        self.enqueue_paths(self.selected());
+    }
+    fn enqueue_paths(&self, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             self.report("Selecione pelo menos uma matriz válida.");
             return;
         }
-        let Ok(host) = self.address.text().parse() else {
-            self.report("Informe o endereço IPv4 da máquina.");
+        if paths.iter().any(|p| {
+            !p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("pes"))
+        }) {
+            self.report(
+                "A transferência Brother aceita apenas PES. PEC está disponível para visualização.",
+            );
+            return;
+        }
+        let Some(device) = self.device() else {
+            self.report("Cadastre e selecione uma máquina de destino.");
             return;
         };
         self.queue_action(move || {
-            result(Queue::open().and_then(|mut q| q.add_batch(host, &paths)))
+            result(Queue::open().and_then(|mut q| q.add_batch(device.host, &device.id, &paths)))
         });
     }
     fn send(&self) {
@@ -392,7 +692,7 @@ impl Ui {
         let dialog = adw::AlertDialog::new(
             Some("Enviar fila?"),
             Some(
-                "As matrizes pendentes serão enviadas às máquinas registradas na fila, na ordem de inclusão. O envio para se houver resultado incerto.",
+                "As matrizes pendentes serão enviadas às máquinas registradas na fila, na ordem da fila. O envio para se houver resultado incerto.",
             ),
         );
         dialog.add_response("cancel", "Cancelar");
@@ -412,19 +712,15 @@ impl Ui {
         self.machine.set_text("Consultando…");
         let ui = self.clone();
         work(
-            move || result(Brother::new(host).and_then(|m| m.info())),
-            move |out| {
-                if ui.address.text().as_str() != host.to_string() {
-                    return;
+            move || result(devices::verify(host)),
+            move |out| match out {
+                Ok(d) => {
+                    ui.report("Máquina identificada e cadastrada.");
+                    ui.reload_devices(Some(d.id));
                 }
-                match out {
-                    Ok(i) => ui
-                        .machine
-                        .set_text(&format!("{} · FW {}", i.name, i.version)),
-                    Err(e) => {
-                        ui.machine.set_text("Não conectado");
-                        ui.report(&e);
-                    }
+                Err(e) => {
+                    ui.machine.set_text("Não conectado");
+                    ui.report(&e);
                 }
             },
         );
@@ -447,14 +743,35 @@ impl Ui {
         );
     }
     fn choose(&self) {
-        let d = gtk::FileDialog::builder().title("Escolher pasta").build();
-        let ui = self.clone();
+        let fixed = self.fixed.is_active();
+        let d = gtk::FileDialog::builder()
+            .title(if fixed {
+                "Adicionar pasta à biblioteca"
+            } else {
+                "Escolher pasta"
+            })
+            .build();
+        let u = self.clone();
         d.select_folder(Some(&self.window), gio::Cancellable::NONE, move |out| {
             if let Ok(file) = out
                 && let Some(path) = file.path()
             {
-                ui.files.set_active(true);
-                ui.navigate(Source::Files(path));
+                if fixed {
+                    let dest = path.clone();
+                    let u = u.clone();
+                    u.report("Indexando biblioteca…");
+                    work(
+                        move || result(Library::open().and_then(|mut db| db.scan(&path))),
+                        move |r| match r {
+                            Ok(_) => {
+                                u.navigate(Source::Fixed(Some(dest.canonicalize().unwrap_or(dest))))
+                            }
+                            Err(e) => u.report(&e),
+                        },
+                    );
+                } else {
+                    u.navigate(Source::Files(path));
+                }
             }
         });
     }
@@ -512,8 +829,18 @@ fn build(app: &adw::Application) {
         address.set_text(&ip);
     }
     sidebar.append(&address);
-    let connect = gtk::Button::with_label("Verificar conexão");
+    let connect = gtk::Button::with_label("Cadastrar / verificar IP");
     sidebar.append(&connect);
+    let device_picker = gtk::DropDown::new(Some(gtk::StringList::new(&[])), gtk::Expression::NONE);
+    device_picker.set_hexpand(true);
+    sidebar.append(&device_picker);
+    let device_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let discover = gtk::Button::with_label("Descobrir");
+    discover.set_hexpand(true);
+    device_actions.append(&discover);
+    let forget = icon("list-remove-symbolic", "Esquecer máquina");
+    device_actions.append(&forget);
+    sidebar.append(&device_actions);
     let machine = label("Não verificada", "dim-label");
     machine.set_wrap(true);
     sidebar.append(&machine);
@@ -528,6 +855,10 @@ fn build(app: &adw::Application) {
     let heading = label("Biblioteca", "title-2");
     heading.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
     content.append(&heading);
+    let pathbar = gtk::Entry::builder()
+        .placeholder_text("Caminho da pasta")
+        .build();
+    content.append(&pathbar);
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Pesquisar matrizes")
         .hexpand(true)
@@ -539,6 +870,19 @@ fn build(app: &adw::Application) {
     toolbar.append(&count);
     let refresh = icon("view-refresh-symbolic", "Atualizar pasta");
     toolbar.append(&refresh);
+    let sort = gtk::DropDown::from_strings(&["Nome", "Pontos", "Cores", "Dimensões"]);
+    sort.set_tooltip_text(Some("Ordenar matrizes"));
+    toolbar.append(&sort);
+    let size = gtk::Scale::with_range(gtk::Orientation::Horizontal, 88., 220., 22.);
+    size.set_value(124.);
+    size.set_width_request(88);
+    size.set_draw_value(false);
+    size.set_tooltip_text(Some("Tamanho das miniaturas"));
+    toolbar.append(&size);
+    let select_all = icon("edit-select-all-symbolic", "Selecionar todas as matrizes");
+    toolbar.append(&select_all);
+    let add_selected = gtk::Button::with_label("↓ Adicionar à fila");
+    toolbar.append(&add_selected);
     let grid_button = gtk::ToggleButton::builder()
         .icon_name("view-grid-symbolic")
         .active(true)
@@ -574,19 +918,32 @@ fn build(app: &adw::Application) {
     let title = label("Fila de transferências", "title-4");
     title.set_hexpand(true);
     controls.append(&title);
+    let up = icon("go-previous-symbolic", "Mover seleção para o início");
+    let down = icon("go-next-symbolic", "Mover seleção para o fim");
+    let remove_selected = icon("edit-delete-symbolic", "Remover seleção da fila");
+    controls.append(&up);
+    controls.append(&down);
+    controls.append(&remove_selected);
     let reload = icon("view-refresh-symbolic", "Atualizar fila");
     controls.append(&reload);
     let send = gtk::Button::with_label("Enviar fila");
     send.add_css_class("suggested-action");
     controls.append(&send);
     queue.append(&controls);
-    let tray = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let tray = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::Multiple)
+        .min_children_per_line(1)
+        .max_children_per_line(12)
+        .column_spacing(6)
+        .homogeneous(true)
+        .activate_on_single_click(false)
+        .build();
     tray.set_valign(gtk::Align::Start);
     queue.append(
         &gtk::ScrolledWindow::builder()
             .child(&tray)
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
-            .vscrollbar_policy(gtk::PolicyType::Never)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
             .vexpand(true)
             .build(),
     );
@@ -637,6 +994,11 @@ fn build(app: &adw::Application) {
             generation: 0,
             busy: false,
             list: false,
+            thumbnail: 124,
+            sort: 0,
+            jobs: vec![],
+            devices: vec![],
+            last_folder: start.clone(),
         })),
         folders,
         grid,
@@ -644,8 +1006,11 @@ fn build(app: &adw::Application) {
         heading,
         status,
         address,
+        device_picker,
+        pathbar,
         machine,
         tray,
+        queue_title: title,
         count,
         add,
         send,
@@ -662,7 +1027,88 @@ fn build(app: &adw::Application) {
             $widget.connect_clicked(move |_| u.$method());
         }};
     }
+    let drop = gtk::DropTarget::new(String::static_type(), gdk::DragAction::COPY);
+    {
+        let u = ui.clone();
+        drop.connect_drop(move |_, value, _, _| {
+            if let Ok(text) = value.get::<String>()
+                && let Ok(paths) = serde_json::from_str::<Vec<PathBuf>>(&text)
+                && !paths.is_empty()
+                && paths.iter().all(|p| p.is_absolute())
+            {
+                u.enqueue_paths(paths);
+                true
+            } else {
+                false
+            }
+        });
+    }
+    ui.tray.add_controller(drop);
+    {
+        let u = ui.clone();
+        ui.grid.connect_child_activated(move |_, child| {
+            let path = {
+                let state = u.state.borrow();
+                state
+                    .shown
+                    .get(child.index() as usize)
+                    .and_then(|&i| state.entries.get(i))
+                    .filter(|e| e.error.is_none())
+                    .map(|e| e.path.clone())
+            };
+            if let Some(path) = path {
+                u.enqueue_paths(vec![path]);
+            }
+        });
+    }
+    {
+        let u = ui.clone();
+        sort.connect_selected_notify(move |s| {
+            u.state.borrow_mut().sort = s.selected();
+            u.render();
+        });
+    }
+    {
+        let u = ui.clone();
+        size.connect_value_changed(move |s| {
+            u.state.borrow_mut().thumbnail = s.value() as i32;
+            u.render();
+        });
+    }
     on!(ui.add, enqueue);
+    on!(add_selected, enqueue);
+    on!(discover, discover);
+    on!(forget, forget_device);
+    on!(remove_selected, remove_selected);
+    {
+        let u = ui.clone();
+        up.connect_clicked(move |_| u.move_selected(-1));
+    }
+    {
+        let u = ui.clone();
+        down.connect_clicked(move |_| u.move_selected(1));
+    }
+    {
+        let u = ui.clone();
+        select_all.connect_clicked(move |_| u.grid.select_all());
+    }
+    {
+        let u = ui.clone();
+        ui.pathbar.connect_activate(move |e| {
+            let p = PathBuf::from(e.text().as_str());
+            if p.is_absolute() && p.is_dir() {
+                u.navigate(Source::Files(p));
+            } else {
+                u.report("Informe um caminho absoluto de pasta válido.");
+            }
+        });
+    }
+    {
+        let u = ui.clone();
+        ui.device_picker
+            .connect_selected_notify(move |_| u.device_changed());
+    }
+
     on!(ui.send, send);
     on!(ui.choose, choose);
     on!(ui.pin, pin);
@@ -704,6 +1150,25 @@ fn build(app: &adw::Application) {
                         },
                     );
                 }
+                Source::Fixed(None) => {
+                    let ui = u.clone();
+                    ui.report("Atualizando bibliotecas…");
+                    work(
+                        move || {
+                            result((|| {
+                                let mut db = Library::open()?;
+                                for p in db.roots()? {
+                                    db.scan(&p)?;
+                                }
+                                Ok(())
+                            })())
+                        },
+                        move |r| match r {
+                            Ok(()) => ui.navigate(Source::Fixed(None)),
+                            Err(e) => ui.report(&e),
+                        },
+                    );
+                }
                 _ => u.navigate(s),
             }
         });
@@ -712,7 +1177,8 @@ fn build(app: &adw::Application) {
         let u = ui.clone();
         ui.files.connect_toggled(move |b| {
             if b.is_active() {
-                u.navigate(Source::Files(start.clone()));
+                let path = u.state.borrow().last_folder.clone();
+                u.navigate(Source::Files(path));
             }
         });
     }
@@ -743,6 +1209,7 @@ fn build(app: &adw::Application) {
     let start = ui.state.borrow().source.clone();
     ui.navigate(start);
     ui.reload_queue();
+    ui.reload_devices(None);
     window.present();
 }
 

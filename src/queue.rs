@@ -20,9 +20,12 @@ pub fn views() -> Result<Vec<JobView>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
+    if let Ok(queue) = Queue::open() {
+        drop(queue);
+    }
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(std::time::Duration::from_secs(2))?;
-    let mut stmt = db.prepare("SELECT id,name,host,state,pes FROM jobs ORDER BY id")?;
+    let mut stmt = db.prepare("SELECT id,name,host,state,pes FROM jobs ORDER BY position,id")?;
     let rows = stmt.query_map([], |r| {
         let pes: Vec<u8> = r.get(4)?;
         Ok(JobView {
@@ -76,35 +79,83 @@ impl Queue {
         insert(&self.db, &host.to_string(), &machine_id, &name, &pes)
     }
 
-    pub fn add_batch(&mut self, host: Ipv4Addr, paths: &[std::path::PathBuf]) -> Result<()> {
+    pub fn add_batch(
+        &mut self,
+        host: Ipv4Addr,
+        machine_id: &str,
+        paths: &[std::path::PathBuf],
+    ) -> Result<()> {
         let designs = paths
             .iter()
             .map(|p| read_pes(p))
             .collect::<Result<Vec<_>>>()?;
-        let machine_id = Brother::new(host)?
-            .info()?
-            .machine_id
-            .filter(|id| !id.is_empty())
-            .ok_or("Machine did not report a stable ID")?;
+        Brother::new(host)?;
+        if machine_id.is_empty() {
+            return Err("Choose a verified machine".into());
+        }
         let tx = self.db.transaction()?;
         for (name, pes) in designs {
-            insert(&tx, &host.to_string(), &machine_id, &name, &pes)?;
+            insert(&tx, &host.to_string(), machine_id, &name, &pes)?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    pub fn remove(&self, id: i64) -> Result<()> {
-        if self.db.execute("DELETE FROM jobs WHERE id=?1 AND state IN ('pending','failed','confirmed','operator-confirmed')",[id])?!=1 {
-            return Err("Resolve uncertain deliveries before removing them".into());
+    pub fn remove_many(&mut self, ids: &[i64]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for id in ids {
+            if tx.execute("DELETE FROM jobs WHERE id=?1 AND state IN ('pending','failed','confirmed','operator-confirmed')",[id])?!=1{
+                return Err("Resolve uncertain deliveries before removing them".into());
+            }
         }
+        tx.commit()?;
         Ok(())
     }
 
+    pub fn remove(&mut self, id: i64) -> Result<()> {
+        self.remove_many(&[id])
+    }
+
+    pub fn reorder(&mut self, ids: &[i64], direction: i32) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let (positions, mut order): (Vec<i64>, Vec<i64>) = {
+            let mut stmt = tx.prepare(
+                "SELECT position,id FROM jobs WHERE state='pending' ORDER BY position,id",
+            )?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            rows.into_iter().unzip()
+        };
+        if ids.iter().any(|id| !order.contains(id)) {
+            return Err("Only pending jobs can be reordered".into());
+        }
+        if direction < 0 {
+            for i in 1..order.len() {
+                if ids.contains(&order[i]) && !ids.contains(&order[i - 1]) {
+                    order.swap(i, i - 1);
+                }
+            }
+        } else {
+            for i in (0..order.len().saturating_sub(1)).rev() {
+                if ids.contains(&order[i]) && !ids.contains(&order[i + 1]) {
+                    order.swap(i, i + 1);
+                }
+            }
+        }
+        for (position, id) in positions.into_iter().zip(order.iter()) {
+            tx.execute(
+                "UPDATE jobs SET position=?1 WHERE id=?2",
+                params![position, id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
     pub fn list(&self) -> Result<()> {
-        let mut stmt = self
-            .db
-            .prepare("SELECT id, host, name, length(pes), state, detail FROM jobs ORDER BY id")?;
+        let mut stmt = self.db.prepare(
+            "SELECT id, host, name, length(pes), state, detail FROM jobs ORDER BY position,id",
+        )?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let (id, host, name, size, state, detail): (i64, String, String, i64, String, String) = (
@@ -132,7 +183,7 @@ impl Queue {
                 None => self
                     .db
                     .query_row(
-                        "SELECT id FROM jobs WHERE state='pending' ORDER BY id LIMIT 1",
+                        "SELECT id FROM jobs WHERE state='pending' ORDER BY position,id LIMIT 1",
                         [],
                         |row| row.get(0),
                     )
@@ -168,12 +219,20 @@ fn initialize(db: &Connection) -> Result<()> {
             detail TEXT NOT NULL DEFAULT ''
         );
         UPDATE jobs SET state='uncertain', detail='Interrupted before delivery was recorded' WHERE state='sending';")?;
+    let has_position: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='position')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_position {
+        db.execute_batch("BEGIN; ALTER TABLE jobs ADD COLUMN position INTEGER NOT NULL DEFAULT 0; UPDATE jobs SET position=id; COMMIT;")?;
+    }
     Ok(())
 }
 
 fn insert(db: &Connection, host: &str, machine_id: &str, name: &str, pes: &[u8]) -> Result<i64> {
     db.execute(
-        "INSERT INTO jobs(host,machine_id,name,pes,state) VALUES (?1,?2,?3,?4,'pending')",
+        "INSERT INTO jobs(host,machine_id,name,pes,state,position) VALUES (?1,?2,?3,?4,'pending',(SELECT COALESCE(MAX(position),0)+1 FROM jobs))",
         params![host, machine_id, name, pes],
     )?;
     Ok(db.last_insert_rowid())
@@ -255,6 +314,55 @@ mod tests {
     fn state(db: &Connection, id: i64) -> String {
         db.query_row("SELECT state FROM jobs WHERE id=?1", [id], |row| row.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn queue_order_and_atomic_removal() {
+        let db = database();
+        let a = insert(&db, "10.42.1.24", "machine", "a.pes", b"a").unwrap();
+        let b = insert(&db, "10.42.1.24", "machine", "b.pes", b"b").unwrap();
+        let c = insert(&db, "10.42.1.24", "machine", "c.pes", b"c").unwrap();
+        let lock = std::fs::File::open("/dev/null").unwrap();
+        let mut q = Queue { db, _lock: lock };
+        q.reorder(&[b, c], -1).unwrap();
+        let order = |q: &Queue| {
+            let mut stmt =
+                q.db.prepare("SELECT id FROM jobs ORDER BY position,id")
+                    .unwrap();
+            stmt.query_map([], |r| r.get::<_, i64>(0))
+                .unwrap()
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(order(&q), vec![b, c, a]);
+        q.reorder(&[b, c], 1).unwrap();
+        assert_eq!(order(&q), vec![a, b, c]);
+        q.db.execute("UPDATE jobs SET state='uncertain' WHERE id=?1", [c])
+            .unwrap();
+        assert!(q.remove_many(&[a, c]).is_err());
+        assert_eq!(order(&q), vec![a, b, c]);
+        assert!(q.reorder(&[c], -1).is_err());
+        q.remove_many(&[a, b]).unwrap();
+        assert_eq!(order(&q), vec![c]);
+    }
+
+    #[test]
+    fn old_queue_migrates_without_losing_order() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE jobs(id INTEGER PRIMARY KEY,host TEXT,name TEXT,machine_id TEXT,pes BLOB,state TEXT,detail TEXT); INSERT INTO jobs VALUES(4,'a','a','a',X'00','pending','');").unwrap();
+        initialize(&db).unwrap();
+        assert_eq!(
+            db.query_row("SELECT position FROM jobs WHERE id=4", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            4
+        );
+        initialize(&db).unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM jobs", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
     }
 
     #[test]

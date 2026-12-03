@@ -1,4 +1,5 @@
 mod brother;
+mod devices;
 mod discovery;
 mod library;
 mod pec;
@@ -27,6 +28,25 @@ fn data_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "devices") {
+        match &args[1..] {
+            [cmd] if cmd == "list" => {
+                for d in devices::list()? {
+                    println!("{}\t{}", d.name, d.host);
+                }
+            }
+            [cmd, host] if cmd == "add" => {
+                let d = devices::verify(host.parse()?)?;
+                devices::select(&d.id)?;
+                println!("Registered {} ({})", d.name, d.host);
+            }
+            [cmd] if cmd == "discover" => {
+                println!("{} compatible machines found", devices::discover_local()?)
+            }
+            _ => return Err("Usage: stitchhub devices list | add <IP> | discover".into()),
+        }
+        return Ok(());
+    }
     if let [command, file, rest @ ..] = args.as_slice()
         && command == "inspect"
     {

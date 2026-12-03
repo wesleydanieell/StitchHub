@@ -136,6 +136,15 @@ impl Library {
             .collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
+    pub fn forget(&mut self, root: &Path) -> Result<()> {
+        let key = utf8(root)?;
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM designs WHERE root=?1", [key])?;
+        tx.execute("DELETE FROM roots WHERE path=?1", [key])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn entries(&self, root: Option<&Path>) -> Result<Vec<Entry>> {
         let root = root.map(utf8).transpose()?;
         let mut stmt=self.db.prepare("SELECT root,path,width,height,stitches,colors,preview,error FROM designs WHERE ?1 IS NULL OR root=?1 ORDER BY path")?;
