@@ -33,8 +33,9 @@ a lost reply may mean that the machine already stored the design.
 - Hardware: Brother BP1530L (model 56, firmware 1.73, 160 x 260 mm,
   PEDXML v1). On 2026-12-03, GET /info returned valid JSON using
   curl with TLS 1.2 and DEFAULT:@SECLEVEL=1. Subsequent CLI requests
-  timed out; ping received 1 of 4 replies. Storage is not verified.
-  No files were uploaded or deleted.
-- Next: diagnose intermittent connectivity, verify the Rust CLI and storage
-  on hardware, implement explicit discovery,
-  then validated PES transfer with uncertain-delivery handling.
+  timed out; ping received 1 of 4 replies. After adding read retries,
+  the Rust CLI status command recovered from a 15s timeout and returned
+  4,194,304 of 4,194,304 bytes free, with no files listed. No files were
+  uploaded or deleted.
+- Next: implement validated PES transfer with uncertain-delivery handling,
+  then explicit discovery. Wi-Fi remains intermittent.
