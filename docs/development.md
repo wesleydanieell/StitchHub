@@ -290,7 +290,8 @@ machine before manually permitting a retry in the queue.
   rotate the original file. Keep strict upload preflight unchanged.
 - [x] Persist reported model code and associate the observed BP1530L profile.
 - [ ] Expand hoop profiles to more machine models based on documented compatibility.
-- [ ] Refine existing format readers, library watching and large-catalog virtualization.
+- [x] Periodic automatic monitoring of registered libraries.
+- [ ] Refine existing format readers and large-catalog virtualization.
 - PXF remains catalog-only; decoding and conversion are intentionally out of scope.
 - [ ] Package, audit and test for public release.
 
@@ -581,3 +582,35 @@ not be completed reliably with automated desktop interaction, so the
 final GUI result window still needs manual verification. No uploads
 were initiated. Physical-machine acceptance remains a prerequisite
 for automatic conversion-to-queue integration. PXF remains out of scope.
+
+## Automatic library monitoring
+
+Registered library roots are checked in a background worker every 15
+seconds while the desktop window is open, unless disabled in preferences
+or a queue operation/manual index is active. A metadata comparison uses
+relative paths, size, modification time and decoder version; unchanged
+libraries do not decode files or write catalog rows. Changed roots use
+the existing staged, transactional incremental scanner. Inaccessible
+roots retain their last valid catalog and are retried. A root replaced
+by a symlink to a different canonical path is rejected.
+
+The current library view refreshes without navigating away, preserves
+the search and valid selected paths, and updates the inspector using the
+file revision even when its metadata is unchanged. The tree is rebuilt
+when a catalog change occurs; manually expanded branches outside the
+current path may collapse. The monitor covers registered libraries, not
+arbitrary explorer folders, and detects embroidery-file changes rather
+than empty directory changes alone. Metadata polling is not an inotify
+watcher and still traverses library directories; very large catalogs
+and files changed without altering their metadata remain limitations.
+An unavailable filesystem that appears as an accessible empty mount
+directory is not distinguishable from a genuinely empty directory.
+
+72 tests passed, Clippy and build clean. In an isolated GTK session,
+a newly added file in a nested directory appeared automatically,
+removal disappeared automatically, and an externally edited selected
+design updated the inspector from 8 to 3 stitches. Selection was
+retained across addition and removal. The regression test also verified
+that unavailable roots do not erase the catalog. No source files or
+queue records from the real library were modified. Next: file
+management, navigation state and large-library performance.

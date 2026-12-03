@@ -10,7 +10,7 @@ require further verification.
 
 ## Features
 
-- Browse local embroidery files and register indexed design libraries.
+- Browse local embroidery files and register indexed design libraries with automatic change detection.
 - Preview PES/PEC, DST, JEF, EXP and VP3 stitch geometry, dimensions, stitch counts and color blocks,
   including embedded RGB thread charts where supported.
 - Inspect selections, compare BP1530L hoop presets and simulate stitch sequences.
@@ -70,7 +70,8 @@ confirmation in the GUI; uncertain deliveries must be reviewed before retrying.
 - [x] Experimental offline PES export with exact internal round-trip validation
 - [x] Batch PES export with per-file outcomes and collision protection
 - [ ] Validate converted PES on hardware and add transfer integration
-- [ ] Improve library file monitoring and performance
+- [x] Background monitoring of registered libraries
+- [ ] Improve large-library performance and file management
 - [ ] Audit transport security, architecture and accessibility
 - [ ] Package and publish Linux releases
 
