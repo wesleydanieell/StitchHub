@@ -5,6 +5,7 @@ mod hoops;
 mod library;
 mod pec;
 mod queue;
+mod timing;
 mod ui;
 
 use brother::Brother;

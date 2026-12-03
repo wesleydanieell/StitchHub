@@ -20,6 +20,9 @@ struct State {
     last_recovery: HashMap<String, std::time::Instant>,
 }
 
+type ProfileSignature = Vec<(String, Option<crate::timing::Timing>, bool)>;
+type ChangeCallback = Rc<RefCell<Option<Box<dyn Fn()>>>>;
+
 #[derive(Clone)]
 pub(super) struct MachinePanel {
     pub widget: gtk::Button,
@@ -32,6 +35,8 @@ pub(super) struct MachinePanel {
     spinner: gtk::Spinner,
     state: Rc<RefCell<State>>,
     window: glib::WeakRef<adw::ApplicationWindow>,
+    changed: ChangeCallback,
+    last_profiles: Rc<RefCell<ProfileSignature>>,
 }
 
 impl MachinePanel {
@@ -81,6 +86,8 @@ impl MachinePanel {
             spinner,
             state: Rc::new(RefCell::new(State::default())),
             window: window.downgrade(),
+            changed: Rc::new(RefCell::new(None)),
+            last_profiles: Rc::new(RefCell::new(vec![])),
         };
         let p = panel.clone();
         panel.widget.connect_clicked(move |_| p.open());
@@ -105,6 +112,31 @@ impl MachinePanel {
             .iter()
             .find(|d| &d.id == id && state.active.contains(id))
             .cloned()
+    }
+
+    pub(super) fn on_profiles_changed(&self, callback: impl Fn() + 'static) {
+        *self.changed.borrow_mut() = Some(Box::new(callback));
+    }
+    fn notify_profiles(&self) {
+        let state = self.state.borrow();
+        let signature = state
+            .devices
+            .iter()
+            .map(|d| {
+                (
+                    d.id.clone(),
+                    d.timing,
+                    state.selected.as_ref() == Some(&d.id),
+                )
+            })
+            .collect::<Vec<_>>();
+        drop(state);
+        if *self.last_profiles.borrow() != signature {
+            *self.last_profiles.borrow_mut() = signature;
+            if let Some(callback) = self.changed.borrow().as_ref() {
+                callback();
+            }
+        }
     }
 
     fn reload(&self, check: bool) {
@@ -187,6 +219,7 @@ impl MachinePanel {
             self.indicator.set_visible(false);
             self.image.set_icon_name(Some("network-offline-symbolic"));
         }
+        self.notify_profiles();
     }
 
     fn mark_verified(&self, devices: &[Device]) {
@@ -525,6 +558,15 @@ impl Manager {
             ),
             "caption",
         ));
+        let estimate = label(
+            &d.timing.map_or_else(
+                || "Estimativa não configurada".into(),
+                |p| format!("{} ppm · {} s/troca", p.ppm, p.change_seconds),
+            ),
+            "caption",
+        );
+        estimate.set_wrap(true);
+        text.append(&estimate);
         row.append(&text);
         let actions = gtk::Box::new(gtk::Orientation::Vertical, 4);
         actions.set_valign(gtk::Align::Center);
@@ -593,6 +635,11 @@ impl Manager {
             actions.append(&check);
         }
 
+        let timing = gtk::Button::with_label("Estimativa");
+        let m = self.clone();
+        let device = d.clone();
+        timing.connect_clicked(move |_| m.configure_timing(&device));
+        actions.append(&timing);
         let secondary = gtk::Button::with_label(if enabled { "Desconectar" } else { "Esquecer" });
         let m = self.clone();
         let id = d.id.clone();
@@ -610,6 +657,45 @@ impl Manager {
         row.append(&actions);
         self.list.append(&row);
     }
+    fn configure_timing(&self, device: &Device) {
+        let dialog = adw::AlertDialog::new(
+            Some("Tempo estimado de bordado"),
+            Some(
+                "Configure a velocidade efetiva média da máquina e a duração de uma troca de linha. A referência inicial é 600 ppm e 30 segundos, não uma medição.",
+            ),
+        );
+        let form = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let profile = device.timing.unwrap_or(crate::timing::Timing::REFERENCE);
+        let speed = gtk::SpinButton::with_range(1., 5000., 25.);
+        speed.set_value(f64::from(profile.ppm));
+        let change = gtk::SpinButton::with_range(0., 3600., 5.);
+        change.set_value(f64::from(profile.change_seconds));
+        form.append(&label("Pontos por minuto (média)", "dim-label"));
+        form.append(&speed);
+        form.append(&label("Segundos por troca de linha", "dim-label"));
+        form.append(&change);
+        dialog.set_extra_child(Some(&form));
+        dialog.add_response("cancel", "Cancelar");
+        dialog.add_response("disable", "Desativar");
+        dialog.add_response("save", "Salvar");
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+        dialog.set_close_response("cancel");
+        let m = self.clone();
+        let id = device.id.clone();
+        dialog.connect_response(None, move |_, response| {
+            if !matches!(response, "save" | "disable") {
+                return;
+            }
+            let profile = (response == "save").then(|| crate::timing::Timing {
+                ppm: speed.value_as_int() as u32,
+                change_seconds: change.value_as_int() as u32,
+            });
+            let id = id.clone();
+            m.change(move || result(devices::set_timing(&id, profile)));
+        });
+        dialog.present(Some(&self.list));
+    }
+
     fn change(&self, task: impl FnOnce() -> super::Outcome<()> + Send + 'static) {
         self.busy(true);
         let m = self.clone();

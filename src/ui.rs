@@ -959,6 +959,17 @@ impl Ui {
                 .job_indicators
                 .insert(job.id, (image, status_label));
             card.append(&status_row);
+            if let (Some(p), Some((_, _, stitches, blocks))) = (job.timing, job.metadata) {
+                let time = label(
+                    &format!(
+                        "~{} de bordado",
+                        crate::timing::duration(p.estimate(stitches, blocks))
+                    ),
+                    "caption",
+                );
+                time.set_tooltip_text(Some("Estimativa de costura, não de transferência"));
+                card.append(&time);
+            }
             card.set_tooltip_text(Some(&format!("Destino: {}\n{}", job.host, job.detail)));
             card.set_widget_name(&format!("job-{}", job.id));
             if job.state == "pending" {
@@ -2043,6 +2054,18 @@ fn build(app: &adw::Application) {
             glib::idle_add_local_once(move || u.sync_inspector());
         });
         widget.add_controller(click);
+    }
+    {
+        let u = ui.clone();
+        ui.machines.on_profiles_changed(move || {
+            let u = u.clone();
+            glib::idle_add_local_once(move || {
+                u.sync_inspector();
+                if !u.state.borrow().busy {
+                    u.reload_queue();
+                }
+            });
+        });
     }
     on!(ui.send, send);
     on!(stop_batch, stop_batch);

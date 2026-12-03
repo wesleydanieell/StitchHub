@@ -12,6 +12,7 @@ pub struct JobView {
     pub id: i64,
     pub name: String,
     pub host: String,
+    pub timing: Option<crate::timing::Timing>,
     pub state: String,
     pub detail: String,
     pub preview: Option<String>,
@@ -28,12 +29,20 @@ pub fn views() -> Result<Vec<JobView>> {
     }
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(std::time::Duration::from_secs(2))?;
-    let mut stmt =
-        db.prepare("SELECT id,name,host,state,pes,detail FROM jobs ORDER BY position,id")?;
+    let devices = crate::devices::list()?;
+    let mut stmt = db.prepare(
+        "SELECT id,name,host,state,pes,detail,machine_id FROM jobs ORDER BY position,id",
+    )?;
     let rows = stmt.query_map([], |r| {
         let pes: Vec<u8> = r.get(4)?;
         let design = crate::pec::decode(&pes).ok();
+        let machine_id: String = r.get(6)?;
+        let timing = devices
+            .iter()
+            .find(|d| d.id == machine_id)
+            .and_then(|d| d.timing);
         Ok(JobView {
+            timing,
             id: r.get(0)?,
             name: r.get(1)?,
             host: r.get(2)?,

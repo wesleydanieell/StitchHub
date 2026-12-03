@@ -21,6 +21,7 @@ pub(super) struct SelectionItem {
     metadata: Option<(u32, u32, usize, usize)>,
     job: Option<(i64, String, String)>,
     invalid: bool,
+    timing: Option<crate::timing::Timing>,
 }
 
 impl SelectionItem {
@@ -28,6 +29,7 @@ impl SelectionItem {
         Self {
             path: job.name.clone().into(),
             metadata: job.metadata,
+            timing: job.timing,
             invalid: job.metadata.is_none(),
             job: Some((job.id, job.host.clone(), job.state.clone())),
         }
@@ -57,6 +59,17 @@ impl SelectionItem {
         self.job
             .as_ref()
             .map(|(_, host, state)| format!("{} · {}", host, super::job_status(state)))
+    }
+
+    fn estimated_seconds(&self) -> Option<u64> {
+        let (_, _, stitches, blocks) = self.metadata?;
+        Some(self.timing?.estimate(stitches, blocks))
+    }
+    fn timing_label(&self) -> String {
+        self.estimated_seconds().map_or_else(
+            || "Tempo estimado: indisponível".into(),
+            |s| format!("Bordado: ~{}", crate::timing::duration(s)),
+        )
     }
 
     fn format(&self) -> String {
@@ -442,6 +455,23 @@ impl Inspector {
             hint.set_wrap(true);
             overview.append(&hint);
         }
+        let estimated = items
+            .iter()
+            .filter_map(SelectionItem::estimated_seconds)
+            .collect::<Vec<_>>();
+        if !estimated.is_empty() {
+            let text = label(
+                &format!(
+                    "Bordado: ~{} · {} de {} matrizes",
+                    crate::timing::duration(estimated.iter().copied().sum()),
+                    estimated.len(),
+                    items.len()
+                ),
+                "heading",
+            );
+            text.set_wrap(true);
+            overview.append(&text);
+        }
         page.append(&overview);
         page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         page.append(&label("Documentos · BP1530L", "heading"));
@@ -491,6 +521,7 @@ impl Inspector {
             let detail = label(&detail, "dim-label");
             detail.set_wrap(true);
             body.append(&detail);
+            body.append(&label(&item.timing_label(), "caption"));
             if let Some(source) = item.source_label() {
                 let text = label(&source, "caption");
                 text.set_wrap(true);
@@ -605,6 +636,7 @@ impl PreviewState {
         }
         let panel = self.clone();
         let simulation_item = item.clone();
+        let timing = item.timing;
         let preview = preview.clone();
         let loading = label("Carregando matriz…", "dim-label");
         preview.append(&loading);
@@ -729,6 +761,27 @@ impl PreviewState {
                             &format!("{stitches} pontos · {colors} cores"),
                             "dim-label",
                         ));
+                        let time = label(
+                            &timing.map_or_else(
+                                || "Tempo estimado: configure a máquina de destino".into(),
+                                |p| {
+                                    format!(
+                                        "Bordado: ~{}",
+                                        crate::timing::duration(p.estimate(stitches, colors))
+                                    )
+                                },
+                            ),
+                            "heading",
+                        );
+                        time.set_wrap(true);
+                        time.set_tooltip_text(Some("Estimativa pela velocidade média e trocas de linha configuradas. Não inclui preparação, pausas ou variações de movimento."));
+                        preview.append(&time);
+                        if let Some(p) = timing {
+                            preview.append(&label(
+                                &format!("{} ppm · {} s/troca", p.ppm, p.change_seconds),
+                                "caption",
+                            ));
+                        }
                         preview.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
                         let expander = gtk::Expander::new(Some("Comparar todos os bastidores"));
                         let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -791,6 +844,7 @@ impl Ui {
                             .as_ref()
                             .map(|_| (e.width.into(), e.height.into(), e.stitches, e.colors)),
                         job: None,
+                        timing: self.machines.selected().and_then(|d| d.timing),
                         invalid: e.error.is_some(),
                     })
                     .collect()
@@ -831,6 +885,7 @@ mod tests {
             metadata: None,
             invalid: false,
             job: None,
+            timing: None,
         }
     }
     #[test]

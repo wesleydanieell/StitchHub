@@ -14,6 +14,7 @@ pub struct Device {
     pub firmware: String,
     pub width: u32,
     pub height: u32,
+    pub timing: Option<crate::timing::Timing>,
 }
 
 fn db() -> Result<Connection> {
@@ -26,6 +27,8 @@ fn db() -> Result<Connection> {
         ("firmware", "TEXT NOT NULL DEFAULT ''"),
         ("width", "INTEGER NOT NULL DEFAULT 0"),
         ("height", "INTEGER NOT NULL DEFAULT 0"),
+        ("speed_ppm", "INTEGER NOT NULL DEFAULT 0"),
+        ("change_seconds", "INTEGER NOT NULL DEFAULT 30"),
     ] {
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('devices') WHERE name=?1)",
@@ -53,19 +56,20 @@ fn remember(db: &Connection, host: Ipv4Addr, info: Info) -> Result<Device> {
     db.execute("INSERT INTO devices(id,name,host,firmware,width,height) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET name=excluded.name,host=excluded.host,firmware=excluded.firmware,width=excluded.width,height=excluded.height",
         params![id,info.name,host.to_string(),info.version,info.features.embwidth,info.features.embheight])?;
     Ok(Device {
-        id,
+        id: id.clone(),
         name: info.name,
         host,
         firmware: info.version,
         width: info.features.embwidth,
         height: info.features.embheight,
+        timing: read_timing(db, &id)?,
     })
 }
 
 pub fn list() -> Result<Vec<Device>> {
     let db = db()?;
     let mut stmt =
-        db.prepare("SELECT id,name,host,firmware,width,height FROM devices ORDER BY name,id")?;
+        db.prepare("SELECT id,name,host,firmware,width,height,speed_ppm,change_seconds FROM devices ORDER BY name,id")?;
     let mut rows = stmt.query([])?;
     let mut devices = vec![];
     while let Some(r) = rows.next()? {
@@ -76,9 +80,38 @@ pub fn list() -> Result<Vec<Device>> {
             firmware: r.get(3)?,
             width: r.get(4)?,
             height: r.get(5)?,
+            timing: timing(r.get(6)?, r.get(7)?),
         });
     }
     Ok(devices)
+}
+
+fn timing(ppm: u32, change_seconds: u32) -> Option<crate::timing::Timing> {
+    (ppm > 0).then_some(crate::timing::Timing {
+        ppm,
+        change_seconds,
+    })
+}
+fn read_timing(db: &Connection, id: &str) -> Result<Option<crate::timing::Timing>> {
+    Ok(db.query_row(
+        "SELECT speed_ppm,change_seconds FROM devices WHERE id=?1",
+        [id],
+        |r| Ok(timing(r.get(0)?, r.get(1)?)),
+    )?)
+}
+pub(crate) fn set_timing(id: &str, profile: Option<crate::timing::Timing>) -> Result<()> {
+    let (ppm, change) = profile.map_or((0, 30), |p| (p.ppm, p.change_seconds));
+    if ppm > 5000 || change > 3600 {
+        return Err("Invalid timing settings".into());
+    }
+    if db()?.execute(
+        "UPDATE devices SET speed_ppm=?1,change_seconds=?2 WHERE id=?3",
+        params![ppm, change, id],
+    )? != 1
+    {
+        return Err("Machine is no longer registered".into());
+    }
+    Ok(())
 }
 
 pub fn verify(host: Ipv4Addr) -> Result<Device> {
@@ -150,6 +183,7 @@ pub(crate) fn poll(device: &Device, recover: bool) -> Result<DeviceStatus> {
         firmware: info.version,
         width: info.features.embwidth,
         height: info.features.embheight,
+        timing: read_timing(&db, &device.id)?,
     };
     let storage = Brother::new(host)?.probe_storage(&device.id).ok().flatten();
     Ok(DeviceStatus { device, storage })
@@ -329,7 +363,7 @@ mod tests {
     #[test]
     fn identity_updates_address() {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT,host TEXT,firmware TEXT,width INTEGER,height INTEGER)")
+        db.execute_batch("CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT,host TEXT,firmware TEXT,width INTEGER,height INTEGER,speed_ppm INTEGER DEFAULT 0,change_seconds INTEGER DEFAULT 30)")
             .unwrap();
         let info = || {
             serde_json::from_str::<Info>(r#"{"model":56,"machine-id":"abc","name":"Brother","version":"1.73","apis":{"pedxml":{"version":1}},"features":{"embwidth":1600,"embheight":2600,"postsize":3000000}}"#).unwrap()
