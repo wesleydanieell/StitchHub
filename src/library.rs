@@ -1,0 +1,222 @@
+use crate::pec::Design;
+use rusqlite::{Connection, Transaction, params};
+use std::fs::{self, Metadata};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const DECODER_VERSION: i64 = 1;
+
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct Scan {
+    pub updated: usize,
+    pub unchanged: usize,
+    pub invalid: usize,
+    pub removed: usize,
+}
+
+pub struct Library {
+    db: Connection,
+}
+
+impl Library {
+    pub fn open() -> Result<Self> {
+        let directory = crate::data_dir()?;
+        Self::new(Connection::open(directory.join("library.sqlite3"))?)
+    }
+
+    fn new(db: Connection) -> Result<Self> {
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS designs (
+            root TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
+            modified INTEGER NOT NULL, nanos INTEGER NOT NULL, version INTEGER NOT NULL,
+            width INTEGER, height INTEGER, stitches INTEGER, colors INTEGER,
+            jumps INTEGER, trims INTEGER, preview TEXT, error TEXT,
+            PRIMARY KEY(root,path)
+        );
+        CREATE TEMP TABLE IF NOT EXISTS seen(path TEXT PRIMARY KEY);",
+        )?;
+        Ok(Self { db })
+    }
+
+    pub fn scan(&mut self, root: &Path) -> Result<Scan> {
+        let root = root.canonicalize()?;
+        if !root.is_dir() {
+            return Err("Library root must be a directory".into());
+        }
+        let key = utf8(&root)?;
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM seen", [])?;
+        let mut result = Scan::default();
+        let mut pending = vec![root.clone()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                let ty = entry.file_type()?;
+                if ty.is_dir() {
+                    pending.push(entry.path());
+                } else if ty.is_file() && supported(&entry.path()) {
+                    let path = entry.path();
+                    let relative = path.strip_prefix(&root)?;
+                    let name = utf8(relative)?;
+                    tx.execute("INSERT INTO seen VALUES (?1)", [name])?;
+                    index(&tx, key, name, &path, &entry.metadata()?, &mut result)?;
+                }
+            }
+        }
+        result.removed = tx.execute(
+            "DELETE FROM designs WHERE root=?1 AND path NOT IN (SELECT path FROM seen)",
+            [key],
+        )?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn list(&self, query: &str) -> Result<()> {
+        let mut stmt=self.db.prepare("SELECT root,path,size,width,height,stitches,colors,error
+            FROM designs WHERE instr(lower(path),lower(?1))>0 OR instr(lower(root),lower(?1))>0 OR ?1=''
+            ORDER BY root,path")?;
+        let mut rows = stmt.query([query])?;
+        while let Some(row) = rows.next()? {
+            let root: String = row.get(0)?;
+            let path: String = row.get(1)?;
+            let size: i64 = row.get(2)?;
+            let error: Option<String> = row.get(7)?;
+            if let Some(error) = error {
+                println!("{root}/{path}\t{size} bytes\tinvalid: {error}");
+            } else {
+                let width: i64 = row.get(3)?;
+                let height: i64 = row.get(4)?;
+                let stitches: i64 = row.get(5)?;
+                let colors: i64 = row.get(6)?;
+                println!(
+                    "{root}/{path}\t{:.1} × {:.1} mm\t{stitches} stitches\t{colors} blocks\t{size} bytes",
+                    width as f64 / 10.0,
+                    height as f64 / 10.0
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn utf8(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| "Non-UTF-8 library path is not supported".into())
+}
+
+fn supported(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pes") || e.eq_ignore_ascii_case("pec"))
+}
+
+fn signature(m: &Metadata) -> (i64, i64, i64) {
+    (m.len() as i64, m.mtime(), m.mtime_nsec())
+}
+
+fn index(
+    tx: &Transaction<'_>,
+    root: &str,
+    name: &str,
+    path: &Path,
+    metadata: &Metadata,
+    scan: &mut Scan,
+) -> Result<()> {
+    let (size, mtime, nanos) = signature(metadata);
+    let unchanged:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM designs WHERE root=?1 AND path=?2 AND size=?3 AND modified=?4 AND nanos=?5 AND version=?6)",
+        params![root,name,size,mtime,nanos,DECODER_VERSION],|row|row.get(0))?;
+    if unchanged {
+        scan.unchanged += 1;
+        return Ok(());
+    }
+    let decoded = Design::read(path);
+    if signature(&fs::symlink_metadata(path)?) != (size, mtime, nanos) {
+        return Err(format!("File changed during scan: {name}; retry").into());
+    }
+    tx.execute(
+        "DELETE FROM designs WHERE root=?1 AND path=?2",
+        params![root, name],
+    )?;
+    match decoded {
+        Ok(d) => {
+            tx.execute("INSERT INTO designs(root,path,size,modified,nanos,version,width,height,stitches,colors,jumps,trims,preview)
+                VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+                params![root,name,size,mtime,nanos,DECODER_VERSION,d.width,d.height,d.stitches as i64,d.colors as i64,d.jumps as i64,d.trims as i64,d.svg()])?;
+            scan.updated += 1;
+        }
+        Err(e) => {
+            tx.execute(
+                "INSERT INTO designs(root,path,size,modified,nanos,version,error)
+                VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                params![
+                    root,
+                    name,
+                    size,
+                    mtime,
+                    nanos,
+                    DECODER_VERSION,
+                    e.to_string()
+                ],
+            )?;
+            scan.invalid += 1;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn incremental_scan_and_removed_files() {
+        let temp =
+            std::env::temp_dir().join(format!("stitchhub-library-test-{}", std::process::id()));
+        fs::create_dir(&temp).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(temp.clone());
+        fs::create_dir(temp.join("sub")).unwrap();
+        fs::write(temp.join("sub/a.PES"), b"broken").unwrap();
+        fs::write(temp.join("ignored.txt"), b"ignored").unwrap();
+        std::os::unix::fs::symlink(&temp, temp.join("loop")).unwrap();
+        let mut lib = Library::new(Connection::open_in_memory().unwrap()).unwrap();
+        assert_eq!(
+            lib.scan(&temp).unwrap(),
+            Scan {
+                invalid: 1,
+                ..Scan::default()
+            }
+        );
+        assert_eq!(
+            lib.scan(&temp).unwrap(),
+            Scan {
+                unchanged: 1,
+                ..Scan::default()
+            }
+        );
+        fs::write(temp.join("sub/a.PES"), b"broken changed").unwrap();
+        assert_eq!(
+            lib.scan(&temp).unwrap(),
+            Scan {
+                invalid: 1,
+                ..Scan::default()
+            }
+        );
+        fs::remove_file(temp.join("sub/a.PES")).unwrap();
+        assert_eq!(
+            lib.scan(&temp).unwrap(),
+            Scan {
+                removed: 1,
+                ..Scan::default()
+            }
+        );
+    }
+}

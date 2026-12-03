@@ -2,8 +2,8 @@ use crate::brother::{Brother, Delivery, read_pes};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::fs::{File, OpenOptions};
 use std::net::Ipv4Addr;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -21,18 +21,7 @@ struct Job {
 
 impl Queue {
     pub fn open() -> Result<Self> {
-        let root = std::env::var_os("XDG_DATA_HOME")
-            .filter(|path| Path::new(path).is_absolute())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-            })
-            .ok_or("No application data directory")?
-            .join("stitchhub");
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&root)?;
+        let root = crate::data_dir()?;
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)

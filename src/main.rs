@@ -1,12 +1,28 @@
 mod brother;
 mod discovery;
+mod library;
 mod pec;
 mod queue;
 
 use brother::Brother;
 use queue::Queue;
-use std::path::Path;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+fn data_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let root = std::env::var_os("XDG_DATA_HOME")
+        .filter(|path| Path::new(path).is_absolute())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .ok_or("No application data directory")?
+        .join("stitchhub");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&root)?;
+    Ok(root)
+}
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -34,7 +50,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .write_all(design.svg().as_bytes())?;
             }
             _ => {
-                return Err("Usage: stitchhub inspect <file.pes|file.pec> [new-preview.svg]".into());
+                return Err(
+                    "Usage: stitchhub inspect <file.pes|file.pec> [new-preview.svg]".into(),
+                );
+            }
+        }
+        return Ok(());
+    }
+    if args.first().is_some_and(|arg| arg == "library") {
+        let mut library = library::Library::open()?;
+        match &args[1..] {
+            [command, root] if command == "scan" => {
+                let result = library.scan(Path::new(root))?;
+                println!(
+                    "{} updated, {} unchanged, {} invalid, {} removed",
+                    result.updated, result.unchanged, result.invalid, result.removed
+                );
+            }
+            [command] if command == "list" => library.list("")?,
+            [command, query] if command == "search" => library.list(query)?,
+            _ => {
+                return Err("Usage: stitchhub library scan <folder> | list | search <text>".into());
             }
         }
         return Ok(());
