@@ -110,10 +110,7 @@ pub(crate) fn rename(source: &Path, stem: &str) -> Result<PathBuf> {
 }
 
 pub(crate) fn batch(op: Operation, sources: &[PathBuf], folder: &Path) -> Result<Vec<FileResult>> {
-    if !folder.is_absolute() || !folder.is_dir() {
-        return Err("Escolha uma pasta local existente.".into());
-    }
-    let folder = folder.canonicalize()?;
+    let folder = directory(folder)?;
     let mut counts = HashMap::new();
     let targets = sources
         .iter()
@@ -197,6 +194,10 @@ mod tests {
         let link = root.join("link.pes");
         std::os::unix::fs::symlink(&a, &link).unwrap();
         fs::write(folder.join("b.dst"), b"existing").unwrap();
+        let folder_link = root.join("linked-destination");
+        std::os::unix::fs::symlink(&folder, &folder_link).unwrap();
+        assert!(batch(Operation::Copy, std::slice::from_ref(&a), &folder_link).is_err());
+        assert!(!folder.join("a.PES").exists());
         let rows = batch(
             Operation::Copy,
             &[a.clone(), b.clone(), link.clone()],
