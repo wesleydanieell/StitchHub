@@ -1070,3 +1070,22 @@ and reopening, and four inspector toggles. The final file-row allocation
 cleanup was subsequently compiled and tested. No animation frame timing,
 reduced-motion configuration or drag during an in-progress transition
 was tested. A nonfatal Vulkan suboptimal-swapchain warning was observed.
+
+## Frame-paced simulation
+
+Playback now uses the GTK frame clock and elapsed time, with fractional
+command accumulation rather than fixed 40 ms batches. Catch-up after a
+stall is capped at 100 ms of commands to avoid excessive work in one
+frame. Unmapping the simulator pauses it and invalidates the previous
+playback callback. Design bounds and dimensions are calculated once
+when building the simulation instead of on each camera change.
+The existing progressive raster preserves command order and rendering;
+large backward seeks and zoom changes still rebuild the visible raster.
+
+94 tests passed, including frame-rate-independent command accumulation
+at simulated 25/60/120/144 Hz and bounded stall recovery. Clippy,
+locked build and formatting passed. An isolated GUI test using a
+4,834-command reference design advanced 549 commands at 500/s in a
+roughly 1.1-second run, verified pause, switching away and back,
+and restarting from the end. This measures progress, not actual FPS.
+No large-design seek or physical-device tests were performed.
