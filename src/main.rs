@@ -19,7 +19,7 @@ mod vp3;
 
 use brother::Brother;
 use queue::Queue;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -30,11 +30,23 @@ fn data_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
         .ok_or("No application data directory")?
         .join("stitchhub");
+    ensure_private_data_dir(&root)?;
+    Ok(root)
+}
+
+fn ensure_private_data_dir(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(&root)?;
-    Ok(root)
+        .create(root)?;
+    let metadata = std::fs::symlink_metadata(root)?;
+    if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(
+            "StitchHub data directory must be a private directory (mode 0700), not a symbolic link"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -221,5 +233,34 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn data_directory_rejects_shared_permissions_and_symlinks() {
+        let root =
+            std::env::temp_dir().join(format!("stitchhub-data-privacy-{}", std::process::id()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        let private = root.join("private");
+        ensure_private_data_dir(&private).unwrap();
+        assert_eq!(
+            std::fs::metadata(&private).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(ensure_private_data_dir(&private).is_err());
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let linked = root.join("linked");
+        symlink(&private, &linked).unwrap();
+        assert!(ensure_private_data_dir(&linked).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

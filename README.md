@@ -63,8 +63,9 @@ paths and transfer history on the computer where it runs. Queue storage
 also contains copies of queued embroidery files. These records are not
 sent to GitHub or a telemetry service by StitchHub. Network discovery
 contacts local candidate addresses; a transfer sends a design to the
-selected machine. The data directory is private to the local user on
-creation. Treat database copies, terminal output, screenshots and
+selected machine. The data directory is created with private permissions;
+shared permissions and symbolic links at that directory are rejected.
+Treat database copies, terminal output, screenshots and
 diagnostic logs as potentially sensitive before sharing them.
 
 The documented addresses and test fixtures are synthetic examples.
