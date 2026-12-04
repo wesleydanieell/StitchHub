@@ -310,14 +310,19 @@ impl Ui {
         }
         row.append(&button);
         outer.append(&row);
-        let nested = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        nested.set_visible(false);
-        outer.append(&nested);
         if node.directory {
+            let nested = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let reveal = gtk::Revealer::builder()
+                .transition_type(gtk::RevealerTransitionType::SlideDown)
+                .transition_duration(0)
+                .child(&nested)
+                .build();
+            outer.append(&reveal);
             let u = self.clone();
             let p = node.path.clone();
             let active_path = current.clone();
             let loaded = std::rc::Rc::new(std::cell::Cell::new(false));
+            let ready = std::rc::Rc::new(std::cell::Cell::new(false));
             let scope = collection.as_ref().map(|c| c.path.clone());
             let expanded = current.starts_with(&node.path)
                 || self
@@ -335,7 +340,16 @@ impl Ui {
                     .borrow_mut()
                     .tree_expansions
                     .set(scope.as_deref(), &p, active);
-                nested.set_visible(active);
+                // Restored branches appear immediately. Animate only explicit
+                // toggles; skip new transitions during a file drag.
+                reveal.set_transition_duration(if b.is_mapped() && !u.file_drag_active.get() {
+                    150
+                } else {
+                    0
+                });
+                if !active || ready.get() {
+                    reveal.set_reveal_child(active);
+                }
                 b.set_tooltip_text(Some(if active {
                     "Recolher pasta"
                 } else {
@@ -358,6 +372,9 @@ impl Ui {
                 let pref = u.state.borrow().preferences.clone();
                 let u = u.clone();
                 let nested = nested.clone();
+                let reveal = reveal.clone();
+                let expander = b.downgrade();
+                let ready = ready.clone();
                 let current = active_path.clone();
                 let collection = collection.clone();
                 work(
@@ -392,6 +409,15 @@ impl Ui {
                                 msg.set_tooltip_text(Some(&e));
                                 nested.append(&msg);
                             }
+                        }
+                        ready.set(true);
+                        // Wait for the children before starting the first
+                        // reveal; a collapse during loading must win.
+                        if expander.upgrade().is_some_and(|b| b.is_active()) {
+                            if u.file_drag_active.get() {
+                                reveal.set_transition_duration(0);
+                            }
+                            reveal.set_reveal_child(true);
                         }
                     },
                 );

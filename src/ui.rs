@@ -1885,9 +1885,14 @@ fn build(app: &adw::Application) {
     {
         let weak = workspace.downgrade();
         let width = Rc::new(std::cell::Cell::new(305));
+        let fade = RefCell::new(None::<adw::TimedAnimation>);
         inspector.widget.connect_visible_notify(move |widget| {
+            if let Some(animation) = fade.borrow_mut().take() {
+                animation.skip();
+            }
             if let Some(split) = weak.upgrade() {
                 if widget.is_visible() {
+                    *fade.borrow_mut() = Some(fade_in(widget));
                     let width = width.get();
                     split.add_tick_callback(move |split, _| {
                         if split.width() > 400 {
@@ -2004,7 +2009,11 @@ fn build(app: &adw::Application) {
         let panel = queue.clone();
         let split = right.clone();
         let tray = queue_area.clone();
+        let fade = RefCell::new(None::<adw::TimedAnimation>);
         collapse.connect_clicked(move |button| {
+            if let Some(animation) = fade.borrow_mut().take() {
+                animation.skip();
+            }
             if tray.is_visible() {
                 tray.set_visible(false);
                 panel.set_height_request(-1);
@@ -2015,6 +2024,7 @@ fn build(app: &adw::Application) {
                 panel.set_height_request(190);
                 split.set_position((split.height() - 218).max(150));
                 button.set_icon_name("pan-down-symbolic");
+                *fade.borrow_mut() = Some(fade_in(&tray));
             }
         });
     }

@@ -1050,3 +1050,23 @@ enlarged viewer zoom. Rapid AT-SPI activations were coalesced by the
 button activation path in testing, so the repeated-click test used
 Wayland pointer events instead. Frame times, reduced-motion settings
 and physical touchpad gestures have not been measured.
+
+## Folder and panel transitions
+
+Directory rows use native GTK Revealer slide transitions (150 ms)
+after asynchronous children finish loading. A collapsed branch does
+not reopen when an outstanding load completes; remembered expansions
+are restored without animation. New transitions are skipped during a
+file drag. File rows no longer allocate empty nested containers.
+Reopening the inspector and transfer queue fades their existing content
+in using the shared 140 ms animation; closing them and repositioning
+the split remain immediate to avoid repeated layout of the main grid.
+No new controls or dependencies.
+
+93 tests, locked build, formatting and Clippy passed. In an isolated
+two-branch library, AT-SPI verified expanding, collapsing, reopening
+and retaining sibling expansions across navigation, queue collapse
+and reopening, and four inspector toggles. The final file-row allocation
+cleanup was subsequently compiled and tested. No animation frame timing,
+reduced-motion configuration or drag during an in-progress transition
+was tested. A nonfatal Vulkan suboptimal-swapchain warning was observed.
