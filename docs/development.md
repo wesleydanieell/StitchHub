@@ -1098,3 +1098,30 @@ immediate. An isolated pointer drag into a subfolder successfully moved
 the test PES file; the queue-specific drop path and reduced-motion
 settings were not separately tested. 94 tests, locked build, Clippy
 and formatting passed. No dependencies or controls were added.
+
+## Connection indicator polish
+
+The destination card and manager use the same connection-state
+classification. A verified machine stays available during routine
+polling; the spinner and icon are updated only when the selected
+identity or displayed connection state changes. The available label
+fades in over 140 ms on a new connection state. Unavailability,
+unknown status and the initial checking indicator remain immediate.
+No change to transfer validation, discovery or polling frequency.
+
+95 tests, locked build, Clippy and formatting passed. An isolated
+two-device GTK session with mocked curl/ip verified availability,
+loss of the selected machine, preservation of both registrations,
+automatic recovery and updated storage. No physical transfer was
+attempted. An independent mapped Libadwaita animation test confirmed
+that the shared native fade primitive completes immediately with
+gtk-enable-animations=false. The desktop overrode the isolated
+settings.ini, so a full reduced-motion GUI session was not verified;
+CSS transitions, frame timing and large-catalog animation stress
+tests remain unmeasured. No global desktop settings were changed.
+A nonfatal Vulkan suboptimal-swapchain warning persisted.
+
+This completes the initial native interaction polish. The next
+priority is transport safety and packaging; keep the existing
+machine TLS compatibility exception documented until peer
+authentication can be validated on hardware.

@@ -24,6 +24,14 @@ struct State {
     revision: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConnectionState {
+    Unknown,
+    Checking,
+    Available,
+    Unavailable,
+}
+
 impl State {
     fn next_check(&self, now: std::time::Instant) -> Option<Device> {
         if self.managing || !self.checking.is_empty() {
@@ -46,15 +54,24 @@ impl State {
             .cloned()
     }
 
-    fn connection_text(&self, id: &str) -> &'static str {
+    fn connection_state(&self, id: &str) -> ConnectionState {
         if self.verified.contains(id) {
-            "Conectada na última consulta"
+            ConnectionState::Available
         } else if self.checking.contains(id) {
-            "Consultando…"
+            ConnectionState::Checking
         } else if self.unavailable.contains(id) {
-            "Indisponível"
+            ConnectionState::Unavailable
         } else {
-            "Não verificada"
+            ConnectionState::Unknown
+        }
+    }
+
+    fn connection_text(&self, id: &str) -> &'static str {
+        match self.connection_state(id) {
+            ConnectionState::Available => "Conectada na última consulta",
+            ConnectionState::Checking => "Consultando…",
+            ConnectionState::Unavailable => "Indisponível",
+            ConnectionState::Unknown => "Não verificada",
         }
     }
 
@@ -121,6 +138,8 @@ pub(super) struct MachinePanel {
     window: glib::WeakRef<adw::ApplicationWindow>,
     changed: ChangeCallback,
     last_profiles: Rc<RefCell<ProfileSignature>>,
+    last_connection: Rc<RefCell<Option<(String, ConnectionState)>>>,
+    status_fade: Rc<RefCell<Option<adw::TimedAnimation>>>,
 }
 
 impl MachinePanel {
@@ -172,6 +191,8 @@ impl MachinePanel {
             window: window.downgrade(),
             changed: Rc::new(RefCell::new(None)),
             last_profiles: Rc::new(RefCell::new(vec![])),
+            last_connection: Rc::new(RefCell::new(None)),
+            status_fade: Rc::new(RefCell::new(None)),
         };
         let p = panel.clone();
         panel.widget.connect_clicked(move |_| p.open());
@@ -254,11 +275,6 @@ impl MachinePanel {
     }
 
     fn render(&self) {
-        for class in ["success", "warning", "error", "dim-label"] {
-            self.indicator.remove_css_class(class);
-        }
-        self.spinner.stop();
-        self.spinner.set_visible(false);
         if let Some(d) = self.selected() {
             let s = self.state.borrow();
             self.title.set_text(&d.name);
@@ -269,31 +285,54 @@ impl MachinePanel {
                 f64::from(d.height) / 10.
             ));
             self.subtitle.set_tooltip_text(Some(&details(&d)));
-            self.indicator.set_visible(true);
-            let (text, icon, class) = if s.checking.contains(&d.id) && !s.verified.contains(&d.id) {
-                self.indicator.set_visible(false);
-                self.spinner.set_visible(true);
-                self.spinner.start();
-                (
+            let connection = s.connection_state(&d.id);
+            let changed =
+                self.last_connection.borrow().as_ref() != Some(&(d.id.clone(), connection));
+            let (text, icon, class) = match connection {
+                ConnectionState::Checking => (
                     "Consultando…",
                     "network-transmit-receive-symbolic",
                     "dim-label",
-                )
-            } else if s.verified.contains(&d.id) {
-                ("Disponível", "emblem-ok-symbolic", "success")
-            } else if s.unavailable.contains(&d.id) {
-                ("Indisponível", "network-offline-symbolic", "error")
-            } else {
-                ("Não verificada", "dialog-question-symbolic", "dim-label")
+                ),
+                ConnectionState::Available => ("Disponível", "emblem-ok-symbolic", "success"),
+                ConnectionState::Unavailable => {
+                    ("Indisponível", "network-offline-symbolic", "error")
+                }
+                ConnectionState::Unknown => {
+                    ("Não verificada", "dialog-question-symbolic", "dim-label")
+                }
             };
-            self.indicator.set_icon_name(Some(icon));
-            self.indicator.add_css_class(class);
+            if changed {
+                if let Some(animation) = self.status_fade.borrow_mut().take() {
+                    animation.skip();
+                }
+                *self.last_connection.borrow_mut() = Some((d.id.clone(), connection));
+                let checking = connection == ConnectionState::Checking;
+                self.indicator.set_visible(!checking);
+                self.spinner.set_visible(checking);
+                if checking {
+                    self.spinner.start();
+                } else {
+                    self.spinner.stop();
+                }
+                for class in ["success", "warning", "error", "dim-label"] {
+                    self.indicator.remove_css_class(class);
+                }
+                self.indicator.set_icon_name(Some(icon));
+                self.indicator.add_css_class(class);
+            }
             let text = if s.active.len() > 1 {
                 format!("{text} · {} ativas", s.active.len())
             } else {
                 text.to_owned()
             };
-            self.status.set_text(&text);
+            if self.status.text() != text {
+                self.status.set_text(&text);
+            }
+            // Do not fade warnings or repeat the animation on routine polls.
+            if changed && connection == ConnectionState::Available {
+                *self.status_fade.borrow_mut() = Some(super::fade_in(&self.status));
+            }
             let storage = s.storage.get(&d.id).filter(|_| s.verified.contains(&d.id));
             self.storage.set_visible(s.verified.contains(&d.id));
             self.storage.set_text(&storage.map_or_else(
@@ -307,6 +346,12 @@ impl MachinePanel {
             ));
             self.image.set_icon_name(Some("network-workgroup-symbolic"));
         } else {
+            if let Some(animation) = self.status_fade.borrow_mut().take() {
+                animation.skip();
+            }
+            self.last_connection.borrow_mut().take();
+            self.spinner.stop();
+            self.spinner.set_visible(false);
             self.title.set_text("Nenhuma máquina selecionada");
             self.subtitle.set_text("Procurar ou cadastrar máquina");
             self.status.set_text("");
@@ -993,6 +1038,24 @@ mod tests {
             timing: None,
         }
     }
+    #[test]
+    fn connection_state_preserves_verified_status_during_polling() {
+        let mut state = State::default();
+        assert_eq!(state.connection_state("a"), ConnectionState::Unknown);
+        state.checking.insert("a".into());
+        assert_eq!(state.connection_state("a"), ConnectionState::Checking);
+        state.verified.insert("a".into());
+        assert_eq!(state.connection_state("a"), ConnectionState::Available);
+        state.checking.insert("b".into());
+        assert_eq!(state.connection_state("a"), ConnectionState::Available);
+        state.checking.remove("a");
+        state.verified.remove("a");
+        state.unavailable.insert("a".into());
+        assert_eq!(state.connection_state("a"), ConnectionState::Unavailable);
+        state.checking.insert("a".into());
+        assert_eq!(state.connection_state("a"), ConnectionState::Checking);
+    }
+
     #[test]
     fn destination_switch_requests_fresh_check_and_invalidates_old_results() {
         let now = std::time::Instant::now();
