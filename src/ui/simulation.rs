@@ -208,7 +208,8 @@ pub(super) fn build(design: Design, picker: &gtk::DropDown, hoops: Vec<Hoop>) ->
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 7);
     let design = Rc::new(design);
     let total = design.sequence.len();
-    let (viewport, canvas) = super::viewport::Viewport::new();
+    // Camera changes rebuild the stitch raster; keep zoom direct here.
+    let (viewport, canvas) = super::viewport::Viewport::new(false);
     let area = viewport.area().clone();
     let camera = viewport.state();
     panel.append(&canvas);

@@ -1,6 +1,9 @@
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Camera {
@@ -28,6 +31,16 @@ impl Camera {
         }
         .bounded()
     }
+    fn interpolate(self, target: Self, t: f64) -> Self {
+        let t = t.clamp(0., 1.);
+        let mix = |a, b| a + (b - a) * t;
+        Self {
+            zoom: mix(self.zoom, target.zoom),
+            x: mix(self.x, target.x),
+            y: mix(self.y, target.y),
+        }
+        .bounded()
+    }
     fn bounded(mut self) -> Self {
         let limit = (self.zoom - 1.) / 2.;
         self.x = self.x.clamp(-limit, limit);
@@ -36,14 +49,70 @@ impl Camera {
     }
 }
 
+// The requested camera accumulates input independently of the rendered
+// camera. Retargeting starts at the current frame; panning interrupts it.
+struct CameraMotion {
+    camera: Rc<Cell<Camera>>,
+    target: Cell<Camera>,
+    animation: RefCell<Option<adw::TimedAnimation>>,
+    area: glib::WeakRef<gtk::DrawingArea>,
+    caption: glib::WeakRef<gtk::Label>,
+    animated: bool,
+}
+
+impl CameraMotion {
+    fn interrupt(&self) {
+        if let Some(animation) = self.animation.borrow_mut().take()
+            && animation.state() == adw::AnimationState::Playing
+        {
+            animation.pause();
+        }
+        self.target.set(self.camera.get());
+    }
+
+    fn set_immediate(&self, camera: Camera) {
+        self.interrupt();
+        self.target.set(camera);
+        self.camera.set(camera);
+        refresh(&self.camera, &self.area, &self.caption);
+    }
+
+    fn zoom(&self, factor: f64, ax: f64, ay: f64) {
+        let target = if factor == 0. {
+            Camera::default()
+        } else {
+            self.target.get().zoom_at(factor, ax, ay)
+        };
+        self.interrupt();
+        let from = self.camera.get();
+        let Some(area) = self.area.upgrade() else {
+            return;
+        };
+        if !self.animated || from == target {
+            self.set_immediate(target);
+            return;
+        }
+        self.target.set(target);
+        let (camera, weak, caption) =
+            (self.camera.clone(), self.area.clone(), self.caption.clone());
+        let update = adw::CallbackAnimationTarget::new(move |t| {
+            camera.set(from.interpolate(target, t));
+            refresh(&camera, &weak, &caption);
+        });
+        let animation = adw::TimedAnimation::new(&area, 0., 1., 120, update);
+        animation.set_easing(adw::Easing::EaseOutCubic);
+        animation.play();
+        *self.animation.borrow_mut() = Some(animation);
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Viewport {
     camera: Rc<Cell<Camera>>,
     area: gtk::DrawingArea,
-    caption: gtk::Label,
 }
 impl Viewport {
-    pub fn new() -> (Self, gtk::Box) {
+    pub fn new(animated_zoom: bool) -> (Self, gtk::Box) {
         let area = gtk::DrawingArea::new();
         area.set_content_width(248);
         area.set_content_height(248);
@@ -78,25 +147,21 @@ impl Viewport {
         let viewport = Self {
             camera: Rc::new(Cell::new(Camera::default())),
             area,
-            caption,
         };
+        let motion = Rc::new(CameraMotion {
+            camera: viewport.camera.clone(),
+            target: Cell::new(Camera::default()),
+            animation: RefCell::new(None),
+            area: viewport.area.downgrade(),
+            caption: caption.downgrade(),
+            animated: animated_zoom,
+        });
         for (button, factor) in [(&minus, 0.8), (&plus, 1.25), (&reset, 0.)] {
-            let camera = viewport.camera.clone();
-            let area = viewport.area.downgrade();
-            let caption = viewport.caption.downgrade();
-            button.connect_clicked(move |_| {
-                camera.set(if factor == 0. {
-                    Camera::default()
-                } else {
-                    camera.get().zoom_at(factor, 0., 0.)
-                });
-                refresh(&camera, &area, &caption);
-            });
+            let motion = motion.clone();
+            button.connect_clicked(move |_| motion.zoom(factor, 0., 0.));
         }
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-        let camera = viewport.camera.clone();
-        let area = viewport.area.downgrade();
-        let caption = viewport.caption.downgrade();
+        let scroll_motion = motion.clone();
         scroll.connect_scroll(move |controller, _, dy| {
             if !controller
                 .current_event_state()
@@ -104,7 +169,7 @@ impl Viewport {
             {
                 return glib::Propagation::Proceed;
             }
-            let Some(widget) = area.upgrade() else {
+            let Some(widget) = scroll_motion.area.upgrade() else {
                 return glib::Propagation::Proceed;
             };
             let (ax, ay) = controller
@@ -120,8 +185,7 @@ impl Viewport {
                     ))
                 })
                 .unwrap_or((0., 0.));
-            camera.set(camera.get().zoom_at(1.2_f64.powf(-dy), ax, ay));
-            refresh(&camera, &area, &caption);
+            scroll_motion.zoom(1.2_f64.powf(-dy), ax, ay);
             glib::Propagation::Stop
         });
         viewport.area.add_controller(scroll);
@@ -130,9 +194,10 @@ impl Viewport {
         let start = Rc::new(Cell::new(Camera::default()));
         {
             let start = start.clone();
-            let camera = viewport.camera.clone();
+            let motion = motion.clone();
             drag.connect_drag_begin(move |g, _, _| {
-                let c = camera.get();
+                motion.interrupt();
+                let c = motion.camera.get();
                 start.set(c);
                 if c.zoom <= 1. {
                     g.set_state(gtk::EventSequenceState::Denied);
@@ -142,15 +207,13 @@ impl Viewport {
             });
         }
         {
-            let camera = viewport.camera.clone();
-            let area = viewport.area.downgrade();
-            let caption = viewport.caption.downgrade();
+            let motion = motion.clone();
             drag.connect_drag_update(move |_, dx, dy| {
-                let Some(widget) = area.upgrade() else {
+                let Some(widget) = motion.area.upgrade() else {
                     return;
                 };
                 let c = start.get();
-                camera.set(
+                motion.set_immediate(
                     Camera {
                         x: c.x + dx / f64::from(widget.width().max(1)),
                         y: c.y + dy / f64::from(widget.height().max(1)),
@@ -158,7 +221,6 @@ impl Viewport {
                     }
                     .bounded(),
                 );
-                refresh(&camera, &area, &caption);
             });
         }
         viewport.area.add_controller(drag);
@@ -196,7 +258,7 @@ fn attach_preview(viewport: &Viewport, pixbuf: &PreviewImage) {
 }
 
 pub(super) fn static_preview() -> (gtk::Box, impl Fn(Option<super::thumbnails::Pixels>)) {
-    let (viewport, panel) = Viewport::new();
+    let (viewport, panel) = Viewport::new(true);
     let pixbuf: PreviewImage = Rc::new(std::cell::RefCell::new(None));
     attach_preview(&viewport, &pixbuf);
     let expand = super::icon("view-fullscreen-symbolic", "Ampliar visualização");
@@ -216,7 +278,7 @@ pub(super) fn static_preview() -> (gtk::Box, impl Fn(Option<super::thumbnails::P
             return;
         };
         let snapshot = Rc::new(std::cell::RefCell::new(Some(pixels)));
-        let (large, content) = Viewport::new();
+        let (large, content) = Viewport::new(true);
         large.area().set_vexpand(true);
         attach_preview(&large, &snapshot);
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -276,6 +338,20 @@ fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interpolated_zoom_stays_bounded_and_preserves_anchor() {
+        let start = Camera::default();
+        let target = start.zoom_at(4., 0.25, -0.25);
+        assert_eq!(start.interpolate(target, 0.), start);
+        assert_eq!(start.interpolate(target, 1.), target);
+        let mid = start.interpolate(target, 0.5);
+        assert_eq!(mid.zoom, 2.5);
+        assert_eq!(mid.x, -0.375);
+        assert_eq!(mid.y, 0.375);
+        assert_eq!(mid.bounded(), mid);
+        assert_eq!(target.interpolate(start, 1.), start);
+    }
+
     #[test]
     fn zoom_anchor_and_pan_bounds() {
         let c = Camera::default().zoom_at(2., 0.25, -0.25);

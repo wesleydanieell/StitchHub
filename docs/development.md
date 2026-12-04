@@ -1033,3 +1033,20 @@ suboptimal-swapchain warning during the GUI session; no crash or
 functional failure was observed. Frame-time improvement and visual
 animation smoothness were not quantitatively measured. Camera zoom
 and panel transitions remain candidates for separate refinements.
+
+## Interruptible preview zoom
+
+The static preview and enlarged viewer animate camera zoom over 120 ms
+with native Libadwaita easing and system animation preferences. The
+requested camera accumulates zoom input separately from the rendered
+camera; a new command retargets from the current frame, and panning
+interrupts the animation immediately. The simulator deliberately keeps
+direct zoom because camera changes rebuild its stitch raster.
+
+93 tests passed, including a new interpolation and anchor regression.
+Clippy, locked build and formatting passed. An isolated GUI session
+verified three rapid virtual-pointer clicks (195% final zoom), reset and
+enlarged viewer zoom. Rapid AT-SPI activations were coalesced by the
+button activation path in testing, so the repeated-click test used
+Wayland pointer events instead. Frame times, reduced-motion settings
+and physical touchpad gestures have not been measured.
