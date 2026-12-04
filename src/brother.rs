@@ -103,6 +103,15 @@ struct Response {
     body: Vec<u8>,
 }
 
+impl Response {
+    fn diagnostic_body(&self) -> Result<&[u8]> {
+        if self.status != 200 {
+            return Err(format!("Unexpected diagnostic HTTP status {}", self.status).into());
+        }
+        Ok(&self.body)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Delivery {
     Confirmed(String),
@@ -150,12 +159,12 @@ impl Brother {
 
     pub fn info(&self) -> Result<Info> {
         let data = retry_read(|| self.request_once("/info", None), std::thread::sleep)?;
-        parse_info(&data.body)
+        parse_info(data.diagnostic_body()?)
     }
 
     pub(crate) fn probe(&self) -> Result<Info> {
         let response = self.request("/info", None, "3", "6")?;
-        parse_info(&response.body)
+        parse_info(response.diagnostic_body()?)
     }
 
     pub fn storage(&self) -> Result<Storage> {
@@ -176,7 +185,7 @@ impl Brother {
         }
         let body = storage_body();
         let response = self.request("/sewing/sewing.cgi", Some(body.as_bytes()), "3", "6")?;
-        Ok(Some(parse_storage(&response.body)?.data_path))
+        Ok(Some(parse_storage(response.diagnostic_body()?)?.data_path))
     }
 
     fn read_storage(&self) -> Result<Storage> {
@@ -185,7 +194,7 @@ impl Brother {
             || self.request_once("/sewing/sewing.cgi", Some(body.as_bytes())),
             std::thread::sleep,
         )?;
-        parse_storage(&data.body)
+        parse_storage(data.diagnostic_body()?)
     }
 
     pub fn send(&self, machine_id: &str, name: &str, pes: &[u8]) -> Result<Delivery> {
@@ -259,6 +268,8 @@ impl Brother {
         // The machine has a self-signed certificate and legacy RSA TLS.
         // Restrict the exception to this explicit LAN address; do not use proxies.
         let mut cmd = Command::new("curl");
+        // Prevent accidental TLS session key logging through inherited settings.
+        cmd.env_remove("SSLKEYLOGFILE");
         cmd.args([
             "--disable",
             "--silent",
@@ -316,6 +327,9 @@ impl Brother {
         let mut bytes = output.stdout;
         let status_at = bytes.len().checked_sub(3).ok_or("Missing HTTP status")?;
         let status = std::str::from_utf8(&bytes[status_at..])?.parse()?;
+        if status_at > 1_048_576 {
+            return Err("Machine response exceeds the client size limit".into());
+        }
         bytes.truncate(status_at);
         Ok(Response {
             status,
@@ -329,13 +343,7 @@ pub(crate) fn read_pes(path: &Path) -> Result<(String, Vec<u8>)> {
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("Invalid PES filename")?;
-    if !name.to_ascii_lowercase().ends_with(".pes")
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
-    {
-        return Err("Use a PES filename containing only ASCII letters, digits, spaces, dots, hyphens or underscores".into());
-    }
+    validate_pes_filename(name)?;
     let mut pes = Vec::new();
     std::fs::File::open(path)?
         .take(3_000_001)
@@ -345,6 +353,17 @@ pub(crate) fn read_pes(path: &Path) -> Result<(String, Vec<u8>)> {
     }
     pes_dimensions(&pes)?;
     Ok((name.to_owned(), pes))
+}
+
+fn validate_pes_filename(name: &str) -> Result<()> {
+    if !name.to_ascii_lowercase().ends_with(".pes")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
+    {
+        return Err("Use a PES filename containing only ASCII letters, digits, spaces, dots, hyphens or underscores".into());
+    }
+    Ok(())
 }
 
 fn parameter_part(session: u32, state: u8) -> String {
@@ -358,6 +377,7 @@ fn storage_body() -> String {
 }
 
 fn upload_body(session: u32, name: &str, pes: &[u8]) -> Result<Vec<u8>> {
+    validate_pes_filename(name)?;
     if pes
         .windows(BOUNDARY.len())
         .any(|bytes| bytes == BOUNDARY.as_bytes())
@@ -530,6 +550,30 @@ mod tests {
         assert_eq!(&body[prefix.len()..prefix.len() + pes.len()], pes);
         assert!(body.ends_with(format!("\r\n--{BOUNDARY}--\r\n").as_bytes()));
         assert!(upload_body(0, "test.pes", BOUNDARY.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn multipart_rejects_invalid_queued_filenames() {
+        for name in ["bad\r\nheader.pes", "bad\".pes", "../test.pes", "test.dst"] {
+            assert!(upload_body(7, name, b"test").is_err());
+        }
+        assert!(upload_body(7, "example.PES", b"test").is_ok());
+    }
+
+    #[test]
+    fn diagnostic_requires_http_200() {
+        for status in [204, 301, 302, 404, 500] {
+            let response = Response {
+                status,
+                body: b"valid-looking body".to_vec(),
+            };
+            assert!(response.diagnostic_body().is_err());
+        }
+        let response = Response {
+            status: 200,
+            body: b"body".to_vec(),
+        };
+        assert_eq!(response.diagnostic_body().unwrap(), b"body");
     }
 
     #[test]
