@@ -3,7 +3,7 @@ use std::net::Ipv4Addr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn addresses(network: &str) -> Result<Vec<Ipv4Addr>, Box<dyn std::error::Error>> {
+pub(crate) fn addresses(network: &str) -> Result<Vec<Ipv4Addr>, Box<dyn std::error::Error>> {
     let (ip, prefix) = network
         .split_once('/')
         .ok_or("Use a private IPv4 /24 network")?;

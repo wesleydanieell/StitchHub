@@ -6,6 +6,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::{Arc, atomic::Ordering},
 };
 
 #[derive(Default)]
@@ -18,10 +19,88 @@ struct State {
     unavailable: HashSet<String>,
     storage: HashMap<String, (u64, u64)>,
     last_recovery: HashMap<String, std::time::Instant>,
+    last_checked: HashMap<String, std::time::Instant>,
+    managing: bool,
+    revision: u64,
+}
+
+impl State {
+    fn next_check(&self, now: std::time::Instant) -> Option<Device> {
+        if self.managing || !self.checking.is_empty() {
+            return None;
+        }
+        self.devices
+            .iter()
+            .filter(|d| self.active.contains(&d.id))
+            .filter(|d| {
+                self.last_checked.get(&d.id).is_none_or(|t| {
+                    now.saturating_duration_since(*t) >= std::time::Duration::from_secs(30)
+                })
+            })
+            .min_by_key(|d| {
+                (
+                    self.last_checked.get(&d.id),
+                    self.selected.as_ref() != Some(&d.id),
+                )
+            })
+            .cloned()
+    }
+
+    fn connection_text(&self, id: &str) -> &'static str {
+        if self.verified.contains(id) {
+            "Conectada na última consulta"
+        } else if self.checking.contains(id) {
+            "Consultando…"
+        } else if self.unavailable.contains(id) {
+            "Indisponível"
+        } else {
+            "Não verificada"
+        }
+    }
+
+    fn row_status(&self, id: &str) -> String {
+        let role = if self.selected.as_deref() == Some(id) {
+            "Destino selecionado"
+        } else if self.active.iter().any(|a| a == id) {
+            "Ativa"
+        } else {
+            "Cadastrada"
+        };
+        format!("{role} · {}", self.connection_text(id))
+    }
+
+    fn update_registry(
+        &mut self,
+        devices: Vec<Device>,
+        active: Vec<String>,
+        selected: Option<String>,
+    ) {
+        if self.selected != selected {
+            if let Some(id) = &selected {
+                self.last_checked.remove(id);
+            }
+            self.revision = self.revision.wrapping_add(1);
+        }
+        self.devices = devices;
+        self.active = active;
+        self.selected = selected;
+        self.retain_registered();
+    }
+
+    fn retain_registered(&mut self) {
+        let ids: HashSet<_> = self.devices.iter().map(|d| d.id.as_str()).collect();
+        self.verified.retain(|id| ids.contains(id.as_str()));
+        self.unavailable.retain(|id| ids.contains(id.as_str()));
+        self.storage.retain(|id, _| ids.contains(id.as_str()));
+        self.last_checked.retain(|id, _| self.active.contains(id));
+        self.last_recovery.retain(|id, _| self.active.contains(id));
+    }
 }
 
 type ProfileSignature = Vec<(
     String,
+    String,
+    std::net::Ipv4Addr,
     Option<crate::timing::Timing>,
     crate::hoops::Profile,
     bool,
@@ -99,14 +178,18 @@ impl MachinePanel {
         panel.reload(true);
         // The callback owns no window; stop when the window is closed.
         let p = panel.clone();
-        glib::timeout_add_local(std::time::Duration::from_secs(30), move || {
+        glib::timeout_add_local(std::time::Duration::from_secs(5), move || {
             if p.window.upgrade().is_none_or(|w| !w.is_visible()) {
                 return glib::ControlFlow::Break;
             }
-            p.check_selected();
+            p.check_next();
             glib::ControlFlow::Continue
         });
         panel
+    }
+
+    pub(super) fn registered(&self) -> Vec<Device> {
+        self.state.borrow().devices.clone()
     }
 
     pub fn selected(&self) -> Option<Device> {
@@ -130,6 +213,8 @@ impl MachinePanel {
             .map(|d| {
                 (
                     d.id.clone(),
+                    d.name.clone(),
+                    d.host,
                     d.timing,
                     d.profile(),
                     state.selected.as_ref() == Some(&d.id),
@@ -156,13 +241,11 @@ impl MachinePanel {
             move |r| match r {
                 Ok((devices, active, selected)) => {
                     let mut s = p.state.borrow_mut();
-                    s.devices = devices;
-                    s.active = active;
-                    s.selected = selected;
+                    s.update_registry(devices, active, selected);
                     drop(s);
                     p.render();
                     if check {
-                        p.check_selected();
+                        p.check_next();
                     }
                 }
                 Err(e) => p.status.set_text(&e),
@@ -179,7 +262,13 @@ impl MachinePanel {
         if let Some(d) = self.selected() {
             let s = self.state.borrow();
             self.title.set_text(&d.name);
-            self.subtitle.set_text(&details(&d));
+            self.subtitle.set_text(&format!(
+                "{} · {} × {} mm",
+                d.host,
+                f64::from(d.width) / 10.,
+                f64::from(d.height) / 10.
+            ));
+            self.subtitle.set_tooltip_text(Some(&details(&d)));
             self.indicator.set_visible(true);
             let (text, icon, class) = if s.checking.contains(&d.id) && !s.verified.contains(&d.id) {
                 self.indicator.set_visible(false);
@@ -191,7 +280,7 @@ impl MachinePanel {
                     "dim-label",
                 )
             } else if s.verified.contains(&d.id) {
-                ("Conectada", "emblem-ok-symbolic", "success")
+                ("Disponível", "emblem-ok-symbolic", "success")
             } else if s.unavailable.contains(&d.id) {
                 ("Indisponível", "network-offline-symbolic", "error")
             } else {
@@ -238,85 +327,89 @@ impl MachinePanel {
             }
         }
     }
-    fn check_selected(&self) {
-        let Some(d) = self.selected() else {
-            return;
-        };
-        // One monitor operation at a time, including during destination switches.
-        if !self.state.borrow().checking.is_empty() {
+    fn check_next(&self) {
+        if self.window.upgrade().is_none_or(|w| !w.is_visible()) {
             return;
         }
-        let recover = {
+        let now = std::time::Instant::now();
+        let (d, recover, revision, storage) = {
             let mut state = self.state.borrow_mut();
+            let Some(d) = state.next_check(now) else {
+                return;
+            };
             state.checking.insert(d.id.clone());
-            let recover = state
-                .last_recovery
-                .get(&d.id)
-                .is_none_or(|time| time.elapsed() >= std::time::Duration::from_secs(120));
+            state.last_checked.insert(d.id.clone(), now);
+            let recover = state.last_recovery.get(&d.id).is_none_or(|t| {
+                now.saturating_duration_since(*t) >= std::time::Duration::from_secs(120)
+            });
             if recover {
-                state
-                    .last_recovery
-                    .insert(d.id.clone(), std::time::Instant::now());
+                state.last_recovery.insert(d.id.clone(), now);
             }
-            recover
+            let storage = state.selected.as_ref() == Some(&d.id);
+            (d, recover, state.revision, storage)
         };
         self.render();
         let p = self.clone();
         let id = d.id.clone();
         let old_host = d.host;
-        // Try neighbouring LAN addresses only after a direct failure. Never
-        // auto-register an unknown machine or perform an unattended subnet sweep.
         work(
-            move || result(devices::poll(&d, recover)),
+            move || result(devices::poll(&d, recover, storage)),
             move |r| {
                 let mut s = p.state.borrow_mut();
                 s.checking.remove(&id);
-                if !s.active.contains(&id)
-                    || !s.devices.iter().any(|d| d.id == id && d.host == old_host)
-                {
-                    return;
-                }
-                match r {
-                    Ok(status) => {
-                        s.verified.insert(id.clone());
-                        s.unavailable.remove(&id);
-                        if let Some(d) = s.devices.iter_mut().find(|d| d.id == id) {
-                            *d = status.device;
+                let current = s.revision == revision
+                    && s.active.contains(&id)
+                    && s.devices.iter().any(|d| d.id == id && d.host == old_host);
+                if current {
+                    s.last_checked.insert(id.clone(), std::time::Instant::now());
+                    match r {
+                        Ok(status) => {
+                            s.verified.insert(id.clone());
+                            s.unavailable.remove(&id);
+                            if let Some(d) = s.devices.iter_mut().find(|d| d.id == id) {
+                                *d = status.device;
+                            }
+                            if let Some(storage) = status.storage {
+                                s.storage.insert(
+                                    id.clone(),
+                                    (storage.upload_freesize, storage.upload_size),
+                                );
+                            } else if storage {
+                                s.storage.remove(&id);
+                            }
                         }
-                        if let Some(storage) = status.storage {
-                            s.storage
-                                .insert(id.clone(), (storage.upload_freesize, storage.upload_size));
-                        } else {
+                        Err(e) => {
+                            s.verified.remove(&id);
+                            s.unavailable.insert(id.clone());
                             s.storage.remove(&id);
+                            eprintln!("Machine check: {e}");
                         }
                     }
-                    Err(e) => {
-                        s.verified.remove(&id);
-                        s.unavailable.insert(id.clone());
-                        s.storage.remove(&id);
-                        eprintln!("Machine check: {e}");
-                    }
                 }
-                let changed = s.selected.as_deref() != Some(id.as_str());
                 drop(s);
                 p.render();
-                if changed {
-                    p.check_selected();
-                }
+                p.check_next();
             },
         );
     }
 
     fn open(&self) {
         let s = self.state.borrow();
-        let active = s
+        let mut active = s
             .devices
             .iter()
             .filter(|d| s.active.contains(&d.id))
             .cloned()
             .collect::<Vec<_>>();
+        active.sort_by_key(|d| {
+            (
+                s.selected.as_ref() != Some(&d.id),
+                !s.verified.contains(&d.id),
+                d.name.to_lowercase(),
+            )
+        });
         drop(s);
-        if active.len() < 2 {
+        if active.is_empty() {
             self.manager();
             return;
         }
@@ -342,9 +435,17 @@ impl MachinePanel {
             ));
             let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
             text.append(&label(&d.name, ""));
-            text.append(&label(&d.host.to_string(), "dim-label"));
+            text.append(&label(
+                &format!(
+                    "{} · {}",
+                    d.host,
+                    self.state.borrow().connection_text(&d.id)
+                ),
+                "dim-label",
+            ));
             row.append(&text);
             button.set_child(Some(&row));
+            button.set_sensitive(selected.as_ref() != Some(&d.id));
             let p = self.clone();
             let pop = popover.clone();
             button.connect_clicked(move |_| {
@@ -404,7 +505,17 @@ impl MachinePanel {
         body.append(&hint);
         let scan = gtk::Button::with_label("Procurar máquinas na rede");
         scan.add_css_class("suggested-action");
-        body.append(&scan);
+        let scan_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        scan.set_hexpand(true);
+        scan_row.append(&scan);
+        let cancel_scan = gtk::Button::with_label("Cancelar");
+        cancel_scan.set_visible(false);
+        scan_row.append(&cancel_scan);
+        body.append(&scan_row);
+        let progress = gtk::ProgressBar::new();
+        progress.set_show_text(true);
+        progress.set_visible(false);
+        body.append(&progress);
         let notice = label("", "dim-label");
         notice.set_wrap(true);
         body.append(&notice);
@@ -431,11 +542,23 @@ impl MachinePanel {
             list,
             notice,
             scan,
+            cancel_scan,
+            progress,
+            scanning: Rc::new(RefCell::new(None)),
             add,
             address,
         };
         let m = manager.clone();
         manager.scan.connect_clicked(move |_| m.scan());
+        let m = manager.clone();
+        manager
+            .cancel_scan
+            .connect_clicked(move |_| m.cancel_discovery());
+        let m = manager.clone();
+        dialog.connect_close_request(move |_| {
+            m.cancel_discovery();
+            glib::Propagation::Proceed
+        });
         let m = manager.clone();
         manager.add.connect_clicked(move |_| m.add());
         let m = manager.clone();
@@ -478,12 +601,23 @@ struct Manager {
     list: gtk::Box,
     notice: gtk::Label,
     scan: gtk::Button,
+    cancel_scan: gtk::Button,
+    progress: gtk::ProgressBar,
+    scanning: Rc<RefCell<Option<Arc<devices::ScanProgress>>>>,
     add: gtk::Button,
     address: gtk::Entry,
 }
 
 impl Manager {
     fn busy(&self, busy: bool) {
+        {
+            let mut state = self.panel.state.borrow_mut();
+            if busy && !state.managing {
+                state.revision = state.revision.wrapping_add(1);
+                state.last_checked.clear();
+            }
+            state.managing = busy;
+        }
         self.scan.set_sensitive(!busy);
         self.add.set_sensitive(!busy);
         self.address.set_sensitive(!busy);
@@ -504,12 +638,10 @@ impl Manager {
                     Ok((devices, active, selected)) => {
                         {
                             let mut s = m.panel.state.borrow_mut();
-                            s.devices = devices.clone();
-                            s.active = active.clone();
-                            s.selected = selected.clone();
+                            s.update_registry(devices.clone(), active.clone(), selected.clone());
                         }
                         m.panel.render();
-                        m.panel.check_selected();
+                        m.panel.check_next();
                         clear(&m.list);
                         if devices.is_empty() {
                             m.list.append(&label(
@@ -539,36 +671,32 @@ impl Manager {
         detail.set_wrap(true);
         text.append(&detail);
         let enabled = active.contains(&d.id);
-        let (verified, unavailable, checking) = {
-            let s = self.panel.state.borrow();
-            (
-                s.verified.contains(&d.id),
-                s.unavailable.contains(&d.id),
-                s.checking.contains(&d.id),
-            )
-        };
-        let status = if selected == Some(d.id.as_str()) {
-            "Destino selecionado"
-        } else if enabled {
-            "Ativa"
-        } else {
-            "Cadastrada"
-        };
-        text.append(&label(
-            &format!(
-                "{status} · {}",
-                if checking {
-                    "Consultando…"
-                } else if verified {
-                    "Conectada na última consulta"
-                } else if unavailable {
-                    "Indisponível"
-                } else {
-                    "Não verificada"
-                }
-            ),
-            "caption",
-        ));
+        let status = label(&self.panel.state.borrow().row_status(&d.id), "caption");
+        text.append(&status);
+        // Refresh labels in-place while the dialog is open; don't recreate
+        // rows during a click, or replace a focused button.
+        let weak_status = status.downgrade();
+        let weak_detail = detail.downgrade();
+        let state = Rc::downgrade(&self.panel.state);
+        let id = d.id.clone();
+        glib::timeout_add_local(std::time::Duration::from_secs(1), move || {
+            let (Some(status), Some(detail), Some(state)) = (
+                weak_status.upgrade(),
+                weak_detail.upgrade(),
+                state.upgrade(),
+            ) else {
+                return glib::ControlFlow::Break;
+            };
+            if status.root().is_none() {
+                return glib::ControlFlow::Break;
+            }
+            let state = state.borrow();
+            if let Some(device) = state.devices.iter().find(|d| d.id == id) {
+                status.set_text(&state.row_status(&id));
+                detail.set_text(&details(device));
+            }
+            glib::ControlFlow::Continue
+        });
         let estimate = label(
             &d.timing.map_or_else(
                 || "Estimativa não configurada".into(),
@@ -592,7 +720,12 @@ impl Manager {
                 m.change(move || result(devices::select(&id)));
             } else {
                 let m = m.clone();
-                let target = target.clone();
+                let target = m
+                    .panel
+                    .registered()
+                    .into_iter()
+                    .find(|d| d.id == target.id)
+                    .unwrap_or_else(|| target.clone());
                 m.busy(true);
                 m.notice.set_text("Verificando máquina…");
                 work(
@@ -614,7 +747,12 @@ impl Manager {
             let target = d.clone();
             check.connect_clicked(move |_| {
                 let m = m.clone();
-                let target = target.clone();
+                let target = m
+                    .panel
+                    .registered()
+                    .into_iter()
+                    .find(|d| d.id == target.id)
+                    .unwrap_or_else(|| target.clone());
                 let id = target.id.clone();
                 m.busy(true);
                 m.notice.set_text("Verificando conexão…");
@@ -750,15 +888,63 @@ impl Manager {
             move |r| m.verified(r),
         );
     }
+    fn cancel_discovery(&self) {
+        if let Some(scan) = self.scanning.borrow().as_ref() {
+            scan.cancelled.store(true, Ordering::Relaxed);
+            self.cancel_scan.set_sensitive(false);
+            self.notice.set_text("Cancelando busca…");
+        }
+    }
     fn scan(&self) {
+        if self.scanning.borrow().is_some() {
+            return;
+        }
         self.busy(true);
+        let progress = Arc::new(devices::ScanProgress::default());
+        *self.scanning.borrow_mut() = Some(progress.clone());
+        self.cancel_scan.set_visible(true);
+        self.cancel_scan.set_sensitive(true);
+        self.progress.set_visible(true);
+        self.progress.set_fraction(0.);
+        self.progress.set_text(Some("Preparando busca…"));
+        let weak = self.progress.downgrade();
+        let scan = progress.clone();
+        let active = Rc::downgrade(&self.scanning);
+        glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+            let (Some(bar), Some(active)) = (weak.upgrade(), active.upgrade()) else {
+                return glib::ControlFlow::Break;
+            };
+            if active
+                .borrow()
+                .as_ref()
+                .is_none_or(|p| !Arc::ptr_eq(p, &scan))
+            {
+                return glib::ControlFlow::Break;
+            }
+            let total = scan.total.load(Ordering::Relaxed);
+            let checked = scan.checked.load(Ordering::Relaxed);
+            let replies = scan.replies.load(Ordering::Relaxed);
+            if total > 0 {
+                bar.set_fraction(checked as f64 / total as f64);
+                bar.set_text(Some(&format!(
+                    "{checked}/{total} endereços · {replies} respostas"
+                )));
+            } else {
+                bar.pulse();
+            }
+            glib::ControlFlow::Continue
+        });
         self.notice.set_text("Procurando máquinas na rede local…");
         let m = self.clone();
         work(
-            || result(devices::scan_local()),
+            move || result(devices::scan_local(&progress)),
             move |r| {
+                m.scanning.borrow_mut().take();
+                m.cancel_scan.set_visible(false);
+                m.progress.set_visible(false);
                 match r {
-                    Ok(found) => {
+                    Ok(Some(scan)) => {
+                        let found = scan.found;
                         {
                             let mut state = m.panel.state.borrow_mut();
                             state.verified.clear();
@@ -772,14 +958,99 @@ impl Manager {
                         }
                         m.panel.mark_verified(&found);
                         m.notice.set_text(&format!(
-                            "{} máquina(s) encontradas. Selecione as que deseja utilizar.",
-                            found.len()
+                            "{} máquina(s) encontradas. {}",
+                            found.len(),
+                            if scan.ambiguous > 0 {
+                                format!("{} identidade(s) ambíguas ignoradas.", scan.ambiguous)
+                            } else {
+                                "Selecione as que deseja utilizar.".into()
+                            }
                         ));
                     }
+                    Ok(None) => m
+                        .notice
+                        .set_text("Busca cancelada. Nenhum cadastro alterado."),
                     Err(e) => m.notice.set_text(&e),
                 }
                 m.refresh();
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn device(id: &str) -> Device {
+        Device {
+            id: id.into(),
+            name: id.into(),
+            host: "10.42.1.24".parse().unwrap(),
+            firmware: String::new(),
+            width: 1600,
+            height: 2600,
+            model: 56,
+            timing: None,
+        }
+    }
+    #[test]
+    fn destination_switch_requests_fresh_check_and_invalidates_old_results() {
+        let now = std::time::Instant::now();
+        let mut state = State {
+            devices: vec![device("a"), device("b")],
+            active: vec!["a".into(), "b".into()],
+            selected: Some("a".into()),
+            ..Default::default()
+        };
+        state.last_checked.insert("a".into(), now);
+        state.last_checked.insert("b".into(), now);
+        let revision = state.revision;
+        state.update_registry(
+            vec![device("a"), device("b")],
+            vec!["a".into(), "b".into()],
+            Some("b".into()),
+        );
+        assert_ne!(revision, state.revision);
+        assert_eq!(state.next_check(now).unwrap().id, "b");
+        assert_eq!(
+            state.row_status("b"),
+            "Destino selecionado · Não verificada"
+        );
+        state.verified.insert("b".into());
+        assert_eq!(
+            state.row_status("b"),
+            "Destino selecionado · Conectada na última consulta"
+        );
+    }
+
+    #[test]
+    fn monitoring_prioritizes_selected_then_oldest_due_active_device() {
+        let now = std::time::Instant::now();
+        let mut state = State {
+            devices: vec![device("a"), device("b"), device("c")],
+            active: vec!["a".into(), "b".into()],
+            selected: Some("b".into()),
+            ..Default::default()
+        };
+        assert_eq!(state.next_check(now).unwrap().id, "b");
+        state.last_checked.insert("b".into(), now);
+        assert_eq!(state.next_check(now).unwrap().id, "a");
+        state.checking.insert("a".into());
+        assert!(state.next_check(now).is_none());
+        state.checking.clear();
+        state.last_checked.insert("a".into(), now);
+        assert!(state.next_check(now).is_none());
+        state.managing = true;
+        let later = now + std::time::Duration::from_secs(31);
+        assert!(state.next_check(later).is_none());
+        state.managing = false;
+        state
+            .last_checked
+            .insert("a".into(), now - std::time::Duration::from_secs(1));
+        assert_eq!(state.next_check(later).unwrap().id, "a");
+        state.active.retain(|id| id != "a");
+        state.retain_registered();
+        assert!(!state.last_checked.contains_key("a"));
+        assert_eq!(state.next_check(later).unwrap().id, "b");
     }
 }
