@@ -1185,3 +1185,24 @@ AT-SPI did not expose the original composite cell label; the final
 build assigns the status to the size description and icon label.
 Those final accessibility properties have not been independently
 retested. No real files or queue entries were changed.
+
+## Privacy and transport hardening
+
+The local application data directory must be a real directory with no
+group or other access. Existing shared directories are rejected instead
+of silently changing their permissions. Diagnostic responses must return
+HTTP 200, and multipart filenames are validated again at the upload
+boundary. Inherited TLS key logging is disabled for the curl child
+process; the existing response limit is checked before parsing. The
+legacy machine TLS certificate exception remains unchanged: use only
+a trusted local network, and do not expose machine services to the
+internet. No inbound application listener or telemetry endpoint is
+implemented.
+
+99 tests, Clippy, formatting and locked build passed. Isolated CLI
+checks used a synthetic machine response to verify accepted HTTP 200,
+rejected HTTP 302, disabled inherited key logging, private directory
+creation and rejection of a shared directory. No physical transfer or
+external network scan was performed. Public examples and historical
+fixtures are synthetic; avoid publishing logs, screenshots, database
+copies or machine identifiers. AI-assisted development.
