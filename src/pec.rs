@@ -99,6 +99,18 @@ impl Design {
     }
 
     pub fn hoop_svg(&self, hoop: crate::hoops::Hoop, fit: crate::hoops::Fit) -> String {
+        self.hoop_frame(hoop, fit, false)
+    }
+
+    pub(crate) fn hoop_preview_svg(
+        &self,
+        hoop: crate::hoops::Hoop,
+        fit: crate::hoops::Fit,
+    ) -> String {
+        self.hoop_frame(hoop, fit, true)
+    }
+
+    fn hoop_frame(&self, hoop: crate::hoops::Hoop, fit: crate::hoops::Fit, tight: bool) -> String {
         use crate::hoops::Fit;
         let (left, top, right, bottom) = self.bounds();
         let (w, h) = self.checked_dimensions();
@@ -109,16 +121,24 @@ impl Design {
         let hw = f64::from(hoop.width) * scale;
         let hh = f64::from(hoop.height) * scale;
         let border = if overflows { "#c01c28" } else { "#26744e" };
-        let hx = 128. - hw / 2.;
-        let hy = 128. - hh / 2.;
+        let (fw, fh) = if tight {
+            (
+                (f64::from(w.max(hoop.width)) * scale + 16.).ceil(),
+                (f64::from(h.max(hoop.height)) * scale + 16.).ceil(),
+            )
+        } else {
+            (256., 256.)
+        };
+        let hx = (fw - hw) / 2.;
+        let hy = (fh - hh) / 2.;
         let mut svg = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\" viewBox=\"0 0 256 256\"><rect width=\"256\" height=\"256\" rx=\"8\" fill=\"#d2d0cb\"/><rect x=\"{hx:.2}\" y=\"{hy:.2}\" width=\"{hw:.2}\" height=\"{hh:.2}\" fill=\"#f3f0e8\"/>"
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{fw}\" height=\"{fh}\" viewBox=\"0 0 {fw} {fh}\"><rect width=\"{fw}\" height=\"{fh}\" rx=\"8\" fill=\"#d2d0cb\"/><rect x=\"{hx:.2}\" y=\"{hy:.2}\" width=\"{hw:.2}\" height=\"{hh:.2}\" fill=\"#f3f0e8\"/>"
         );
         let cx = (f64::from(left) + f64::from(right)) / 2.;
         let cy = (f64::from(top) + f64::from(bottom)) / 2.;
         self.write_paths(&mut svg, |x, y| {
             let (x, y) = (f64::from(x) - cx, f64::from(y) - cy);
-            (128. + x * scale, 128. + y * scale)
+            (fw / 2. + x * scale, fh / 2. + y * scale)
         });
         // Draw the hoop boundary above the stitches so its actual limit
         // remains visible even when a design crosses it. The translucent
@@ -133,8 +153,8 @@ impl Design {
             let _ = write!(
                 svg,
                 "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{dw:.2}\" height=\"{dh:.2}\" fill=\"none\" stroke=\"#c01c28\" stroke-width=\"0.75\" opacity=\"0.8\"/>",
-                128. - dw / 2.,
-                128. - dh / 2.
+                (fw - dw) / 2.,
+                (fh - dh) / 2.
             );
         }
         svg.push_str("</svg>");
@@ -142,14 +162,27 @@ impl Design {
     }
 
     pub fn svg(&self) -> String {
+        self.design_frame(false)
+    }
+
+    pub(crate) fn preview_svg(&self) -> String {
+        self.design_frame(true)
+    }
+
+    fn design_frame(&self, tight: bool) -> String {
         let (left, top, right, bottom) = self.bounds();
         let w = (f64::from(right) - f64::from(left)).max(1.0);
         let h = (f64::from(bottom) - f64::from(top)).max(1.0);
         let scale = (224.0 / w).min(224.0 / h);
-        let ox = (256.0 - w * scale) / 2.0;
-        let oy = (256.0 - h * scale) / 2.0;
-        let mut svg = String::from(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\" viewBox=\"0 0 256 256\"><rect width=\"256\" height=\"256\" rx=\"8\" fill=\"#f3f0e8\"/>",
+        let (fw, fh) = if tight {
+            ((w * scale + 12.).ceil(), (h * scale + 12.).ceil())
+        } else {
+            (256., 256.)
+        };
+        let ox = (fw - w * scale) / 2.;
+        let oy = (fh - h * scale) / 2.;
+        let mut svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{fw}\" height=\"{fh}\" viewBox=\"0 0 {fw} {fh}\"><rect width=\"{fw}\" height=\"{fh}\" rx=\"8\" fill=\"#f3f0e8\"/>"
         );
         self.write_paths(&mut svg, |x, y| {
             (

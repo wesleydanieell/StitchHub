@@ -112,19 +112,17 @@ pub(super) struct Viewport {
     area: gtk::DrawingArea,
 }
 impl Viewport {
-    pub fn new(animated_zoom: bool) -> (Self, gtk::Box) {
+    pub fn new(animated_zoom: bool, expanded: bool) -> (Self, gtk::Box) {
         let area = gtk::DrawingArea::new();
-        area.set_content_width(248);
+        // A fixed inspector height prevents a popover, focus change or
+        // newly measured child from resizing the embroidery preview.
+        area.set_content_width(220);
         area.set_content_height(248);
         area.set_hexpand(true);
-        // Use the available width when the inspector is resized, without
-        // letting a very wide panel consume an unbounded vertical area.
-        area.connect_resize(|area, width, _| {
-            let height = width.clamp(248, 560);
-            if area.content_height() != height {
-                area.set_content_height(height);
-            }
-        });
+        area.set_vexpand(expanded);
+        if !expanded {
+            area.set_valign(gtk::Align::Start);
+        }
         area.add_css_class("card");
         area.set_tooltip_text(Some("Ctrl + rolagem: zoom · Arraste para navegar"));
         let caption = super::label("100%", "caption");
@@ -236,6 +234,19 @@ impl Viewport {
 
 type PreviewImage = Rc<std::cell::RefCell<Option<gtk::gdk_pixbuf::Pixbuf>>>;
 
+pub(super) fn clip_canvas(cr: &gtk::cairo::Context, w: i32, h: i32) {
+    let (vw, vh) = (f64::from(w), f64::from(h));
+    let r = 9_f64.min(vw / 2.).min(vh / 2.);
+    let quarter = std::f64::consts::FRAC_PI_2;
+    cr.new_sub_path();
+    cr.arc(vw - r, r, r, -quarter, 0.);
+    cr.arc(vw - r, vh - r, r, 0., quarter);
+    cr.arc(r, vh - r, r, quarter, 2. * quarter);
+    cr.arc(r, r, r, 2. * quarter, 3. * quarter);
+    cr.close_path();
+    cr.clip();
+}
+
 fn attach_preview(viewport: &Viewport, pixbuf: &PreviewImage) {
     let camera = viewport.state();
     let pixbuf = pixbuf.clone();
@@ -245,71 +256,59 @@ fn attach_preview(viewport: &Viewport, pixbuf: &PreviewImage) {
             return;
         };
         let c = camera.get();
-        let size = f64::from(w.min(h)) * c.zoom;
-        let x = (f64::from(w) - size) / 2. + c.x * f64::from(w);
-        let y = (f64::from(h) - size) / 2. + c.y * f64::from(h);
+        let scale = (f64::from(w) / f64::from(p.width())).min(f64::from(h) / f64::from(p.height()))
+            * c.zoom;
+        let width = f64::from(p.width()) * scale;
+        let height = f64::from(p.height()) * scale;
+        let x = (f64::from(w) - width) / 2. + c.x * f64::from(w);
+        let y = (f64::from(h) - height) / 2. + c.y * f64::from(h);
+        // Clip both the full cloth background and the zoomed image to
+        // the viewport, keeping the original rounded card silhouette.
         let _ = cr.save();
+        clip_canvas(cr, w, h);
+        // Extend the cloth background to the full viewport, rather than
+        // showing the rectangular image as a separate floating card.
+        let bg = p.read_pixel_bytes();
+        // Sample the middle of the top edge, away from rounded corners.
+        let offset = (p.width() as usize / 2) * p.n_channels() as usize;
+        if let Some(rgb) = bg.as_ref().get(offset..offset + 3) {
+            cr.set_source_rgb(
+                f64::from(rgb[0]) / 255.,
+                f64::from(rgb[1]) / 255.,
+                f64::from(rgb[2]) / 255.,
+            );
+            let _ = cr.paint();
+        }
         cr.translate(x, y);
-        cr.scale(size / f64::from(p.width()), size / f64::from(p.height()));
+        cr.scale(scale, scale);
         cr.set_source_pixbuf(p, 0., 0.);
         let _ = cr.paint();
         let _ = cr.restore();
     });
 }
 
-pub(super) fn static_preview() -> (gtk::Box, impl Fn(Option<super::thumbnails::Pixels>)) {
-    let (viewport, panel) = Viewport::new(true);
-    let pixbuf: PreviewImage = Rc::new(std::cell::RefCell::new(None));
+pub(super) fn expanded_preview(pixels: gtk::gdk_pixbuf::Pixbuf) -> gtk::Box {
+    let (viewport, panel) = Viewport::new(true, true);
+    attach_preview(&viewport, &Rc::new(RefCell::new(Some(pixels))));
+    panel
+}
+
+pub(super) fn static_preview() -> (
+    gtk::Box,
+    impl Fn(Option<super::thumbnails::Pixels>),
+    impl Fn() -> Option<gtk::gdk_pixbuf::Pixbuf>,
+) {
+    let (viewport, panel) = Viewport::new(true, false);
+    let pixbuf: PreviewImage = Rc::new(RefCell::new(None));
     attach_preview(&viewport, &pixbuf);
-    let expand = super::icon("view-fullscreen-symbolic", "Ampliar visualização");
-    expand.add_css_class("flat");
-    expand.set_sensitive(false);
-    if let Some(controls) = panel.last_child().and_downcast::<gtk::Box>() {
-        controls.append(&expand);
-    }
-    let image = pixbuf.clone();
-    expand.connect_clicked(move |button| {
-        let Some(parent) = button.root().and_downcast::<gtk::Window>() else {
-            return;
-        };
-        // Freeze the current image in the dialog. No re-read, re-decode or
-        // mutation of the design, and no hidden dependency on selection.
-        let Some(pixels) = image.borrow().clone() else {
-            return;
-        };
-        let snapshot = Rc::new(std::cell::RefCell::new(Some(pixels)));
-        let (large, content) = Viewport::new(true);
-        large.area().set_vexpand(true);
-        attach_preview(&large, &snapshot);
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        root.append(&adw::HeaderBar::new());
-        content.set_margin_top(12);
-        content.set_margin_bottom(12);
-        content.set_margin_start(12);
-        content.set_margin_end(12);
-        content.set_vexpand(true);
-        root.append(&content);
-        let window = adw::Window::builder()
-            .title("Prévia da matriz")
-            .transient_for(&parent)
-            .modal(true)
-            .default_width(820)
-            .default_height(760)
-            .build();
-        window.set_content(Some(&root));
-        window.present();
-    });
+    let snapshot = pixbuf.clone();
     let area = viewport.area().downgrade();
-    let expand = expand.downgrade();
     let fade = std::cell::RefCell::new(None::<adw::TimedAnimation>);
     let update = move |pixels: Option<super::thumbnails::Pixels>| {
         if let Some(previous) = fade.borrow_mut().take() {
             previous.skip();
         }
         *pixbuf.borrow_mut() = pixels.map(super::thumbnails::Pixels::pixbuf);
-        if let Some(button) = expand.upgrade() {
-            button.set_sensitive(pixbuf.borrow().is_some());
-        }
         if let Some(area) = area.upgrade() {
             area.queue_draw();
             if pixbuf.borrow().is_some() {
@@ -317,7 +316,7 @@ pub(super) fn static_preview() -> (gtk::Box, impl Fn(Option<super::thumbnails::P
             }
         }
     };
-    (panel, update)
+    (panel, update, move || snapshot.borrow().clone())
 }
 
 fn refresh(

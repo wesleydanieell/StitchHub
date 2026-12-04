@@ -243,15 +243,22 @@ impl PlaybackClock {
     }
 }
 
-pub(super) fn build(design: Design, picker: &gtk::DropDown, hoops: Vec<Hoop>) -> gtk::Box {
+pub(super) fn build(
+    design: Design,
+    picker: &gtk::DropDown,
+    hoops: Vec<Hoop>,
+    expanded: bool,
+) -> (gtk::Box, impl Fn() + use<>) {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 7);
     let geometry = Geometry::new(&design);
     let design = Rc::new(design);
     let total = design.sequence.len();
     // Camera changes rebuild the stitch raster; keep zoom direct here.
-    let (viewport, canvas) = super::viewport::Viewport::new(false);
+    let (viewport, canvas) = super::viewport::Viewport::new(false, expanded);
     let area = viewport.area().clone();
     let camera = viewport.state();
+    canvas.set_vexpand(expanded);
+    panel.set_vexpand(expanded);
     panel.append(&canvas);
     let progress =
         gtk::Scale::with_range(gtk::Orientation::Horizontal, 0., total.max(1) as f64, 1.);
@@ -260,10 +267,11 @@ pub(super) fn build(design: Design, picker: &gtk::DropDown, hoops: Vec<Hoop>) ->
     progress.set_sensitive(total > 0);
     progress.set_tooltip_text(Some("Posição na sequência de bordado"));
     panel.append(&progress);
-    let status = label("", "caption");
+    let status = label("", "dim-label");
     status.set_wrap(true);
     panel.append(&status);
-    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+
     let reset = icon("media-skip-backward-symbolic", "Voltar ao início");
     let play = icon("media-playback-start-symbolic", "Reproduzir simulação");
     let back = icon("go-previous-symbolic", "Comando anterior");
@@ -275,14 +283,23 @@ pub(super) fn build(design: Design, picker: &gtk::DropDown, hoops: Vec<Hoop>) ->
     }
     let speed = gtk::DropDown::from_strings(&["100/s", "500/s", "2.000/s", "10.000/s"]);
     speed.set_selected(1);
-    speed.set_hexpand(true);
     speed.set_tooltip_text(Some(
         "Velocidade de comandos por segundo (visual, não tempo de produção)",
     ));
+    play.remove_css_class("flat");
+    play.add_css_class("suggested-action");
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    controls.append(&spacer);
     controls.append(&speed);
     panel.append(&controls);
+    let options = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    options.set_margin_top(8);
+    options.set_margin_bottom(8);
+    options.set_margin_start(8);
+    options.set_margin_end(8);
     let travel = gtk::CheckButton::with_label("Mostrar saltos e cortes");
-    panel.append(&travel);
+
     let blocks = Rc::new(color_blocks(&design.sequence));
     let block_names = blocks
         .iter()
@@ -302,6 +319,16 @@ pub(super) fn build(design: Design, picker: &gtk::DropDown, hoops: Vec<Hoop>) ->
     block_row.append(&label("Cor", "dim-label"));
     block_row.append(&swatch);
     block_row.append(&color_picker);
+    options.append(&travel);
+    let settings = gtk::MenuButton::new();
+    settings.set_icon_name("view-more-symbolic");
+    settings.set_tooltip_text(Some("Opções da simulação"));
+    settings.update_property(&[gtk::accessible::Property::Label("Opções da simulação")]);
+    settings.add_css_class("flat");
+    let popover = gtk::Popover::new();
+    popover.set_child(Some(&options));
+    settings.set_popover(Some(&popover));
+    block_row.append(&settings);
     panel.append(&block_row);
     let synchronizing = Rc::new(Cell::new(false));
     {
@@ -374,6 +401,8 @@ pub(super) fn build(design: Design, picker: &gtk::DropDown, hoops: Vec<Hoop>) ->
             let raster = cache.as_mut().unwrap();
             let view = raster.view;
             raster.advance(&design.sequence, end, view, key.3);
+            let _ = cr.save();
+            super::viewport::clip_canvas(cr, w, h);
             view.background(cr);
             if cr.set_source_surface(&raster.surface, 0., 0.).is_ok() {
                 let _ = cr.paint();
@@ -388,6 +417,7 @@ pub(super) fn build(design: Design, picker: &gtk::DropDown, hoops: Vec<Hoop>) ->
                 cr.set_line_width(1.2);
                 let _ = cr.stroke();
             }
+            let _ = cr.restore();
         });
     }
     {
@@ -542,7 +572,14 @@ pub(super) fn build(design: Design, picker: &gtk::DropDown, hoops: Vec<Hoop>) ->
             });
         });
     }
-    panel
+    let play = play.downgrade();
+    let pause = move || {
+        playing.set(false);
+        if let Some(play) = play.upgrade() {
+            play.set_icon_name("media-playback-start-symbolic");
+        }
+    };
+    (panel, pause)
 }
 
 #[cfg(test)]

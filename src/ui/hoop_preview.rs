@@ -104,7 +104,7 @@ fn rasterize_preview(
     hoop: Option<Preview>,
     size: i32,
 ) -> Option<super::thumbnails::Pixels> {
-    let svg = hoop.map_or_else(|| d.svg(), |p| d.hoop_svg(p.hoop, p.fit));
+    let svg = hoop.map_or_else(|| d.preview_svg(), |p| d.hoop_preview_svg(p.hoop, p.fit));
     super::thumbnails::rasterize(&svg, size)
 }
 
@@ -146,40 +146,56 @@ fn compact_fit(fit: Option<Fit>) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-struct FitCell {
-    image: gtk::Image,
-    status: gtk::Label,
+fn fit_cell(hoop: Hoop, fit: Option<Fit>) -> gtk::Box {
+    let (text, symbol, class) = compact_fit(fit);
+    let cell = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    cell.add_css_class("hoop-cell");
+    cell.set_hexpand(true);
+    cell.set_halign(gtk::Align::Fill);
+    let image = gtk::Image::from_icon_name(symbol);
+    image.set_pixel_size(14);
+    image.add_css_class(class);
+    cell.append(&image);
+    let size = label(&hoop.name().replace(" mm", ""), "caption");
+    size.set_xalign(0.5);
+    size.set_hexpand(true);
+    cell.append(&size);
+    let description = format!("{} · {text}", hoop.name());
+    cell.set_tooltip_text(Some(&description));
+    size.update_property(&[gtk::accessible::Property::Description(text)]);
+    image.update_property(&[gtk::accessible::Property::Label(text)]);
+    cell
 }
 
-impl FitCell {
-    fn new(hoop: Hoop) -> (gtk::Box, Self) {
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 3);
-        column.add_css_class("hoop-cell");
-        column.set_hexpand(true);
-        let size = label(&hoop.name().replace(" mm", ""), "caption");
-        size.set_xalign(0.5);
-        column.append(&size);
-        let image = gtk::Image::from_icon_name("dialog-question-symbolic");
-        image.set_pixel_size(16);
-        let status = label("Indefinido", "caption");
-        status.set_xalign(0.5);
-        status.set_wrap(true);
-        column.append(&image);
-        column.append(&status);
-        let cell = Self { image, status };
-        (column, cell)
+fn fit_legend() -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    row.set_halign(gtk::Align::Start);
+    for (fit, title) in [
+        (Fit::Fits, "Cabe"),
+        (Fit::Rotated, "Girar"),
+        (Fit::TooLarge, "Não cabe"),
+    ] {
+        let (_, symbol, class) = compact_fit(Some(fit));
+        let image = gtk::Image::from_icon_name(symbol);
+        image.set_pixel_size(12);
+        image.add_css_class(class);
+        let item = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        item.append(&image);
+        item.append(&label(title, "caption"));
+        row.append(&item);
     }
-    fn update(&self, fit: Option<Fit>) {
-        let (text, symbol, class) = compact_fit(fit);
-        self.image.set_icon_name(Some(symbol));
-        self.image.add_css_class(class);
-        self.status.set_text(text);
-        self.status.add_css_class(class);
-        let detail = fit
-            .map(|f| fit_status(f).0)
-            .unwrap_or("Não foi possível verificar a geometria");
-        self.status.set_tooltip_text(Some(detail));
-    }
+    row
+}
+
+fn metric_cell(caption: &str, value: &str) -> gtk::Box {
+    let cell = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let value = label(value, "");
+    value.set_wrap(true);
+    cell.append(&value);
+    let caption = label(caption, "caption");
+    caption.add_css_class("dim-label");
+    cell.append(&caption);
+    cell
 }
 
 fn dimensions(w: u32, h: u32) -> String {
@@ -277,7 +293,7 @@ impl Inspector {
     fn reset(&self) {
         self.state.expander.borrow_mut().take();
         clear(&self.content);
-        self.content.append(&label("Visualizador", "title-4"));
+        self.content.append(&label("Visualizador", "heading"));
     }
 
     fn message(&self, message: &str) {
@@ -312,15 +328,6 @@ impl Inspector {
             return;
         }
 
-        let source = label(
-            if items[0].job.is_some() {
-                "Fila de transferências"
-            } else {
-                "Explorador e bibliotecas"
-            },
-            "caption",
-        );
-        self.content.append(&source);
         let preview = gtk::Box::new(gtk::Orientation::Vertical, 8);
         if items.len() > 1 {
             let model = gtk::StringList::new(&[]);
@@ -345,8 +352,9 @@ impl Inspector {
             });
             let documents = gtk::ListView::new(Some(selection.clone()), Some(factory));
             documents.add_css_class("boxed-list");
+            documents.set_show_separators(true);
             documents.add_css_class("inspector-documents");
-            documents.set_single_click_activate(true);
+            documents.set_single_click_activate(false);
             let stack = gtk::Stack::new();
             stack.set_transition_type(gtk::StackTransitionType::Crossfade);
             stack.set_transition_duration(150);
@@ -423,12 +431,18 @@ impl Inspector {
                 .first_child()
                 .and_downcast::<gtk::ScrolledWindow>()
                 .map(|s| s.downgrade());
-            let state = self.state.clone();
-            let jump = update.clone();
+            let active_update = update.clone();
+            let selected_row = selection.downgrade();
+            stack.connect_visible_child_name_notify(move |stack| {
+                if stack.visible_child_name().as_deref() == Some("detail")
+                    && let Some(selection) = selected_row.upgrade()
+                    && selection.selected() != gtk::INVALID_LIST_POSITION
+                {
+                    active_update(selection.selected() as usize);
+                }
+            });
             let stack = stack.downgrade();
-            documents.connect_activate(move |_, index| {
-                state.compare.set(true);
-                jump(index as usize);
+            documents.connect_activate(move |_, _| {
                 if let Some(stack) = stack.upgrade() {
                     stack.set_visible_child_name("detail");
                 }
@@ -445,10 +459,10 @@ impl Inspector {
 
     fn summary(&self, items: &[SelectionItem], documents: &gtk::ListView, page: &gtk::Box) {
         let overview = gtk::Box::new(gtk::Orientation::Vertical, 5);
-        overview.add_css_class("inspector-summary");
+
         overview.append(&label(
             &format!("{} matrizes selecionadas", items.len()),
-            "heading",
+            "title-3",
         ));
         let mut formats = BTreeMap::<String, usize>::new();
         let mut known = 0;
@@ -470,55 +484,60 @@ impl Inspector {
         let types = label(&types, "dim-label");
         types.set_wrap(true);
         overview.append(&types);
-        if known > 0 {
-            overview.append(&label(&format!("{stitches} pontos no total"), "heading"));
-            overview.append(&label(
-                &format!("{colors} blocos de cor no total"),
-                "dim-label",
-            ));
-        }
-        if known < items.len() {
-            let hint = label(
-                &format!(
-                    "Metadados disponíveis para {known} de {} matrizes.",
-                    items.len()
-                ),
-                "dim-label",
-            );
-            hint.set_wrap(true);
-            overview.append(&hint);
-        }
         let estimated = items
             .iter()
             .filter_map(SelectionItem::estimated_seconds)
             .collect::<Vec<_>>();
-        if !estimated.is_empty() {
-            let text = label(
+        let metrics = gtk::Grid::builder()
+            .column_homogeneous(true)
+            .column_spacing(8)
+            .build();
+        let points = if known > 0 {
+            stitches.to_string()
+        } else {
+            "—".into()
+        };
+        let blocks = if known > 0 {
+            colors.to_string()
+        } else {
+            "—".into()
+        };
+        let time = if estimated.is_empty() {
+            "—".into()
+        } else {
+            format!(
+                "~{}",
+                crate::timing::duration(estimated.iter().copied().sum())
+            )
+        };
+        metrics.attach(&metric_cell("Pontos", &points), 0, 0, 1, 1);
+        metrics.attach(&metric_cell("Blocos de cor", &blocks), 1, 0, 1, 1);
+        metrics.attach(&metric_cell("Tempo total", &time), 2, 0, 1, 1);
+        overview.append(&metrics);
+        if known < items.len() || (!estimated.is_empty() && estimated.len() < items.len()) {
+            let hint = label(
                 &format!(
-                    "Bordado somado: ~{} · {} de {} matrizes",
-                    crate::timing::duration(estimated.iter().copied().sum()),
+                    "Totais parciais: {known}/{} com metadados · {}/{} com tempo",
+                    items.len(),
                     estimated.len(),
                     items.len()
                 ),
-                "heading",
+                "caption",
             );
-            text.set_wrap(true);
-            overview.append(&text);
+            hint.set_wrap(true);
+            overview.append(&hint);
         }
         page.append(&overview);
         page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        page.append(&label("Documentos", "heading"));
-        let hint = label(
-            "Bastidores em mm, com base nos metadados catalogados. Clique em uma matriz para abrir seus detalhes.",
-            "caption",
-        );
-        hint.set_wrap(true);
-        page.append(&hint);
+        let heading = label("Matrizes · bastidores (mm)", "heading");
+        heading.set_tooltip_text(Some("Clique duas vezes para abrir uma matriz."));
+        page.append(&heading);
+        page.append(&fit_legend());
         // A bounded viewport lets ListView recycle rows instead of
         // allocating a grid of hoop widgets for every selected design.
         let list_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
-            .min_content_height(320)
+            .min_content_height(180)
             .max_content_height(440)
             .propagate_natural_height(true)
             .child(documents)
@@ -529,8 +548,8 @@ impl Inspector {
 
 fn summary_row(item: &SelectionItem) -> gtk::Box {
     let body = gtk::Box::new(gtk::Orientation::Vertical, 5);
-    body.set_margin_top(8);
-    body.set_margin_bottom(8);
+    body.set_margin_top(10);
+    body.set_margin_bottom(10);
     body.set_margin_start(8);
     body.set_margin_end(8);
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 5);
@@ -542,7 +561,7 @@ fn summary_row(item: &SelectionItem) -> gtk::Box {
     body.append(&header);
     let detail = match item.metadata {
         Some((w, h, s, c)) => {
-            format!("{}\n{s} pontos · {c} cores", dimensions(w, h))
+            format!("{}\n{s} pontos · {c} blocos", dimensions(w, h))
         }
         None if item.invalid => "Arquivo inválido".into(),
         None => "Metadados indisponíveis".into(),
@@ -550,15 +569,16 @@ fn summary_row(item: &SelectionItem) -> gtk::Box {
     let detail = label(&detail, "dim-label");
     detail.set_wrap(true);
     body.append(&detail);
-    body.append(&label(&item.timing_label(), "caption"));
+    let technical = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    technical.append(&label(&item.timing_label(), "dim-label"));
     if let Some(source) = item.source_label() {
         let text = label(&source, "caption");
         text.set_wrap(true);
-        body.append(&text);
+        technical.append(&text);
     }
     let profile = label(&item.planning.name, "caption");
     profile.set_wrap(true);
-    body.append(&profile);
+    technical.append(&profile);
 
     // Indexed dimensions already include the decoded movement bounds.
     // These are snapshot estimates; opening a design and transfer preflight
@@ -572,12 +592,95 @@ fn summary_row(item: &SelectionItem) -> gtk::Box {
         .metadata
         .map(|(w, h, _, _)| hoop_fits(&item.planning.hoops, w, h));
     for (i, &hoop) in item.planning.hoops.iter().enumerate() {
-        let (widget, cell) = FitCell::new(hoop);
-        cell.update(results.as_ref().and_then(|r| r.get(i)).copied());
+        let widget = fit_cell(hoop, results.as_ref().and_then(|r| r.get(i)).copied());
         fits.attach(&widget, (i % 3) as i32, (i / 3) as i32, 1, 1);
     }
     body.append(&fits);
+    let count = results.as_ref().map(|fits| {
+        fits.iter()
+            .filter(|&&f| f == Fit::Fits || f == Fit::Rotated)
+            .count()
+    });
+    let caption = count.map_or_else(
+        || "Compatibilidade indefinida".into(),
+        |n| format!("{n}/{} bastidores compatíveis", item.planning.hoops.len()),
+    );
+    let more = gtk::Expander::new(Some("Detalhes"));
+    fits.set_tooltip_text(Some(&caption));
+    more.set_child(Some(&technical));
+    body.append(&more);
     body
+}
+
+type Pause = Rc<RefCell<Option<Box<dyn Fn()>>>>;
+
+fn viewer_modes(
+    canvas: &gtk::Box,
+    item: SelectionItem,
+    picker: &gtk::DropDown,
+    expanded: bool,
+) -> (gtk::Box, gtk::Stack, Pause) {
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let stack = gtk::Stack::new();
+    stack.set_vhomogeneous(false);
+    stack.set_vexpand(expanded);
+    stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+    stack.set_transition_duration(150);
+    stack.add_titled(canvas, Some("preview"), "Prévia");
+    let simulator = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    simulator.set_vexpand(expanded);
+    stack.add_titled(&simulator, Some("simulation"), "Simulação");
+    let switcher = gtk::StackSwitcher::new();
+    switcher.set_stack(Some(&stack));
+    switcher.set_hexpand(true);
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    header.append(&switcher);
+    body.append(&header);
+    body.append(&stack);
+    let pause: Pause = Rc::new(RefCell::new(None));
+    let pause_slot = pause.clone();
+    let loaded = Cell::new(false);
+    let simulator = simulator.downgrade();
+    let picker = picker.downgrade();
+    stack.connect_visible_child_name_notify(move |stack| {
+        if stack.visible_child_name().as_deref() != Some("simulation") || loaded.replace(true) {
+            return;
+        }
+        let Some(simulator) = simulator.upgrade() else {
+            return;
+        };
+        simulator.append(&label("Preparando sequência…", "dim-label"));
+        let (item, simulator, picker, pause) = (
+            item.clone(),
+            simulator.downgrade(),
+            picker.clone(),
+            pause_slot.clone(),
+        );
+        let hoops = item.planning.hoops.clone();
+        work(
+            move || item.read_simulation(),
+            move |out| {
+                let (Some(simulator), Some(picker)) = (simulator.upgrade(), picker.upgrade())
+                else {
+                    return;
+                };
+                clear(&simulator);
+                match out {
+                    Ok(d) => {
+                        let (content, stop) = super::simulation::build(d, &picker, hoops, expanded);
+                        *pause.borrow_mut() = Some(Box::new(stop));
+                        simulator.append(&content);
+                    }
+                    Err(e) => {
+                        let hint = label(&e, "dim-label");
+                        hint.set_wrap(true);
+                        simulator.append(&hint);
+                    }
+                }
+            },
+        );
+    });
+    (body, stack, pause)
 }
 
 impl PreviewState {
@@ -590,7 +693,10 @@ impl PreviewState {
             return;
         };
         let filename = label(&name(&item.path), "heading");
-        filename.set_wrap(true);
+        filename.remove_css_class("heading");
+        filename.add_css_class("dim-label");
+        filename.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        filename.set_tooltip_text(Some(&item.path.to_string_lossy()));
         preview.append(&filename);
         if let Some(source) = item.source_label() {
             let text = label(&source, "dim-label");
@@ -643,9 +749,9 @@ impl PreviewState {
                             })
                             .collect::<Vec<_>>();
                         preview.remove(&loading);
-                        let title = label(&planning.name, "dim-label");
-                        title.set_wrap(true);
-                        preview.append(&title);
+                        let subtitle = label(&dimensions(w, h), "title-3");
+                        subtitle.set_wrap(true);
+
                         let names = std::iter::once("Sem bastidor".to_owned())
                             .chain(planning.hoops.iter().copied().map(|h| {
                                 let name = h.name();
@@ -659,49 +765,101 @@ impl PreviewState {
                         let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
                         let picker = gtk::DropDown::from_strings(&refs);
                         picker.set_hexpand(true);
-                        preview.append(&picker);
-                        if let Some(best) = smallest_compatible(&items) {
-                            let hint = label(
-                                &format!(
-                                    "Menor bastidor {}: {}",
-                                    if best.fit == Fit::Fits {
-                                        "na orientação atual"
-                                    } else {
-                                        "com rotação"
-                                    },
-                                    best.hoop.name()
-                                ),
-                                "caption",
-                            );
-                            hint.set_wrap(true);
-                            preview.append(&hint);
-                        } else if !items.is_empty() {
-                            let hint =
-                                label("Nenhum bastidor do perfil comporta esta matriz.", "warning");
-                            hint.set_wrap(true);
-                            preview.append(&hint);
-                        }
+                        picker.set_tooltip_text(Some(&planning.name));
+                        let hoop_section = gtk::Box::new(gtk::Orientation::Vertical, 6);
 
-                        let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
-                        let simulator = gtk::Box::new(gtk::Orientation::Vertical, 0);
-                        let views = gtk::Stack::new();
-                        views.set_vhomogeneous(false);
-                        views.set_transition_type(gtk::StackTransitionType::Crossfade);
-                        views.set_transition_duration(150);
-                        views.add_named(&main, Some("preview"));
-                        views.add_named(&simulator, Some("simulation"));
-                        preview.append(&views);
+                        picker.update_property(&[gtk::accessible::Property::Label("Bastidor")]);
+                        let hoop_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                        hoop_row.append(&label("Bastidor", "dim-label"));
+                        hoop_row.append(&picker);
+                        let hoop_controls = gtk::Box::new(gtk::Orientation::Vertical, 3);
+                        hoop_controls.append(&hoop_row);
+                        if planning.profile == crate::hoops::Profile::Reference {
+                            let reference = label("Referência não verificada", "caption");
+                            reference.add_css_class("dim-label");
+                            reference.set_tooltip_text(Some(&planning.name));
+                            hoop_section.append(&reference);
+                        }
                         let line = gtk::Box::new(gtk::Orientation::Horizontal, 5);
                         let image = gtk::Image::new();
                         let status = label("", "");
                         status.set_wrap(true);
                         line.append(&image);
                         line.append(&status);
-                        preview.append(&line);
+                        hoop_controls.append(&line);
                         let items = Rc::new(items);
-                        let (canvas, draw) = super::viewport::static_preview();
-                        main.append(&canvas);
-                        let views = views.downgrade();
+                        let (canvas, draw, snapshot) = super::viewport::static_preview();
+                        let (viewer, views, pause) =
+                            viewer_modes(&canvas, simulation_item.clone(), &picker, false);
+                        // Keep the selected hoop shared across both modes.
+                        viewer.insert_child_after(&hoop_controls, viewer.first_child().as_ref());
+                        let info = gtk::Box::new(gtk::Orientation::Vertical, 8);
+                        canvas.append(&info);
+                        let expand =
+                            super::icon("view-fullscreen-symbolic", "Ampliar visualização");
+                        expand.add_css_class("flat");
+                        if let Some(header) = viewer.first_child().and_downcast::<gtk::Box>() {
+                            header.append(&expand);
+                        }
+                        let snapshot = Rc::new(snapshot);
+                        let snapshot_for_window = snapshot.clone();
+                        let picker_weak = picker.downgrade();
+                        let views_weak = views.downgrade();
+                        let window_item = simulation_item.clone();
+                        expand.connect_clicked(move |button| {
+                            let (Some(parent), Some(picker), Some(views), Some(pixels)) = (
+                                button.root().and_downcast::<gtk::Window>(),
+                                picker_weak.upgrade(),
+                                views_weak.upgrade(),
+                                snapshot_for_window(),
+                            ) else {
+                                return;
+                            };
+                            if let Some(stop) = pause.borrow().as_ref() {
+                                stop();
+                            }
+                            let window_picker =
+                                gtk::DropDown::new(picker.model(), None::<gtk::Expression>);
+                            window_picker.set_selected(picker.selected());
+                            // Independent hoop choice is fixed to the snapshot, so the
+                            // preview and simulator always use the same frame.
+                            let canvas = super::viewport::expanded_preview(pixels);
+                            let (content, stack, _) =
+                                viewer_modes(&canvas, window_item.clone(), &window_picker, true);
+                            content.set_vexpand(true);
+                            content.set_margin_top(12);
+                            content.set_margin_bottom(12);
+                            content.set_margin_start(12);
+                            content.set_margin_end(12);
+                            let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                            root.append(&adw::HeaderBar::new());
+                            // Retain the fixed preset model for lazy simulation.
+                            let preset_name = window_picker
+                                .selected_item()
+                                .and_downcast::<gtk::StringObject>()
+                                .map(|name| name.string().to_string())
+                                .unwrap_or_default();
+                            let reference = label(&preset_name, "dim-label");
+                            reference.set_halign(gtk::Align::Center);
+                            root.append(&reference);
+                            window_picker.set_visible(false);
+                            root.append(&window_picker);
+                            root.append(&content);
+                            let window = adw::Window::builder()
+                                .title(format!("Visualizador · {}", name(&window_item.path)))
+                                .transient_for(&parent)
+                                .modal(true)
+                                .default_width(820)
+                                .default_height(760)
+                                .build();
+                            window.set_content(Some(&root));
+                            if views.visible_child_name().as_deref() == Some("simulation") {
+                                stack.set_visible_child_name("simulation");
+                            }
+                            window.present();
+                        });
+                        expand.set_sensitive(false);
+                        preview.append(&viewer);
                         let update = {
                             let items = items.clone();
                             let chosen = panel.preset.clone();
@@ -709,18 +867,24 @@ impl PreviewState {
                             let design = design.clone();
                             let serial = Rc::new(Cell::new(0u64));
                             let draw = Rc::new(draw);
+                            let expand = expand.downgrade();
                             move |index: u32| {
+                                if let Some(expand) = expand.upgrade() {
+                                    expand.set_sensitive(false);
+                                }
                                 let item = index
                                     .checked_sub(1)
                                     .and_then(|i| items.get(i as usize))
                                     .copied();
                                 chosen.set(item.map(|p| p.hoop));
                                 set_status(&image, &status, item.map(|p| p.fit));
+                                line.set_visible(item.is_some());
                                 draw(None);
                                 let ticket = serial.get().wrapping_add(1);
                                 serial.set(ticket);
                                 let (design, draw, serial, owner) =
                                     (design.clone(), draw.clone(), serial.clone(), owner.clone());
+                                let expand = expand.clone();
                                 work(
                                     move || Ok(rasterize_preview(&design, item, 1024)),
                                     move |out| {
@@ -732,7 +896,11 @@ impl PreviewState {
                                             return;
                                         }
                                         if let Ok(pixels) = out {
+                                            let ready = pixels.is_some();
                                             draw(pixels);
+                                            if let Some(expand) = expand.upgrade() {
+                                                expand.set_sensitive(ready);
+                                            }
                                         }
                                     },
                                 );
@@ -747,68 +915,59 @@ impl PreviewState {
                         );
                         update(picker.selected());
                         picker.connect_selected_notify(move |p| update(p.selected()));
-                        let simulate = gtk::ToggleButton::with_label("Simular bordado");
-                        simulate.add_css_class("flat");
-                        preview.insert_child_after(&simulate, Some(&picker));
-                        let simulation_loaded = Rc::new(Cell::new(false));
-                        let simulator_weak = simulator.downgrade();
-                        let picker_weak = picker.downgrade();
-                        let owner = Rc::downgrade(&panel);
-                        let hoops = planning.hoops.clone();
-                        simulate.connect_toggled(move |button| {
-                            let Some(simulator) = simulator_weak.upgrade() else {
-                                return;
-                            };
-                            if let Some(views) = views.upgrade() {
-                                views.set_visible_child_name(if button.is_active() {
-                                    "simulation"
-                                } else {
-                                    "preview"
-                                });
-                            }
-                            if !button.is_active() || simulation_loaded.replace(true) {
-                                return;
-                            }
-                            let loading = label("Preparando sequência…", "dim-label");
-                            simulator.append(&loading);
-                            let item = simulation_item.clone();
-                            let simulator = simulator.downgrade();
-                            let picker = picker_weak.clone();
-                            let owner = owner.clone();
-                            let hoops = hoops.clone();
-                            work(
-                                move || item.read_simulation(),
-                                move |out| {
-                                    if owner
-                                        .upgrade()
-                                        .is_none_or(|state| state.generation.get() != request_id)
-                                    {
-                                        return;
+                        let properties = gtk::Box::new(gtk::Orientation::Vertical, 5);
+                        properties.append(&subtitle);
+                        let metrics = gtk::Grid::builder()
+                            .column_homogeneous(true)
+                            .column_spacing(8)
+                            .build();
+                        metrics.attach(&metric_cell("Pontos", &stitches.to_string()), 0, 0, 1, 1);
+                        metrics.attach(
+                            &metric_cell("Blocos de cor", &colors.to_string()),
+                            1,
+                            0,
+                            1,
+                            1,
+                        );
+                        let estimate = timing.map_or_else(
+                            || "—".into(),
+                            |p| {
+                                format!(
+                                    "~{}",
+                                    crate::timing::duration(p.estimate(stitches, colors))
+                                )
+                            },
+                        );
+                        let estimate_cell = metric_cell("Tempo est.", &estimate);
+                        estimate_cell.set_tooltip_text(Some("Estimativa pela velocidade média e trocas de linha configuradas. Não inclui preparação, pausas ou variações de movimento."));
+                        metrics.attach(&estimate_cell, 2, 0, 1, 1);
+                        properties.append(&metrics);
+                        info.append(&properties);
+                        info.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+                        if let Some(best) = smallest_compatible(&items) {
+                            let hint = label(
+                                &format!(
+                                    "Menor compatível: {}{}",
+                                    best.hoop.name(),
+                                    if best.fit == Fit::Rotated {
+                                        " · girar 90°"
+                                    } else {
+                                        ""
                                     }
-                                    let (Some(simulator), Some(picker)) =
-                                        (simulator.upgrade(), picker.upgrade())
-                                    else {
-                                        return;
-                                    };
-                                    clear(&simulator);
-                                    match out {
-                                        Ok(d) => simulator
-                                            .append(&super::simulation::build(d, &picker, hoops)),
-                                        Err(e) => {
-                                            let hint = label(&e, "dim-label");
-                                            hint.set_wrap(true);
-                                            simulator.append(&hint);
-                                        }
-                                    }
-                                },
+                                ),
+                                "dim-label",
                             );
-                        });
-
-                        preview.append(&label(&dimensions(w, h), "heading"));
-                        preview.append(&label(
-                            &format!("{stitches} pontos · {colors} cores"),
-                            "dim-label",
-                        ));
+                            hint.set_wrap(true);
+                            hint.set_tooltip_text(Some(
+                                "Menor bastidor compatível, priorizando a orientação original.",
+                            ));
+                            hoop_section.append(&hint);
+                        } else if !items.is_empty() {
+                            let hint = label("Nenhum bastidor compatível.", "warning");
+                            hint.set_wrap(true);
+                            hoop_section.append(&hint);
+                        }
+                        info.append(&hoop_section);
                         let color_source = if format == "VP3" {
                             "Cores: RGB original do VP3".into()
                         } else if format == "EXP" {
@@ -830,30 +989,25 @@ impl PreviewState {
                         } else {
                             format!("Cores: {custom_colors} de {colors} blocos com RGB original")
                         };
-                        preview.append(&label(&color_source, "caption"));
-                        let time = label(
-                            &timing.map_or_else(
-                                || "Tempo estimado: configure o perfil de máquina".into(),
-                                |p| {
-                                    format!(
-                                        "Bordado: ~{}",
-                                        crate::timing::duration(p.estimate(stitches, colors))
-                                    )
-                                },
-                            ),
-                            "heading",
+                        let technical = gtk::Box::new(gtk::Orientation::Vertical, 4);
+                        technical.set_margin_top(6);
+                        let color_label = label(&color_source, "dim-label");
+                        color_label.set_wrap(true);
+                        technical.append(&color_label);
+                        let reference =
+                            label(&format!("Referência: {}", planning.name), "dim-label");
+                        reference.set_wrap(true);
+                        technical.append(&reference);
+                        let speed = timing.map_or_else(
+                            || "Configure o perfil de máquina para estimar o tempo.".into(),
+                            |p| format!("{} ppm · {} s/troca", p.ppm, p.change_seconds),
                         );
-                        time.set_wrap(true);
-                        time.set_tooltip_text(Some("Estimativa pela velocidade média e trocas de linha configuradas. Não inclui preparação, pausas ou variações de movimento."));
-                        preview.append(&time);
-                        if let Some(p) = timing {
-                            preview.append(&label(
-                                &format!("{} ppm · {} s/troca", p.ppm, p.change_seconds),
-                                "caption",
-                            ));
-                        }
-                        preview.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-                        let expander = gtk::Expander::new(Some("Comparar todos os bastidores"));
+                        let speed = label(&speed, "dim-label");
+                        speed.set_wrap(true);
+                        technical.append(&speed);
+                        let details = gtk::Expander::new(Some("Detalhes técnicos"));
+                        details.set_child(Some(&technical));
+                        let expander = gtk::Expander::new(Some("Comparar bastidores"));
                         if !items.is_empty() {
                             let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
                             list.set_margin_top(8);
@@ -871,7 +1025,7 @@ impl PreviewState {
                                 list.append(&label("Preparando comparações…","dim-label"));
                                 let (items,design,owner,list)=(items.as_ref().clone(),design.clone(),owner.clone(),list.downgrade());
                                 let picker = picker_weak.clone();
-                                work(move || Ok(items.into_iter().map(|p|(p,rasterize_preview(&design,Some(p),84))).collect::<Vec<_>>()),move |out|{
+                                work(move || Ok(items.into_iter().map(|p|(p,super::thumbnails::rasterize(&design.hoop_svg(p.hoop,p.fit),84))).collect::<Vec<_>>()),move |out|{
                                     if owner.upgrade().is_none_or(|p|p.generation.get()!=request_id){return;}
                                     let Some(list)=list.upgrade() else{return;};
                                     clear(&list);
@@ -896,9 +1050,10 @@ impl PreviewState {
                                 });
                             });
                             expander.set_expanded(expanded);
-                            preview.append(&expander);
+                            hoop_section.append(&expander);
                             *panel.expander.borrow_mut() = Some(expander);
                         }
+                        info.append(&details);
                     }
                     Err(e) => {
                         preview.remove(&loading);

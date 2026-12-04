@@ -35,7 +35,15 @@ pub(super) struct Pixels {
 
 pub(super) fn rasterize(svg: &str, size: i32) -> Option<Pixels> {
     let loader = gdk_pixbuf::PixbufLoader::with_type("svg").ok()?;
-    loader.set_size(size, size);
+    loader.connect_size_prepared(move |loader, width, height| {
+        if width > 0 && height > 0 {
+            let scale = f64::from(size) / f64::from(width.max(height));
+            loader.set_size(
+                (f64::from(width) * scale).round().max(1.) as i32,
+                (f64::from(height) * scale).round().max(1.) as i32,
+            );
+        }
+    });
     let written = loader.write(svg.as_bytes()).is_ok();
     if loader.close().is_err() || !written {
         return None;
@@ -261,6 +269,12 @@ pub(super) fn start(ui: &Ui, scroll: &gtk::ScrolledWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rectangular_svg_keeps_its_aspect_ratio() {
+        let image = rasterize(r#"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120"><rect width="240" height="120" fill="red"/></svg>"#, 1024).unwrap();
+        assert_eq!((image.width, image.height), (1024, 512));
+    }
+
     #[test]
     fn rasterization_produces_sized_pixels_and_rejects_invalid_svg() {
         let image = rasterize(r#"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="red"/></svg>"#, 56).unwrap();
