@@ -846,7 +846,10 @@ mod tests {
             ("10.42.1.20".into(), "new".into(), original.2, original.3)
         );
         assert_eq!(state(&q.db, b), "uncertain");
-        assert!(q.retarget(&[a], "203.0.113.8".parse().unwrap(), "new").is_err());
+        assert!(
+            q.retarget(&[a], "203.0.113.8".parse().unwrap(), "new")
+                .is_err()
+        );
     }
 
     #[test]

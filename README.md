@@ -39,7 +39,8 @@ requires Linux iproute2.
 
 The desktop can register a machine by its private IPv4 address. The CLI
 provides diagnostics, discovery, inspection, library indexing and queue
-operations. For example:
+operations. The addresses and paths below are illustrative; replace them
+with your own machine address and local paths before running commands.
 
     cargo run -- info 10.42.1.50
     cargo run -- inspect design.pes preview.svg
@@ -54,6 +55,21 @@ accepts an untrusted self-signed certificate and uses TLS compatibility
 settings for individual requests. It does not cryptographically authenticate
 the destination. Do not use on an untrusted network. Uploads require explicit
 confirmation in the GUI; uncertain deliveries must be reviewed before retrying.
+
+## Privacy
+
+The application stores machine addresses and identifiers, indexed local
+paths and transfer history on the computer where it runs. Queue storage
+also contains copies of queued embroidery files. These records are not
+sent to GitHub or a telemetry service by StitchHub. Network discovery
+contacts local candidate addresses; a transfer sends a design to the
+selected machine. The data directory is private to the local user on
+creation. Treat database copies, terminal output, screenshots and
+diagnostic logs as potentially sensitive before sharing them.
+
+The documented addresses and test fixtures are synthetic examples.
+Actual destination information remains visible where needed for local
+operation and troubleshooting.
 
 ## Roadmap
 

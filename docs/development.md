@@ -16,6 +16,8 @@ Launch the graphical application with:
     cargo run
 
 Optionally prefill a known machine address with STITCHHUB_MACHINE.
+All example addresses below are synthetic private IPv4 addresses; substitute
+your own machine address or subnet before running commands.
 The command-line interface remains available:
 
     cargo run -- info 10.42.1.50
@@ -208,7 +210,6 @@ machine before manually permitting a retry in the queue.
   query found a new file with the expected byte-count change. The
   operator confirmed receipt. No duplicate upload was attempted.
   Stitch-out has not been tested.
-
 - Discovery and persistent queue implemented. Two scans of the real /24
   found no machines (unstable Wi-Fi); manual-IP access remains available.
   19 unit tests passed, and an isolated on-disk CLI test verified recovery
@@ -750,8 +751,7 @@ Clippy and build passed. An isolated CLI/GTK test with mocked curl/ip
 registered a synthetic machine, rejected duplicate identity addresses
 while discovering an unrelated machine, recovered a simulated address at
 startup, and recovered a second simulated address through the Verify button
-after the
-old address reported a different identity. Selected machine identity
+after the old address reported a different identity. Selected machine identity
 was preserved; simulated storage was displayed. No physical machine
 was contacted or sent a design during the test. Real DHCP change,
 network interruption, and additional models still require validation.

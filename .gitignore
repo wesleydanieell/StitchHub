@@ -5,3 +5,22 @@
 *.sqlite3-wal
 *.sqlite3-shm
 .env
+
+# Keep diagnostic captures, private backups and credentials out of Git.
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-journal
+*.log
+*.pem
+*.key
+*.p12
+*.pfx
+/local/
+/private/
+/diagnostics/
