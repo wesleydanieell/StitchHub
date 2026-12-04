@@ -237,6 +237,9 @@ fn decode_mode(data: &[u8], record: bool) -> Result<Design> {
     } else {
         usize::from(p[48]) + 1
     };
+    if colors == 0 {
+        return Err("PEC has no declared color blocks".into());
+    }
     let (palette, custom_colors) = crate::pes_colors::map(
         &crate::pes_colors::chart(data).unwrap_or_default(),
         &p[49..49 + colors],
@@ -262,14 +265,17 @@ fn decode_mode(data: &[u8], record: bool) -> Result<Design> {
     let mut path = Vec::new();
     let rgb = |i: usize| palette.get(i).copied().unwrap_or(0x222222);
     let mut ended = false;
+    let mut commands = 0usize;
+    let (mut left, mut top, mut right, mut bottom) = (0, 0, 0, 0);
     while cursor < stream.len() {
-        if record && design.sequence.len() >= 2_000_000 {
-            return Err("Design exceeds simulation command limit".into());
-        }
         let first = stream[cursor];
         if first == 0xff && (cursor + 1 == stream.len() || stream.get(cursor + 1) == Some(&0)) {
             ended = true;
             break;
+        }
+        commands += 1;
+        if commands > 2_000_000 {
+            return Err("Design exceeds command reader limit".into());
         }
         if stream.get(cursor..cursor + 2) == Some(&[0xfe, 0xb0]) {
             if cursor + 3 > stream.len() {
@@ -279,6 +285,9 @@ fn decode_mode(data: &[u8], record: bool) -> Result<Design> {
                 design.paths.push((rgb(color), std::mem::take(&mut path)));
             }
             color += 1;
+            if color >= colors {
+                return Err("PEC color changes exceed declared color table".into());
+            }
             if record {
                 design.sequence.push(Step {
                     x,
@@ -332,13 +341,30 @@ fn decode_mode(data: &[u8], record: bool) -> Result<Design> {
         }
         x = nx;
         y = ny;
+        left = left.min(x);
+        top = top.min(y);
+        right = right.max(x);
+        bottom = bottom.max(y);
     }
     if !ended {
         return Err("Missing PEC end command".into());
     }
+    if design.stitches == 0 {
+        return Err("Design contains no stitches".into());
+    }
     if !path.is_empty() {
         design.paths.push((rgb(color), path));
     }
+    // Keep the declared area as a lower bound. Include initial, final and
+    // intermediate non-sewing movements, not just rendered stitch paths.
+    design.width = width.max(
+        u16::try_from(right.abs_diff(left))
+            .map_err(|_| "PEC movement width exceeds reader limit")?,
+    );
+    design.height = height.max(
+        u16::try_from(bottom.abs_diff(top))
+            .map_err(|_| "PEC movement height exceeds reader limit")?,
+    );
     Ok(design)
 }
 
@@ -374,8 +400,18 @@ mod tests {
             sequence: vec![],
         };
         assert_eq!(d.checked_dimensions(), (1700, 1200));
-        assert_eq!(BP1530L[0].fit(1700, 1200), Fit::TooLarge);
-        let svg = d.hoop_svg(BP1530L[1], Fit::Rotated);
+        let small = BP1530L
+            .iter()
+            .copied()
+            .find(|h| h.width == 1000 && h.height == 1000)
+            .unwrap();
+        let large = BP1530L
+            .iter()
+            .copied()
+            .find(|h| h.width == 1300 && h.height == 1800)
+            .unwrap();
+        assert_eq!(small.fit(1700, 1200), Fit::TooLarge);
+        let svg = d.hoop_svg(large, Fit::Rotated);
         assert!(svg.contains("#123456"));
         assert!(svg.contains("stroke-dasharray"));
         assert!(svg.contains("#c01c28")); // Original orientation still overflows.
@@ -391,11 +427,11 @@ mod tests {
             sequence: vec![],
         };
         let (w, h) = fitting.checked_dimensions();
-        let svg = fitting.hoop_svg(BP1530L[0], BP1530L[0].fit(w, h));
+        let svg = fitting.hoop_svg(small, small.fit(w, h));
         assert!(svg.contains("#26744e"));
         assert!(svg.contains("stroke-width=\"7\""));
         assert!(!svg.contains("#c01c28"));
-        assert!(d.hoop_svg(BP1530L[0], Fit::TooLarge).contains("#c01c28"));
+        assert!(d.hoop_svg(small, Fit::TooLarge).contains("#c01c28"));
     }
 
     #[test]
@@ -445,6 +481,55 @@ mod tests {
         assert!(decode(&fixture(&[1, 2])).is_err());
         assert!(decode(&fixture(&[0xff])[..530]).is_err());
     }
+    #[test]
+    fn rejects_empty_design_and_undeclared_color_changes() {
+        assert!(decode(&fixture(&[0xff])).is_err());
+        assert!(decode(&fixture(&[0x90, 10, 0, 0xff])).is_err());
+        let excessive = fixture(&[1, 2, 0xfe, 0xb0, 2, 1, 2, 0xfe, 0xb0, 1, 1, 2, 0xff]);
+        assert!(decode(&excessive).is_err());
+        assert!(decode_simulation(&excessive).is_err());
+        let mut no_colors = fixture(&[1, 2, 0xff]);
+        no_colors[8 + 48] = 255;
+        assert!(decode(&no_colors).is_err());
+    }
+
+    #[test]
+    fn preview_and_simulation_share_the_command_budget() {
+        let mut stream = vec![1, 2];
+        stream.extend([0x90, 0, 0].repeat(2_000_000));
+        stream.push(0xff);
+        let data = fixture(&stream);
+        assert!(
+            decode(&data)
+                .unwrap_err()
+                .to_string()
+                .contains("command reader limit")
+        );
+        assert!(
+            decode_simulation(&data)
+                .unwrap_err()
+                .to_string()
+                .contains("command reader limit")
+        );
+    }
+
+    #[test]
+    fn movement_bounds_include_unsewn_initial_and_final_jumps() {
+        let data = fixture(&[0x97, 0xd0, 0, 10, 10, 0x97, 0xd0, 0, 0xff]);
+        for design in [decode(&data).unwrap(), decode_simulation(&data).unwrap()] {
+            assert_eq!(design.checked_dimensions(), (4010, 200));
+            assert_eq!(design.bounds(), (2000, 0, 2010, 10));
+            assert_eq!(design.stitches, 1);
+        }
+        let mut pes = b"#PES0001".to_vec();
+        pes.extend(12u32.to_le_bytes());
+        pes.extend(&data[8..]);
+        assert_eq!(
+            crate::brother::checked_pes_dimensions(&pes).unwrap(),
+            (4010, 200)
+        );
+    }
+
     fn custom_fixture(version: &[u8; 8], before: usize, after: usize, hoop: bool) -> Vec<u8> {
         let mut header = version.to_vec();
         header.extend([0; 4]);
