@@ -239,13 +239,20 @@ pub(super) fn static_preview() -> (gtk::Box, impl Fn(Option<super::thumbnails::P
     });
     let area = viewport.area().downgrade();
     let expand = expand.downgrade();
+    let fade = std::cell::RefCell::new(None::<adw::TimedAnimation>);
     let update = move |pixels: Option<super::thumbnails::Pixels>| {
+        if let Some(previous) = fade.borrow_mut().take() {
+            previous.skip();
+        }
         *pixbuf.borrow_mut() = pixels.map(super::thumbnails::Pixels::pixbuf);
         if let Some(button) = expand.upgrade() {
             button.set_sensitive(pixbuf.borrow().is_some());
         }
         if let Some(area) = area.upgrade() {
             area.queue_draw();
+            if pixbuf.borrow().is_some() {
+                *fade.borrow_mut() = Some(super::fade_in(&area));
+            }
         }
     };
     (panel, update)

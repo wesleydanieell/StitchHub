@@ -1012,3 +1012,24 @@ cryptographic peer authentication, complete grid virtualization and
 Linux release packaging are still pending. Future UI work should favor
 short native transitions, frame-paced interactions and the system motion
 preference rather than decorative animations or additional controls.
+
+## Native preview transitions
+
+Newly rendered thumbnails and inspector previews fade in using a
+140 ms Libadwaita animation. Cached thumbnails remain immediate.
+Animation targets are weak references; active thumbnail fades finish
+before eviction or a grid rebuild, and superseded inspector fades
+finish before the new image is presented. GTK Stack crossfades
+(120–150 ms) cover path editing, selection summary/detail and
+preview/simulator switching. No grid layout animations, dependencies
+or controls were added. The native animation APIs follow the GTK
+system animation preference; a separate reduced-motion GUI test has
+not been performed.
+
+All 92 tests, Clippy, formatting and locked build passed. AT-SPI
+verified preview/simulator round-trip and summary/detail switching
+with an isolated five-file catalog. GDK emitted a nonfatal Vulkan
+suboptimal-swapchain warning during the GUI session; no crash or
+functional failure was observed. Frame-time improvement and visual
+animation smoothness were not quantitatively measured. Camera zoom
+and panel transitions remain candidates for separate refinements.

@@ -57,6 +57,22 @@ fn icon(name: &str, tip: &str) -> gtk::Button {
     b.update_property(&[gtk::accessible::Property::Label(tip)]);
     b
 }
+// Libadwaita follows gtk-enable-animations and finishes immediately
+// for unmapped widgets. Keep the target weak so an animation cannot
+// keep an obsolete card or preview alive.
+fn fade_in(widget: &impl IsA<gtk::Widget>) -> adw::TimedAnimation {
+    let weak = widget.as_ref().downgrade();
+    let target = adw::CallbackAnimationTarget::new(move |opacity| {
+        if let Some(widget) = weak.upgrade() {
+            widget.set_opacity(opacity);
+        }
+    });
+    let animation = adw::TimedAnimation::new(widget, 0., 1., 140, target);
+    widget.set_opacity(0.);
+    animation.play();
+    animation
+}
+
 fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     gtk::ScrolledWindow::builder()
         .child(child)
@@ -1775,6 +1791,8 @@ fn build(app: &adw::Application) {
     edit_path.add_css_class("flat");
     crumb_row.append(&edit_path);
     let path_stack = gtk::Stack::new();
+    path_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+    path_stack.set_transition_duration(120);
     path_stack.add_named(&crumb_row, Some("crumbs"));
     path_stack.add_named(&pathbar, Some("entry"));
     content.append(&path_stack);

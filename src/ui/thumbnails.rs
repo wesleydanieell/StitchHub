@@ -22,6 +22,7 @@ struct Slot {
     wanted: bool,
     loaded: bool,
     failed: bool,
+    fade: Option<adw::TimedAnimation>,
 }
 
 pub(super) struct Pixels {
@@ -117,6 +118,11 @@ pub(super) struct Thumbnails {
 impl Thumbnails {
     pub fn reset(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        for slot in &mut self.slots {
+            if let Some(fade) = slot.fade.take() {
+                fade.skip();
+            }
+        }
         self.slots.clear();
         self.dirty = true;
     }
@@ -134,6 +140,7 @@ impl Thumbnails {
             wanted: false,
             loaded: false,
             failed: false,
+            fade: None,
         });
         picture
     }
@@ -166,6 +173,9 @@ impl Thumbnails {
             });
             if !slot.wanted {
                 if slot.loaded {
+                    if let Some(fade) = slot.fade.take() {
+                        fade.skip();
+                    }
                     picture.set_paintable(None::<&gdk::Paintable>);
                     slot.loaded = false;
                 }
@@ -223,6 +233,7 @@ impl Thumbnails {
                             {
                                 picture.set_paintable(Some(&texture));
                                 slot.loaded = true;
+                                slot.fade = Some(super::fade_in(&picture));
                             }
                             manager.cache.put(key, texture);
                         } else {

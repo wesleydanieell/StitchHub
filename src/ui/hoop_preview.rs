@@ -348,6 +348,8 @@ impl Inspector {
             documents.add_css_class("inspector-documents");
             documents.set_single_click_activate(true);
             let stack = gtk::Stack::new();
+            stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+            stack.set_transition_duration(150);
             stack.set_vhomogeneous(false);
             stack.set_hhomogeneous(true);
             let detail_page = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -682,9 +684,13 @@ impl PreviewState {
 
                         let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
                         let simulator = gtk::Box::new(gtk::Orientation::Vertical, 0);
-                        simulator.set_visible(false);
-                        preview.append(&main);
-                        preview.append(&simulator);
+                        let views = gtk::Stack::new();
+                        views.set_vhomogeneous(false);
+                        views.set_transition_type(gtk::StackTransitionType::Crossfade);
+                        views.set_transition_duration(150);
+                        views.add_named(&main, Some("preview"));
+                        views.add_named(&simulator, Some("simulation"));
+                        preview.append(&views);
                         let line = gtk::Box::new(gtk::Orientation::Horizontal, 5);
                         let image = gtk::Image::new();
                         let status = label("", "");
@@ -695,7 +701,7 @@ impl PreviewState {
                         let items = Rc::new(items);
                         let (canvas, draw) = super::viewport::static_preview();
                         main.append(&canvas);
-                        let static_preview = main.downgrade();
+                        let views = views.downgrade();
                         let update = {
                             let items = items.clone();
                             let chosen = panel.preset.clone();
@@ -753,9 +759,12 @@ impl PreviewState {
                             let Some(simulator) = simulator_weak.upgrade() else {
                                 return;
                             };
-                            simulator.set_visible(button.is_active());
-                            if let Some(main) = static_preview.upgrade() {
-                                main.set_visible(!button.is_active());
+                            if let Some(views) = views.upgrade() {
+                                views.set_visible_child_name(if button.is_active() {
+                                    "simulation"
+                                } else {
+                                    "preview"
+                                });
                             }
                             if !button.is_active() || simulation_loaded.replace(true) {
                                 return;
