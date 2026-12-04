@@ -87,7 +87,10 @@ confirmation in the GUI; uncertain deliveries must be reviewed before retrying.
 - [x] Preserve expanded folder branches across navigation and catalog refreshes
 - [x] Expandable preview, clickable hoop comparisons and orientation-aware hoop recommendations
 - [x] Destination quick switch and cancellable discovery with actual probe progress
-- [ ] Refine responsiveness and native animations, respecting system motion preferences; avoid permanent organization controls
+- [x] Native preview, thumbnail, folder, panel and machine status transitions
+- [x] Frame-paced simulation, compact inspector and expanded preview/simulation window
+- [x] Compact batch summary with individual hoop compatibility indicators
+- [ ] Validate reduced-motion behavior across the full interface and profile frame timing
 - [ ] Audit transport security, architecture, stability and accessibility
 - [ ] Package, automate builds and publish Linux releases
 

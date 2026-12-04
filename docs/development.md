@@ -1125,3 +1125,63 @@ This completes the initial native interaction polish. The next
 priority is transport safety and packaging; keep the existing
 machine TLS compatibility exception documented until peer
 authentication can be validated on hardware.
+
+## Compact inspector and preview framing
+
+The inspector prioritizes the image, dimensions, three essential
+metrics, hoop selection and collapsed technical information. The
+sidebar preview and simulator have a fixed 248 logical-pixel height;
+the enlarged preview can grow with its window. The inspector renders
+a tighter rectangular frame with aspect-preserving rasterization
+and fit-to-viewport scaling. Catalog and comparison thumbnails keep
+their square frames. Selected hoops retain their complete boundaries
+and overflow indicators. The cloth background fills the canvas and
+a rounded Cairo clip preserves its 9-pixel corners, including at zoom.
+
+96 tests, Clippy, locked build and formatting passed. Isolated GUI
+measurements before the corner fix showed the same 279x248 allocation
+before and after selecting the 160x260 hoop. After the corner fix,
+a screenshot confirmed the rounded, nearly full-area free preview.
+The exact original dropdown-opening resize trigger was not isolated.
+Wide and tall design geometry and zoomed corner clipping have not
+been separately exercised in the GUI.
+
+## Viewer modes and selection layout
+
+Preview and simulation share an explicit mode switcher and hoop
+selector. Matrix properties, hoop comparisons and technical details
+belong to the preview page only; simulation retains its own timeline,
+transport, speed, color navigation and travel options. The expanded
+viewer supports both modes with an independent playback position and
+the hoop captured at opening. Opening it pauses sidebar playback.
+The selection tab follows Matrix, and individual hoop fit tiles are
+always visible in each virtualized summary row. Single-click selects
+a row without switching tabs; double-click opens the matrix details.
+
+96 tests, locked build, Clippy and formatting passed. Isolated
+AT-SPI checks confirmed expanded playback and mode changes before
+the final layout adjustment, then confirmed that the final simulator
+hides preview properties, returning to preview restores them, and
+the selection page exposes compatible and incompatible hoop sizes.
+The options popover was not successfully activated through AT-SPI;
+its travel toggle still needs a manual check. Expanded playback
+starts independently rather than transferring the exact playback
+position.
+
+## Selection summary polish
+
+Batch totals share the preview's three-column metric layout, with
+explicit partial-data notices. Per-document rows have separators,
+consistent spacing and compact hoop cells with dimension labels and
+distinct fit/rotation/error icons; a single legend explains the
+symbols. Full status text remains in tooltips and accessibility
+properties. Technical details are still expandable. The list remains
+virtualized and bounded, with a reduced minimum height.
+
+96 tests, locked build, Clippy and formatting passed. An isolated
+two-file session verified the metric labels, legend and visible
+hoop sizes, and a screenshot confirmed the compact arrangement.
+AT-SPI did not expose the original composite cell label; the final
+build assigns the status to the size description and icon label.
+Those final accessibility properties have not been independently
+retested. No real files or queue entries were changed.
