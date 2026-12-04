@@ -669,3 +669,346 @@ and scope fallback were checked by automated tests. Cross-device
 behavior was not manually tested. Real library and queue files were
 not modified. Next: navigation history, clipboard, batch renaming and
 trash; then performance and release preparation.
+
+## Global machine reference and model presets
+
+The global reference selector lives in Preferences > Machine reference.
+Automatic mode follows the selected transfer destination, falling back
+to a labeled BP1530L planning reference without a selected machine.
+Users can choose an offline model or any registered device by stable
+identity. Manual selection never modifies network destination, queue
+identity or hardware preflight. Queue inspector and estimates remain
+based on each job's destination. Known model presets now include
+BP1430L, BP1530L, BP2150L and BP3700, without inferring network model
+codes for untested hardware.
+
+Official and optional distinct rectangular sewing areas, in width ×
+height millimeters:
+- BP1430L/BP1530L: 60×20, 100×100, 100×180, 130×180, 150×150, 160×260.
+- BP2150L: all six above plus 100×300, 180×300, 200×300.
+- BP3700: all nine above plus 200×200, 240×240, 240×360.
+
+Sources (Brother Brazil product/accessory pages, checked December 2026):
+- https://support.brother.com/g/b/colist.aspx?c=br&cao=hfemba&lang=pt&prod=hf_inovbp1430leus
+- https://support.brother.com/g/b/colist.aspx?c=br&cao=hfemba&lang=pt&prod=hf_inovbp1530leus
+- https://support.brother.com/g/b/colist.aspx?c=br&cao=hfemba&lang=pt&prod=hf_inovbp2150leus
+- https://support.brother.com/g/b/colist.aspx?c=br&cao=hfemba&lang=pt&prod=hf_inovbp3700eus
+- https://www.brother.com.br/products/bp1530lbrdv
+- https://www.brother.com.br/products/bp2150l
+- https://www.brother.com.br/products/BP3700BRDV
+- https://solucoes.brother.com.br/bordado-livre-artesanal-ou-na-maquina
+
+Catalogs can differ by country, and multiple physical accessories can
+share a single sewing area. Rectangles represent geometric planning
+areas, not verified accessory recognition or physical hoop outlines.
+Model settings persist independently in preferences.json: mean ppm,
+seconds per color change, and up to 24 distinct custom dimensions
+within the model's maximum area. Custom sizes do not certify physical
+accessory compatibility or relax transmission checks. Registered
+devices retain their separate configured effective timing. Unknown
+network models have no inferred official presets; select a known
+offline model manually for planning. Nominal maxima are 850 or 1050
+ppm; default planning estimates use 600 or 750 ppm and 30 s/change.
+
+79 automated tests passed, Clippy clean, and build passed. Isolated GTK
+verification selected BP2150L offline and saved 825 ppm, 20 seconds per
+color change, and a 125.5×175 mm custom area; the inspector displayed the
+new timing and simulation opened. No real device settings or library
+files were altered. Physical accessory recognition and connectivity of
+additional models have not been verified. Rendering many hoop previews
+on very large designs needs performance testing.
+
+Priorities for release: connectivity, conversion, performance and
+scalability, UI/UX polish, security and stability, and Linux distribution.
+Organization should remain simple (drag-and-drop, shortcuts and context
+menus). Extra organization features and PXF decoding are out of scope.
+
+## Connection recovery and discovery hardening
+
+Manual Verify/Connect and automatic polling share the same address
+resolution path. First query the registered IP with the short
+discovery timeout. Only an exact machine ID is accepted; if necessary,
+check up to 32 resolved private LAN neighbours, preferring the former
+/24. If no matching identity is found, the user receives an unavailable
+or changed-identity message. Multiple candidate addresses for the same
+ID cancel recovery. A recovered address is persisted with a conditional
+update against the old registration, preserving timing settings and
+refusing to recreate forgotten registrations or overwrite a newer IP.
+
+Explicit local discovery aggregates observations before updating the
+database, rejects IDs reported by multiple distinct addresses, and
+reports ambiguous identities separately. Previously saved addresses
+not observed during scanning are probed concurrently with short
+timeouts. Updates for unambiguous observations are transactional.
+No upload is attempted by these operations. This does not authenticate
+the TLS peer cryptographically, and automatic recovery remains limited
+to the neighbour cache, not an unattended full-network scan.
+
+81 tests passed, including two new regressions for identity-safe
+recovery, stale/deleted registrations and duplicate observations.
+Clippy and build passed. An isolated CLI/GTK test with mocked curl/ip
+registered a synthetic machine, rejected duplicate identity addresses
+while discovering an unrelated machine, recovered a simulated address at
+startup, and recovered a second simulated address through the Verify button
+after the
+old address reported a different identity. Selected machine identity
+was preserved; simulated storage was displayed. No physical machine
+was contacted or sent a design during the test. Real DHCP change,
+network interruption, and additional models still require validation.
+
+
+## Multi-machine monitoring
+
+Every active registered machine is eligible for background identity
+checks. A five-second scheduler starts due checks, prioritizing a new
+destination and then the oldest due machine. One check runs at a time;
+successful or failed checks normally become due again 30 seconds after
+completion. Slow checks or many active machines may extend the interval.
+Only the selected destination queries storage, using the existing
+nonblocking PEDXML lock. Address recovery retains its per-device
+120-second cooldown. Manager operations suspend new polls and invalidate
+older UI results; verification reads the current registration before
+probing and preserves conditional address updates. Destination changes
+request a fresh check. The existing destination menu shows last-known
+connection state, and manager row labels refresh without rebuilding rows.
+
+83 automated tests, Clippy and build passed. A two-device simulated
+GTK session using mocked curl/ip recorded identity checks for both
+active devices, storage queries only for the selected device and a
+failure after the nonselected device was made unavailable, while the
+selected device remained reachable. Automated activation of the
+multi-device popover was unreliable, so live row display and destination
+switching still require manual GUI confirmation; the scheduler and
+destination invalidation have unit tests. The final concurrency
+refinements were validated by automated tests/build, not a second
+complete GUI run. No upload or real hardware test was performed.
+Physical multi-device testing, cryptographic peer authentication and
+large-network discovery remain pending. No new permanent UI controls
+were introduced.
+
+## PES/PEC validation hardening
+
+The shared decoder now rejects files without declared thread blocks,
+color changes beyond the declared table, and streams without stitches.
+The two-million-command limit applies to both preview and simulation
+rather than only simulation. The conservative width/height used in
+catalog metadata and transfer preflight now includes all relative
+movements (origin, initial and final jumps, intermediate jumps and
+trims), taking the maximum of declared and traveled spans. Extremely
+large movement spans are rejected rather than truncated. The library
+decoder cache version was bumped to 7. Geometry preview still draws
+only sewn paths; surplus declared colors remain tolerated, and the
+converter rejects unsupported commands or an incomplete color sequence.
+This is a conservative travel-area check, not a certification of
+physical positioning or stitch-out safety.
+
+86 tests passed; Clippy and build clean. The five local reference PES
+files remained readable with unchanged reported dimensions and stitch
+counts. Five independent fixtures (extended DST, standard JEF, EXP,
+VP3 and PEC extracted from a local PES design) were reconverted and
+read by PyEmbroidery. All sewn coordinates and color-change counts
+matched; RGB values matched for DST/JEF/VP3/PEC after masking the
+independent reader's alpha channel. EXP has no embedded RGB, so its
+illustrative palette was not compared against arbitrary reference
+colors. The explicit-stop JEF was rejected without creating output.
+No upload was attempted. Physical acceptance of converted PES and
+trim/stop behavior still need validation; direct conversion-to-queue
+integration remains deferred until hardware testing.
+
+## Large selection responsiveness
+
+Selection updates are coalesced after 90 ms of inactivity. Grid and
+queue selection remain immediate; expensive inspector/toolbar consumers
+run once for a burst of changes, and rebuilding guards avoid redundant
+callbacks. Restoring selected paths uses a hash set instead of scanning
+the selection for every item. A hidden inspector does not construct
+selection metadata.
+
+The selection summary uses a GTK ListView with a bounded scrollable
+viewport instead of eagerly allocating every design and hoop row.
+Per-row fit estimates use decoded, indexed geometry metadata (decoder
+version 7 includes movement bounds) or the queued payload metadata.
+No background reread is started for every selected design. The individual
+inspector and preflight continue to read actual file/payload geometry.
+Clicking a summary row still opens that document's details.
+
+86 automated tests, Clippy and build passed. An isolated GUI library
+with 200 copies of a 4,820-stitch reference design was selected using
+AT-SPI. On the optimized build, the counter was available at 0.589 s
+and the individual preview controls at 0.896 s after select-all began
+(including automation overhead). 100 successive individual selections
+and the inspector counter took 0.54 s in a separate run. Summary totals
+(964,000 points, 400 color blocks), row activation and clearing selection
+were verified. The first baseline measurement used a hidden inspector,
+so no meaningful speedup ratio is reported. The test used repeated
+reference designs rather than a diverse corpus. Grid thumbnails are
+still eagerly rendered; full grid virtualization and thumbnail cache
+are next. No actual library files or queue entries were altered.
+
+## Viewport-driven thumbnails
+
+The existing FlowBox preserves card selection, context menus and drag
+sources. A thumbnail scheduler samples viewport changes every 60 ms
+while the window is visible. It rasterizes visible and nearby SVG
+thumbnails in a single background batch of up to 12, returning pixel
+buffers rather than GTK widgets. A generation counter discards obsolete
+results after search, folder, zoom or layout rebuilds. The 128-entry
+LRU cache is keyed by path, indexed file revision and requested size;
+offscreen pictures release their texture references. No new dependency
+or visible permanent control was added.
+
+87 tests, Clippy and build passed. An isolated 1,000-file library
+containing copies of five local reference designs indexed successfully.
+AT-SPI select-all returned in 0.001 s, the inspector counter appeared at
+1.01 s and individual detail controls at 1.648 s, including automation
+overhead. Verified scroll to the final file, rendered thumbnails there,
+scroll back, search for a single file and clear the search. Dragging a
+single file into a subfolder worked with a nine-result filtered view.
+Two automated drags from the full 1,000-card view highlighted the
+destination but did not move the file; this remains unresolved.
+No real library or queue files were modified. No upload attempted.
+
+The grid itself still allocates all cards and loads catalog SVG strings
+into memory; only rasterization/texture residency are bounded. No
+comparable baseline memory or throughput reduction was measured. Full
+grid virtualization, drag validation under large catalogs and lazy
+hoop rendering remain priorities.
+
+## Drag stability and lazy inspector rendering
+
+File and folder drag sources track the active drag. Scheduled selection
+updates, inspector synchronization, thumbnail presentation and automatic
+catalog refreshes are deferred during the gesture, reducing competing
+layout changes. A catalog refresh that was already in flight is retried
+after the drag. Existing file/queue payload formats and drop validation
+are unchanged.
+
+The inspector reads and checks geometry in a worker, retains one shared
+decoded design, and rasterizes only the selected hoop or unframed
+preview at 1024 pixels in a worker. Per-request serials and document
+generations discard stale results. The viewport receives ordinary pixel
+buffers; comparison thumbnails (84 pixels) are generated only after the
+expander opens, and the resulting rows are reused when collapsed and
+reopened. Simulation still decodes its command stream separately.
+No extra controls or runtime dependencies were added.
+
+The original synthetic pointer test on the 1,000-file catalog
+occasionally reached an accepting folder but GTK cancelled the drag
+with Error before delivery. Extending the virtual pointer lifetime
+after release to 1.8 seconds produced a successful drop of matriz-0009.pes
+from the full catalog. This is evidence that the full-view drop path
+works, not proof that every physical drag cancellation is resolved.
+The source and destination were isolated test files. Comparison rows
+and simulation controls were opened successfully using AT-SPI on the
+new build. 88 tests, Clippy and build passed. No comparative speedup
+was measured. Full card virtualization and rubber-band scaling remain
+pending; existing FlowBox gesture behavior was deliberately retained.
+No real library or queue files were altered.
+
+## Rectangle selection and initial UX polish
+
+Rubber-band selection now updates at most once per frame during pointer
+motion and applies the final rectangle on release. Child traversal
+uses sibling iteration and a single coordinate translation to the grid,
+rather than repeated lookup and transformation through the overlay.
+The native click selection, modifier modes and drag sources are
+unchanged. In an isolated 1,000-file view, a reverse empty-space drag
+selected exactly the intended card; dragging across other cards did
+not expand selection. Large auto-scroll gestures and queue-specific
+rectangle selection still need additional manual testing.
+
+Initial UI polish removes the permanent new-folder toolbar button.
+Creation remains available through existing context menus and the
+new Ctrl+Shift+N shortcut, documented in preferences. The selected
+count is shown alongside the catalog total in the existing status
+area instead of overwriting operation messages. A temporary folder
+drop hint is cleared when the pointer leaves the target. Icon buttons
+and search receive explicit accessible names.
+
+88 tests, Clippy and build passed. AT-SPI verified the named search,
+selection count for three of 1,000 files, clearing selection, a
+single-result search, absence of the permanent creation button, and
+opening/cancelling the new-folder context-menu dialog. The keyboard
+shortcut itself was not exercised by simulated keystrokes. No real
+library files or queue entries were modified. Full grid virtualization
+and 10,000-file stress tests remain deferred; avoid disruptive
+replacement of the gesture implementation before release. Next focus:
+polish existing UI/UX, then security/stability and Linux packaging.
+
+## Folder tree continuity and initial local safety review
+
+Keep up to 256 recent expanded folder paths in memory, scoped by library
+root or filesystem browsing mode. Navigation and catalog refresh
+rebuild the tree without losing other expanded branches. Explicit
+collapse remains respected unless the current path must be revealed.
+Folder relocation remaps recorded descendant paths within their original
+scope; paths moved outside that scope are discarded. Detached or stale
+asynchronous child-list results are ignored. No new visible controls.
+
+Batch matrix operations now use the same directory validation as folder
+operations, rejecting a symbolic link as the final destination directory.
+This is not a complete defense against concurrent filesystem changes
+or symlinks in ancestor components. Existing non-overwrite rules remain.
+Preferences are saved via an exclusively created same-directory temporary
+file with mode 0600, file sync and atomic rename; existing temporary
+links are not followed. The containing directory is not fsynced.
+
+90 tests, Clippy and build passed. In an isolated GTK library with two
+nested branches, navigation preserved both expanded branches; explicitly
+collapsing one was respected when navigating to the other. An external
+file addition triggered automatic catalog refresh and both expanded
+branches remained visible. The GUI test ran before the final local
+filesystem safety changes; those changes were covered by automated
+regression tests. No real files or queue entries were altered.
+Network peer authentication, comprehensive transport and parser audit,
+and physical-machine validation remain pending. Full grid virtualization
+remains deferred.
+
+## Viewer and machine discovery UX
+
+The viewport uses the inspector width to grow its preview height
+between 248 and 560 px. An expand action opens a resizable modal
+preview with independent zoom and pan, sharing the current immutable
+pixel buffer rather than decoding the file again. The enlarged preview
+is a raster snapshot (1024 px), not a new embroidery editor or
+enlarged simulator. Hoop recommendations prefer the smallest area
+that fits in the current orientation, then the smallest rotated fit;
+they do not rotate or modify the design. Comparison rows select
+their corresponding hoop in the existing dropdown and simulation.
+
+The destination card is more compact; firmware and model details
+remain in its tooltip and manager. The same quick-switch popover
+is used for one or more active devices; selected destination comes
+first, followed by available devices. The manager remains reachable
+from the popover, or directly when none are active.
+
+Discovery now deduplicates all saved and local /24 host addresses
+before a bounded concurrent sweep. Saved addresses and resolved LAN
+neighbours are prioritized. Progress displays completed addresses
+and compatible replies, not final unique registered machines. Cancel
+stops scheduling actual probes, waits for in-flight probes, discards
+partial results and rolls back registration if cancelled before commit.
+Closing the manager requests cancellation. No larger subnets, IPv6
+or new machine protocols were introduced. TLS peer authentication
+remains pending.
+
+92 automated tests, Clippy and build passed. An isolated GTK session
+with mocked curl/ip verified the recommendation (100x100 mm),
+large preview opening and zoom at 125%, selecting a 160x260 mm
+comparison row updated the dropdown and simulation opened.
+Two simulated devices verified cancellation without registering the
+second device, successful subsequent discovery with both displayed,
+connection of the second device and quick switching back to the first
+with both remaining active; database selection was checked. No real
+machine or user's catalog was modified during validation. Hardware
+and network authentication checks remain pending.
+
+## Publication checkpoint
+
+This development batch was prepared with AI assistance. The source
+checkpoint includes the accumulated organization, planning, connectivity,
+validation and responsiveness changes. Physical-machine validation,
+cryptographic peer authentication, complete grid virtualization and
+Linux release packaging are still pending. Future UI work should favor
+short native transitions, frame-paced interactions and the system motion
+preference rather than decorative animations or additional controls.

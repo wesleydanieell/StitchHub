@@ -11,11 +11,12 @@ require further verification.
 ## Features
 
 - Browse local embroidery files and register indexed design libraries with automatic change detection.
+- Organize designs and folders with drag-and-drop, clipboard shortcuts and navigation history.
 - Preview PES/PEC, DST, JEF, EXP and VP3 stitch geometry, dimensions, stitch counts and color blocks,
   including embedded RGB thread charts where supported.
-- Inspect selections, compare BP1530L hoop presets and simulate stitch sequences.
-- Configure per-machine embroidery duration estimates.
-- Register and monitor local Brother machines, including storage checks.
+- Inspect selections, compare model-specific hoop presets and simulate stitch sequences.
+- Choose an offline or registered machine as the global planning reference, with model-specific official and custom hoop sizes and configurable duration estimates.
+- Discover, register and monitor local Brother machines, including address recovery and storage checks.
 - Prepare, reorder and validate persistent PES transfer queues, with batch
   progress, safe pause between files and explicit uncertain-delivery recovery.
 - Search confirmed transfer history.
@@ -60,7 +61,8 @@ confirmation in the GUI; uncertain deliveries must be reviewed before retrying.
 - [x] Persistent queue, batch operations, history and machine monitoring
 - [x] Configurable machine-specific embroidery estimates and preflight
 - [ ] Validate physical-machine batch delivery, reconnect and address recovery
-- [ ] Verify more machine and hoop profiles; improve compatibility guidance
+- [x] Global planning profile and model-specific standard/optional/custom hoop sizes
+- [ ] Expand verified network model mappings; improve compatibility guidance
 - [x] Decode embedded PES RGB charts (versions 5–10 with supported headers)
 - [x] Read standard and extended Tajima DST files
 - [x] Read Janome JEF with indexed threads and stop commands
@@ -69,13 +71,27 @@ confirmation in the GUI; uncertain deliveries must be reviewed before retrying.
 - [ ] Support external EXP thread charts and additional VP3 variants
 - [x] Experimental offline PES export with exact internal round-trip validation
 - [x] Batch PES export with per-file outcomes and collision protection
+- [x] Harden PES/PEC validation of color tables, command limits and motion bounds
 - [ ] Validate converted PES on hardware and add transfer integration
 - [x] Background monitoring of registered libraries
 - [x] Rename designs and copy or move selections without overwriting
 - [x] Create folders and safely relocate directory trees
-- [ ] Batch rename, clipboard actions, trash, navigation improvements and large-library performance
-- [ ] Audit transport security, architecture and accessibility
-- [ ] Package and publish Linux releases
+- [x] Folder and design drag-and-drop, clipboard shortcuts and navigation history
+- [x] Identity-safe manual address recovery and ambiguous discovery protection
+- [x] Monitor all active machines with bounded background polling
+- [x] Coalesce selection updates and virtualize inspector summary rows
+- [x] Viewport-driven asynchronous thumbnails and bounded texture cache
+- [x] Render inspector previews asynchronously and load hoop comparisons on demand
+- [x] Coalesce rectangle selection work per frame
+- [ ] Further scalability: virtualized cards and lazy catalog metadata (deferred)
+- [x] Preserve expanded folder branches across navigation and catalog refreshes
+- [x] Expandable preview, clickable hoop comparisons and orientation-aware hoop recommendations
+- [x] Destination quick switch and cancellable discovery with actual probe progress
+- [ ] Refine responsiveness and native animations, respecting system motion preferences; avoid permanent organization controls
+- [ ] Audit transport security, architecture, stability and accessibility
+- [ ] Package, automate builds and publish Linux releases
+
+Additional file-management features are deferred until the six priority areas are stable.
 
 PXF remains catalog-only; PXF decoding and conversion are outside the current roadmap.
 
