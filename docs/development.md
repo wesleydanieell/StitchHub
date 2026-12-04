@@ -1089,3 +1089,12 @@ locked build and formatting passed. An isolated GUI test using a
 roughly 1.1-second run, verified pause, switching away and back,
 and restarting from the end. This measures progress, not actual FPS.
 No large-design seek or physical-device tests were performed.
+
+## Drag target feedback
+
+Folder and queue target background colors transition over 100 ms
+using GTK CSS. Acceptance, border indicators and drop geometry remain
+immediate. An isolated pointer drag into a subfolder successfully moved
+the test PES file; the queue-specific drop path and reduced-motion
+settings were not separately tested. 94 tests, locked build, Clippy
+and formatting passed. No dependencies or controls were added.
