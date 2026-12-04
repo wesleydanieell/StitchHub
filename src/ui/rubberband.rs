@@ -56,6 +56,7 @@ struct Drag {
     initial: HashSet<i32>,
     mode: Mode,
     moved: bool,
+    dirty: bool,
 }
 
 impl Drag {
@@ -68,10 +69,21 @@ impl Drag {
 }
 
 fn apply(grid: &gtk::FlowBox, overlay: &gtk::Overlay, drag: &Drag, scroll: f64) {
-    let area = drag.rectangle(scroll);
-    let mut index = 0;
-    while let Some(child) = grid.child_at_index(index) {
-        if let Some(bounds) = child.compute_bounds(overlay) {
+    let Some(origin) = grid.compute_point(overlay, &graphene::Point::new(0., 0.)) else {
+        return;
+    };
+    let mut area = drag.rectangle(scroll);
+    area.left -= f64::from(origin.x());
+    area.right -= f64::from(origin.x());
+    area.top -= f64::from(origin.y());
+    area.bottom -= f64::from(origin.y());
+    let mut next = grid.first_child();
+    while let Some(widget) = next {
+        next = widget.next_sibling();
+        let Ok(child) = widget.downcast::<gtk::FlowBoxChild>() else {
+            continue;
+        };
+        if let Some(bounds) = child.compute_bounds(grid) {
             let rect = Rect {
                 left: f64::from(bounds.x()),
                 top: f64::from(bounds.y()),
@@ -80,7 +92,7 @@ fn apply(grid: &gtk::FlowBox, overlay: &gtk::Overlay, drag: &Drag, scroll: f64) 
             };
             let desired = drag
                 .mode
-                .selected(drag.initial.contains(&index), area.overlaps(rect));
+                .selected(drag.initial.contains(&child.index()), area.overlaps(rect));
             if desired != child.is_selected() {
                 if desired {
                     grid.select_child(&child);
@@ -89,13 +101,20 @@ fn apply(grid: &gtk::FlowBox, overlay: &gtk::Overlay, drag: &Drag, scroll: f64) 
                 }
             }
         }
-        index += 1;
     }
 }
 
 // Only empty-space drags begin rubber-band selection. Card drags and
 // clicks retain their native behavior.
 pub(super) fn wrap(grid: &gtk::FlowBox, scroll: &gtk::ScrolledWindow) -> gtk::Overlay {
+    // FlowBox installs a built-in rubber-band drag that also starts on
+    // cards. Disable only that gesture; keep native click/key selection.
+    let controllers = grid.observe_controllers();
+    for i in 0..controllers.n_items() {
+        if let Some(controller) = controllers.item(i).and_downcast::<gtk::GestureDrag>() {
+            controller.set_propagation_phase(gtk::PropagationPhase::None);
+        }
+    }
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(scroll));
     let canvas = gtk::DrawingArea::new();
@@ -164,10 +183,32 @@ pub(super) fn wrap(grid: &gtk::FlowBox, scroll: &gtk::ScrolledWindow) -> gtk::Ov
                         && y >= f64::from(p.y())
                         && y < f64::from(p.y() + v.height() as f32)
                 });
+            // Inspect the actual event hit target, including thumbnail and
+            // label descendants. Also cover the entire allocated card,
+            // including its padding and non-targetable children.
             let on_card = overlay
-                .compute_point(&grid, &point)
-                .is_some_and(|p| grid.child_at_pos(p.x() as i32, p.y() as i32).is_some());
+                .pick(x, y, gtk::PickFlags::DEFAULT)
+                .is_some_and(|mut widget| {
+                    loop {
+                        if widget.is::<gtk::FlowBoxChild>() && widget.is_ancestor(&grid) {
+                            break true;
+                        }
+                        if widget == grid.clone().upcast::<gtk::Widget>() {
+                            break false;
+                        }
+                        match widget.parent() {
+                            Some(parent) => widget = parent,
+                            None => break false,
+                        }
+                    }
+                })
+                || overlay.compute_point(&grid, &point).is_some_and(|p| {
+                    p.x() >= 0.
+                        && p.y() >= 0.
+                        && grid.child_at_pos(p.x() as i32, p.y() as i32).is_some()
+                });
             if !inside || on_card {
+                drag.borrow_mut().take();
                 g.set_state(gtk::EventSequenceState::Denied);
                 return;
             }
@@ -187,6 +228,7 @@ pub(super) fn wrap(grid: &gtk::FlowBox, scroll: &gtk::ScrolledWindow) -> gtk::Ov
                 initial,
                 mode,
                 moved: false,
+                dirty: false,
             });
             g.set_state(gtk::EventSequenceState::Claimed);
             // Request frame callbacks only while a selection gesture is active.
@@ -197,8 +239,8 @@ pub(super) fn wrap(grid: &gtk::FlowBox, scroll: &gtk::ScrolledWindow) -> gtk::Ov
                 let adjustment = adjustment.clone();
                 let canvas = canvas.clone();
                 overlay.add_tick_callback(move |overlay, _| {
-                    let state = drag.borrow();
-                    let Some(d) = state.as_ref() else {
+                    let mut state = drag.borrow_mut();
+                    let Some(d) = state.as_mut() else {
                         ticking.set(false);
                         return glib::ControlFlow::Break;
                     };
@@ -218,7 +260,11 @@ pub(super) fn wrap(grid: &gtk::FlowBox, scroll: &gtk::ScrolledWindow) -> gtk::Ov
                         );
                         if (after - before).abs() > 0.1 {
                             adjustment.set_value(after);
-                            apply(&grid, overlay, d, after);
+                            d.dirty = true;
+                        }
+                        if d.dirty {
+                            apply(&grid, overlay, d, adjustment.value());
+                            d.dirty = false;
                             canvas.queue_draw();
                         }
                     }
@@ -229,23 +275,11 @@ pub(super) fn wrap(grid: &gtk::FlowBox, scroll: &gtk::ScrolledWindow) -> gtk::Ov
     }
     {
         let drag = drag.clone();
-        let grid = grid.clone();
-        let overlay = overlay.downgrade();
-        let adjustment = adjustment.clone();
-        let canvas = canvas.clone();
         gesture.connect_drag_update(move |_, dx, dy| {
-            let Some(overlay) = overlay.upgrade() else {
-                return;
-            };
-            let mut state = drag.borrow_mut();
-            let Some(d) = state.as_mut() else {
-                return;
-            };
-            d.pointer = (d.anchor.0 + dx, d.anchor.1 + dy);
-            d.moved |= dx.abs().max(dy.abs()) >= 4.;
-            if d.moved {
-                apply(&grid, &overlay, d, adjustment.value());
-                canvas.queue_draw();
+            if let Some(d) = drag.borrow_mut().as_mut() {
+                d.pointer = (d.anchor.0 + dx, d.anchor.1 + dy);
+                d.moved |= dx.abs().max(dy.abs()) >= 4.;
+                d.dirty = d.moved;
             }
         });
     }
@@ -253,12 +287,18 @@ pub(super) fn wrap(grid: &gtk::FlowBox, scroll: &gtk::ScrolledWindow) -> gtk::Ov
         let drag = drag.clone();
         let grid = grid.clone();
         let canvas = canvas.clone();
-        gesture.connect_drag_end(move |_, _, _| {
-            if let Some(d) = drag.borrow_mut().take()
-                && !d.moved
-                && matches!(d.mode, Mode::Replace)
-            {
-                grid.unselect_all();
+        let overlay = overlay.downgrade();
+        gesture.connect_drag_end(move |_, dx, dy| {
+            if let Some(mut d) = drag.borrow_mut().take() {
+                d.pointer = (d.anchor.0 + dx, d.anchor.1 + dy);
+                d.moved |= dx.abs().max(dy.abs()) >= 4.;
+                if d.moved {
+                    if let Some(overlay) = overlay.upgrade() {
+                        apply(&grid, &overlay, &d, adjustment.value());
+                    }
+                } else if matches!(d.mode, Mode::Replace) {
+                    grid.unselect_all();
+                }
             }
             canvas.queue_draw();
         });
@@ -301,6 +341,7 @@ mod tests {
             initial: HashSet::new(),
             mode: Mode::Replace,
             moved: true,
+            dirty: false,
         };
         assert_eq!(d.rectangle(50.).top, 0.);
         assert_eq!(d.rectangle(50.).bottom, 90.);

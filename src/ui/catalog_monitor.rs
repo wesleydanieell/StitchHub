@@ -20,6 +20,7 @@ pub(super) fn start(ui: &Ui) {
         {
             let state = u.state.borrow();
             if !state.preferences.auto_monitor
+                || u.file_drag_active.get()
                 || state.busy
                 || !state.indexing.is_empty()
                 || running.get()
@@ -85,6 +86,16 @@ pub(super) fn start(ui: &Ui) {
 }
 
 pub(super) fn refresh(ui: &Ui, changed: &[PathBuf]) {
+    if ui.file_drag_active.get() {
+        let u = ui.clone();
+        let changed = changed.to_vec();
+        glib::timeout_add_local_once(Duration::from_millis(150), move || {
+            if u.window.is_visible() {
+                refresh(&u, &changed);
+            }
+        });
+        return;
+    }
     let (source, generation) = {
         let s = ui.state.borrow();
         let affected = match &s.source {
@@ -99,6 +110,7 @@ pub(super) fn refresh(ui: &Ui, changed: &[PathBuf]) {
         (s.source.clone(), s.generation)
     };
     let task = source.clone();
+    let changed = changed.to_vec();
     let u = ui.clone();
     work(
         move || {
@@ -114,6 +126,10 @@ pub(super) fn refresh(ui: &Ui, changed: &[PathBuf]) {
         },
         move |out| {
             if u.state.borrow().generation != generation {
+                return;
+            }
+            if u.file_drag_active.get() {
+                refresh(&u, &changed);
                 return;
             }
             match out {

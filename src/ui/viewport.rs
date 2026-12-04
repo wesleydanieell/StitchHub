@@ -48,6 +48,14 @@ impl Viewport {
         area.set_content_width(248);
         area.set_content_height(248);
         area.set_hexpand(true);
+        // Use the available width when the inspector is resized, without
+        // letting a very wide panel consume an unbounded vertical area.
+        area.connect_resize(|area, width, _| {
+            let height = width.clamp(248, 560);
+            if area.content_height() != height {
+                area.set_content_height(height);
+            }
+        });
         area.add_css_class("card");
         area.set_tooltip_text(Some("Ctrl + rolagem: zoom · Arraste para navegar"));
         let caption = super::label("100%", "caption");
@@ -164,37 +172,77 @@ impl Viewport {
     }
 }
 
-pub(super) fn static_preview() -> (gtk::Box, impl Fn(&str)) {
-    let (viewport, panel) = Viewport::new();
-    let pixbuf = Rc::new(std::cell::RefCell::new(None::<gtk::gdk_pixbuf::Pixbuf>));
+type PreviewImage = Rc<std::cell::RefCell<Option<gtk::gdk_pixbuf::Pixbuf>>>;
+
+fn attach_preview(viewport: &Viewport, pixbuf: &PreviewImage) {
     let camera = viewport.state();
-    {
-        let pixbuf = pixbuf.clone();
-        viewport.area().set_draw_func(move |_, cr, w, h| {
-            let borrowed = pixbuf.borrow();
-            let Some(p) = borrowed.as_ref() else {
-                return;
-            };
-            let c = camera.get();
-            let size = f64::from(w.min(h)) * c.zoom;
-            let x = (f64::from(w) - size) / 2. + c.x * f64::from(w);
-            let y = (f64::from(h) - size) / 2. + c.y * f64::from(h);
-            let _ = cr.save();
-            cr.translate(x, y);
-            cr.scale(size / f64::from(p.width()), size / f64::from(p.height()));
-            cr.set_source_pixbuf(p, 0., 0.);
-            let _ = cr.paint();
-            let _ = cr.restore();
-        });
+    let pixbuf = pixbuf.clone();
+    viewport.area().set_draw_func(move |_, cr, w, h| {
+        let borrowed = pixbuf.borrow();
+        let Some(p) = borrowed.as_ref() else {
+            return;
+        };
+        let c = camera.get();
+        let size = f64::from(w.min(h)) * c.zoom;
+        let x = (f64::from(w) - size) / 2. + c.x * f64::from(w);
+        let y = (f64::from(h) - size) / 2. + c.y * f64::from(h);
+        let _ = cr.save();
+        cr.translate(x, y);
+        cr.scale(size / f64::from(p.width()), size / f64::from(p.height()));
+        cr.set_source_pixbuf(p, 0., 0.);
+        let _ = cr.paint();
+        let _ = cr.restore();
+    });
+}
+
+pub(super) fn static_preview() -> (gtk::Box, impl Fn(Option<super::thumbnails::Pixels>)) {
+    let (viewport, panel) = Viewport::new();
+    let pixbuf: PreviewImage = Rc::new(std::cell::RefCell::new(None));
+    attach_preview(&viewport, &pixbuf);
+    let expand = super::icon("view-fullscreen-symbolic", "Ampliar visualização");
+    expand.add_css_class("flat");
+    expand.set_sensitive(false);
+    if let Some(controls) = panel.last_child().and_downcast::<gtk::Box>() {
+        controls.append(&expand);
     }
+    let image = pixbuf.clone();
+    expand.connect_clicked(move |button| {
+        let Some(parent) = button.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        // Freeze the current image in the dialog. No re-read, re-decode or
+        // mutation of the design, and no hidden dependency on selection.
+        let Some(pixels) = image.borrow().clone() else {
+            return;
+        };
+        let snapshot = Rc::new(std::cell::RefCell::new(Some(pixels)));
+        let (large, content) = Viewport::new();
+        large.area().set_vexpand(true);
+        attach_preview(&large, &snapshot);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&adw::HeaderBar::new());
+        content.set_margin_top(12);
+        content.set_margin_bottom(12);
+        content.set_margin_start(12);
+        content.set_margin_end(12);
+        content.set_vexpand(true);
+        root.append(&content);
+        let window = adw::Window::builder()
+            .title("Prévia da matriz")
+            .transient_for(&parent)
+            .modal(true)
+            .default_width(820)
+            .default_height(760)
+            .build();
+        window.set_content(Some(&root));
+        window.present();
+    });
     let area = viewport.area().downgrade();
-    let update = move |svg: &str| {
-        *pixbuf.borrow_mut() = None;
-        if let Ok(loader) = gtk::gdk_pixbuf::PixbufLoader::with_type("svg") {
-            loader.set_size(1024, 1024);
-            if loader.write(svg.as_bytes()).is_ok() && loader.close().is_ok() {
-                *pixbuf.borrow_mut() = loader.pixbuf();
-            }
+    let expand = expand.downgrade();
+    let update = move |pixels: Option<super::thumbnails::Pixels>| {
+        *pixbuf.borrow_mut() = pixels.map(super::thumbnails::Pixels::pixbuf);
+        if let Some(button) = expand.upgrade() {
+            button.set_sensitive(pixbuf.borrow().is_some());
         }
         if let Some(area) = area.upgrade() {
             area.queue_draw();

@@ -5,10 +5,13 @@ mod file_tree;
 mod history;
 mod hoop_preview;
 mod machine_panel;
+mod navigation;
+mod planning_settings;
 mod preferences;
 mod queue_drag;
 mod rubberband;
 mod simulation;
+mod thumbnails;
 mod viewport;
 use crate::{
     library::{self, Entry, Library},
@@ -51,6 +54,7 @@ fn label(text: &str, class: &str) -> gtk::Label {
 fn icon(name: &str, tip: &str) -> gtk::Button {
     let b = gtk::Button::from_icon_name(name);
     b.set_tooltip_text(Some(tip));
+    b.update_property(&[gtk::accessible::Property::Label(tip)]);
     b
 }
 fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
@@ -126,6 +130,9 @@ impl Source {
 }
 struct State {
     source: Source,
+    navigation: navigation::History,
+    tree_expansions: file_tree::Expansions,
+    clipboard: Option<file_actions::Clipboard>,
     entries: Vec<Entry>,
     shown: Vec<usize>,
     generation: u64,
@@ -153,6 +160,7 @@ struct Ui {
     state: Rc<RefCell<State>>,
     folders: gtk::Box,
     grid: gtk::FlowBox,
+    thumbnails: Rc<RefCell<thumbnails::Thumbnails>>,
     search: gtk::SearchEntry,
     heading: gtk::Label,
     status: gtk::Label,
@@ -161,6 +169,8 @@ struct Ui {
     inspector_toggle: gtk::ToggleButton,
     inspector_queue: Rc<std::cell::Cell<bool>>,
     rebuilding_inspector_source: Rc<std::cell::Cell<bool>>,
+    selection_update: Rc<RefCell<Option<glib::SourceId>>>,
+    file_drag_active: Rc<std::cell::Cell<bool>>,
     pathbar: gtk::Entry,
     breadcrumbs: gtk::Box,
     path_stack: gtk::Stack,
@@ -179,9 +189,11 @@ struct Ui {
     files: gtk::ToggleButton,
     fixed: gtk::ToggleButton,
     parent: gtk::Button,
+    back: gtk::Button,
+    forward: gtk::Button,
+    switching_mode: Rc<std::cell::Cell<bool>>,
     pin: gtk::Button,
     refresh: gtk::Button,
-    new_folder: gtk::Button,
     choose: gtk::Button,
 }
 impl Ui {
@@ -189,6 +201,32 @@ impl Ui {
         self.status.set_text(text);
     }
     fn navigate(&self, source: Source) {
+        {
+            let mut state = self.state.borrow_mut();
+            let current = state.source.clone();
+            state.navigation.visit(&current, &source);
+        }
+        self.open_source(source);
+    }
+    fn history_step(&self, backwards: bool) {
+        let next = {
+            let mut state = self.state.borrow_mut();
+            let current = state.source.clone();
+            state.navigation.step(&current, backwards)
+        };
+        if let Some(next) = next {
+            self.open_source(next);
+        }
+    }
+    fn open_source(&self, source: Source) {
+        // Do not destroy a focused descendant of a scrolled tree or grid.
+        if gtk::prelude::GtkWindowExt::focus(&self.window).is_some_and(|w| {
+            w.is_ancestor(&self.folders)
+                || w.is_ancestor(&self.breadcrumbs)
+                || w.is_ancestor(&self.grid)
+        }) {
+            gtk::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
+        }
         let (generation, task_source) = {
             let mut state = self.state.borrow_mut();
             if let Source::Files(p) = &source {
@@ -200,6 +238,17 @@ impl Ui {
             state.shown.clear();
             (state.generation, source)
         };
+        self.back
+            .set_sensitive(self.state.borrow().navigation.can_back());
+        self.forward
+            .set_sensitive(self.state.borrow().navigation.can_forward());
+        self.switching_mode.set(true);
+        if matches!(task_source, Source::Files(_)) {
+            self.files.set_active(true);
+        } else {
+            self.fixed.set_active(true);
+        }
+        self.switching_mode.set(false);
         self.render();
         clear(&self.folders);
         self.heading.set_text(match &task_source {
@@ -221,8 +270,6 @@ impl Ui {
         self.parent
             .set_sensitive(is_files || task_source.collection().is_some());
         self.pin.set_visible(is_files);
-        self.new_folder
-            .set_sensitive(is_files || task_source.collection().is_some());
         self.choose.set_hexpand(!is_files);
         if is_files {
             self.choose.set_icon_name("folder-open-symbolic");
@@ -545,6 +592,7 @@ impl Ui {
         });
         libraries.add(&auto);
         page.add(&libraries);
+        page.add(&planning_settings::group(self));
         let shortcuts = adw::PreferencesGroup::builder().title("Atalhos").build();
         for (title, key) in [
             ("Zoom das miniaturas", "Ctrl + rolagem / Ctrl + + ou −"),
@@ -552,6 +600,10 @@ impl Ui {
             ("Editar caminho", "Ctrl + L"),
             ("Pesquisar", "Ctrl + F"),
             ("Atualizar", "F5"),
+            ("Voltar / avançar", "Alt + ← / →"),
+            ("Copiar / recortar / colar matrizes", "Ctrl + C / X / V"),
+            ("Renomear", "F2"),
+            ("Nova pasta", "Ctrl + Shift + N"),
             ("Adicionar à fila", "Ctrl + Enter"),
         ] {
             let row = adw::ActionRow::builder().title(title).subtitle(key).build();
@@ -681,10 +733,11 @@ impl Ui {
         self.folders.append(&button);
     }
     fn render(&self) {
-        self.render_with_selection(self.selected());
+        self.render_with_selection(self.selected_files());
     }
     fn render_with_selection(&self, selected: Vec<PathBuf>) {
         self.rebuilding_inspector_source.set(true);
+        self.thumbnails.borrow_mut().reset();
         self.grid.unselect_all();
         while let Some(child) = self.grid.first_child() {
             self.grid.remove(&child);
@@ -725,7 +778,7 @@ impl Ui {
             card.set_size_request(if state.list { 300 } else { state.thumbnail + 8 }, -1);
             let size = if state.list { 56 } else { state.thumbnail };
             if e.preview.is_some() {
-                card.append(&picture(e.preview.as_deref(), size));
+                card.append(&self.thumbnails.borrow_mut().add(i, e, size));
             } else {
                 let placeholder = gtk::Box::new(gtk::Orientation::Vertical, 6);
                 placeholder.set_size_request(size, size);
@@ -777,23 +830,13 @@ impl Ui {
             let u = self.clone();
             let path = e.path.clone();
             drag.connect_prepare(move |_, _, _| {
-                let mut paths = u.selected();
-                if !paths.contains(&path) {
-                    paths = vec![path.clone()];
+                if u.state.borrow().busy {
+                    return None;
                 }
-                let files = paths.iter().map(gio::File::for_path).collect::<Vec<_>>();
-                Some(gdk::ContentProvider::for_value(
-                    &gdk::FileList::from_array(&files).to_value(),
-                ))
+                file_actions::drag_content(u.context_selection(&path))
             });
-            if e.error.is_none()
-                && e.path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("pes"))
-            {
-                card.add_controller(drag);
-            }
+            self.track_file_drag(&drag);
+            card.add_controller(drag);
             {
                 let previewable = e.error.is_none() && library::preview_supported(&e.path);
                 let gesture = gtk::GestureClick::new();
@@ -867,6 +910,7 @@ impl Ui {
             self.grid.insert(&card, -1);
         }
         let count = state.shown.len();
+        let selected: HashSet<_> = selected.into_iter().collect();
         let restore = state
             .shown
             .iter()
@@ -881,12 +925,17 @@ impl Ui {
         }
         self.rebuilding_inspector_source.set(false);
         self.sync_inspector();
-        self.count.set_text(&format!(
-            "{} {}",
-            count,
-            if count == 1 { "matriz" } else { "matrizes" }
-        ));
+        self.update_selection_count(count);
     }
+    fn update_selection_count(&self, total: usize) {
+        let selected = self.grid.selected_children().len();
+        self.count.set_text(&if selected > 0 {
+            format!("{selected} de {total} selecionadas")
+        } else {
+            format!("{total} {}", if total == 1 { "matriz" } else { "matrizes" })
+        });
+    }
+
     fn export_pes(&self, source: PathBuf) {
         let dialog = adw::AlertDialog::new(
             Some("Exportar PES experimental?"),
@@ -950,6 +999,53 @@ impl Ui {
         }
     }
 
+    fn track_file_drag(&self, drag: &gtk::DragSource) {
+        let active = self.file_drag_active.clone();
+        drag.connect_drag_begin(move |_, _| active.set(true));
+        let u = self.clone();
+        drag.connect_drag_end(move |_, _, _| {
+            u.file_drag_active.set(false);
+            u.schedule_selection_update();
+        });
+        let u = self.clone();
+        drag.connect_drag_cancel(move |_, _, _| {
+            u.file_drag_active.set(false);
+            u.schedule_selection_update();
+            false
+        });
+    }
+
+    // A rectangle or range selection can emit hundreds of signals in one
+    // gesture. Keep selection immediate, but coalesce expensive consumers.
+    fn schedule_selection_update(&self) {
+        if self.rebuilding_inspector_source.get() {
+            return;
+        }
+        if let Some(id) = self.selection_update.borrow_mut().take() {
+            id.remove();
+        }
+        let u = self.clone();
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(90), move || {
+            u.selection_update.borrow_mut().take();
+            if !u.window.is_visible() || u.file_drag_active.get() {
+                return;
+            }
+            u.update_queue_actions();
+            u.update_selection_count(u.state.borrow().shown.len());
+            u.sync_inspector();
+        });
+        *self.selection_update.borrow_mut() = Some(id);
+    }
+    fn selected_files(&self) -> Vec<PathBuf> {
+        let state = self.state.borrow();
+        self.grid
+            .selected_children()
+            .iter()
+            .filter_map(|c| state.shown.get(c.index() as usize))
+            .filter_map(|&i| state.entries.get(i))
+            .map(|e| e.path.clone())
+            .collect()
+    }
     fn selected(&self) -> Vec<PathBuf> {
         let state = self.state.borrow();
         self.grid
@@ -993,7 +1089,12 @@ impl Ui {
             state.jobs = jobs.iter().map(|j| j.id).collect();
             state.job_details = jobs
                 .iter()
-                .map(|j| (j.id, hoop_preview::SelectionItem::queued(j)))
+                .map(|j| {
+                    (
+                        j.id,
+                        hoop_preview::SelectionItem::queued(j, &state.preferences.planning),
+                    )
+                })
                 .collect();
             state.job_indicators.clear();
             state.pending_jobs = jobs.iter().filter(|j| j.state == "pending").count();
@@ -1522,7 +1623,6 @@ impl Ui {
                 move |r| match r {
                     Ok(path) => {
                         u.index_libraries(vec![path.clone()]);
-                        u.fixed.set_active(true);
                         u.navigate(Source::Fixed(Some(path)));
                     }
                     Err(e) => u.report(&e),
@@ -1648,7 +1748,16 @@ fn build(app: &adw::Application) {
     content.add_css_class("workspace");
     let heading = label("Biblioteca", "title-2");
     heading.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-    content.append(&heading);
+    let heading_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let nav_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    nav_buttons.add_css_class("linked");
+    let back = icon("go-previous-symbolic", "Voltar (Alt+←)");
+    let forward = icon("go-next-symbolic", "Avançar (Alt+→)");
+    nav_buttons.append(&back);
+    nav_buttons.append(&forward);
+    heading_row.append(&nav_buttons);
+    heading_row.append(&heading);
+    content.append(&heading_row);
     let pathbar = gtk::Entry::builder()
         .placeholder_text("Caminho da pasta")
         .hexpand(true)
@@ -1673,11 +1782,9 @@ fn build(app: &adw::Application) {
         .placeholder_text("Pesquisar matrizes (Ctrl+F)")
         .hexpand(true)
         .build();
+    search.update_property(&[gtk::accessible::Property::Label("Pesquisar matrizes")]);
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     toolbar.append(&search);
-    let new_folder = icon("folder-new-symbolic", "Nova pasta");
-    new_folder.add_css_class("flat");
-    toolbar.append(&new_folder);
     let refresh = icon("view-refresh-symbolic", "Atualizar (F5)");
     refresh.add_css_class("flat");
     toolbar.append(&refresh);
@@ -1738,7 +1845,8 @@ fn build(app: &adw::Application) {
         .activate_on_single_click(false)
         .build();
     let grid_scroll = scroll(&grid);
-    content.append(&rubberband::wrap(&grid, &grid_scroll));
+    let design_area = rubberband::wrap(&grid, &grid_scroll);
+    content.append(&design_area);
     let inspector = hoop_preview::Inspector::new();
     let workspace = gtk::Paned::new(gtk::Orientation::Horizontal);
     workspace.set_start_child(Some(&content));
@@ -1919,6 +2027,9 @@ fn build(app: &adw::Application) {
         window: window.clone(),
         state: Rc::new(RefCell::new(State {
             source: Source::Files(start.clone()),
+            navigation: navigation::History::default(),
+            tree_expansions: file_tree::Expansions::default(),
+            clipboard: None,
             entries: vec![],
             shown: vec![],
             generation: 0,
@@ -1942,6 +2053,7 @@ fn build(app: &adw::Application) {
         })),
         folders,
         grid,
+        thumbnails: Rc::new(RefCell::new(thumbnails::Thumbnails::default())),
         search,
         heading,
         status,
@@ -1950,6 +2062,8 @@ fn build(app: &adw::Application) {
         inspector_toggle: inspector_toggle.clone(),
         inspector_queue: Rc::new(std::cell::Cell::new(false)),
         rebuilding_inspector_source: Rc::new(std::cell::Cell::new(false)),
+        selection_update: Rc::new(RefCell::new(None)),
+        file_drag_active: Rc::new(std::cell::Cell::new(false)),
         pathbar,
         breadcrumbs,
         path_stack,
@@ -1968,9 +2082,11 @@ fn build(app: &adw::Application) {
         files,
         fixed,
         parent,
+        back: back.clone(),
+        forward: forward.clone(),
+        switching_mode: Rc::new(std::cell::Cell::new(false)),
         pin,
         refresh,
-        new_folder: new_folder.clone(),
         choose,
     };
     macro_rules! on {
@@ -2013,13 +2129,9 @@ fn build(app: &adw::Application) {
     {
         let u = ui.clone();
         ui.tray.connect_selected_children_changed(move |_| {
-            u.update_queue_actions();
             if !u.rebuilding_inspector_source.get() {
-                if !u.tray.selected_children().is_empty() {
-                    u.inspector_queue.set(true);
-                }
-                let u = u.clone();
-                glib::idle_add_local_once(move || u.sync_inspector());
+                u.inspector_queue.set(true);
+                u.schedule_selection_update();
             }
         });
     }
@@ -2124,7 +2236,44 @@ fn build(app: &adw::Application) {
             let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
             let editing = gtk::prelude::GtkWindowExt::focus(&u.window)
                 .is_some_and(|w| w.is::<gtk::Text>() || w.is::<gtk::Entry>());
+            let alt = mods.contains(gdk::ModifierType::ALT_MASK);
+            if alt && !ctrl && !editing {
+                match key {
+                    gdk::Key::Left => u.history_step(true),
+                    gdk::Key::Right => u.history_step(false),
+                    _ => return glib::Propagation::Proceed,
+                }
+                return glib::Propagation::Stop;
+            }
+            let queue_focused = gtk::prelude::GtkWindowExt::focus(&u.window).is_some_and(|w| {
+                w == u.tray.clone().upcast::<gtk::Widget>() || w.is_ancestor(&u.tray)
+            });
             match (ctrl, key) {
+                (true, gdk::Key::N | gdk::Key::n)
+                    if mods.contains(gdk::ModifierType::SHIFT_MASK)
+                        && !editing
+                        && !queue_focused =>
+                {
+                    file_actions::new_folder(&u)
+                }
+                (true, gdk::Key::c | gdk::Key::x) if !editing && !queue_focused => {
+                    file_actions::stage(
+                        &u,
+                        if key == gdk::Key::x {
+                            crate::file_ops::Operation::Move
+                        } else {
+                            crate::file_ops::Operation::Copy
+                        },
+                        u.selected_files(),
+                    );
+                }
+                (true, gdk::Key::v) if !editing && !queue_focused => {
+                    file_actions::paste_current(&u)
+                }
+                (_, gdk::Key::F2) if !editing && !queue_focused => {
+                    file_actions::rename_selected(&u)
+                }
+
                 (true, gdk::Key::l) => u.edit_path(),
                 (true, gdk::Key::f) => {
                     u.search.grab_focus();
@@ -2172,16 +2321,10 @@ fn build(app: &adw::Application) {
     {
         let u = ui.clone();
         ui.grid.connect_selected_children_changed(move |_| {
-            if u.rebuilding_inspector_source.get() {
-                return;
-            }
-            if !u.grid.selected_children().is_empty() {
+            if !u.rebuilding_inspector_source.get() {
                 u.inspector_queue.set(false);
+                u.schedule_selection_update();
             }
-            let u = u.clone();
-            glib::idle_add_local_once(move || {
-                u.sync_inspector();
-            });
         });
     }
     for (widget, is_queue) in [(&ui.grid, false), (&ui.tray, true)] {
@@ -2191,8 +2334,7 @@ fn build(app: &adw::Application) {
         let u = ui.clone();
         click.connect_pressed(move |_, _, _, _| {
             u.inspector_queue.set(is_queue);
-            let u = u.clone();
-            glib::idle_add_local_once(move || u.sync_inspector());
+            u.schedule_selection_update();
         });
         widget.add_controller(click);
     }
@@ -2247,8 +2389,13 @@ fn build(app: &adw::Application) {
     }
     {
         let u = ui.clone();
-        new_folder.connect_clicked(move |_| file_actions::new_folder(&u));
+        back.connect_clicked(move |_| u.history_step(true));
     }
+    {
+        let u = ui.clone();
+        forward.connect_clicked(move |_| u.history_step(false));
+    }
+    file_actions::attach_background_menu(&ui, &design_area);
     on!(ui.choose, choose);
     on!(ui.pin, pin);
     on!(reload, reload_queue);
@@ -2302,7 +2449,7 @@ fn build(app: &adw::Application) {
     {
         let u = ui.clone();
         ui.files.connect_toggled(move |b| {
-            if b.is_active() {
+            if b.is_active() && !u.switching_mode.get() {
                 let path = u.state.borrow().last_folder.clone();
                 u.navigate(Source::Files(path));
             }
@@ -2311,7 +2458,7 @@ fn build(app: &adw::Application) {
     {
         let u = ui.clone();
         ui.fixed.connect_toggled(move |b| {
-            if b.is_active() {
+            if b.is_active() && !u.switching_mode.get() {
                 u.navigate(Source::Fixed(None));
             }
         });
@@ -2321,15 +2468,6 @@ fn build(app: &adw::Application) {
         list_button.connect_toggled(move |b| {
             u.state.borrow_mut().list = b.is_active();
             u.render();
-        });
-    }
-    {
-        let u = ui.clone();
-        ui.grid.connect_selected_children_changed(move |_| {
-            let n = u.grid.selected_children().len();
-            if n > 0 {
-                u.report(&format!("{n} matrizes selecionadas"));
-            }
         });
     }
     let start = ui.state.borrow().source.clone();
@@ -2346,6 +2484,7 @@ fn build(app: &adw::Application) {
         );
     }
     window.present();
+    thumbnails::start(&ui, &grid_scroll);
     catalog_monitor::start(&ui);
 }
 
@@ -2355,7 +2494,7 @@ pub fn run() -> std::process::ExitCode {
         .build();
     app.connect_startup(|_|{
         let css=gtk::CssProvider::new();
-        css.load_from_data(".inspector { border-left: 1px solid @borders; } .inspector-detail-button { padding: 2px; min-width: 24px; min-height: 24px; } .inspector-documents row:selected { background: alpha(@accent_bg_color,0.18); color: @view_fg_color; } .inspector-summary { background: @card_bg_color; padding: 10px; border-radius: 9px; } .hoop-cell { background: alpha(@view_fg_color,0.055); padding: 5px 2px; border-radius: 6px; } .inspector .success { color: @success_color; } .inspector .warning { color: @warning_color; } .inspector .error { color: @error_color; } .sidebar { padding: 12px; background: @sidebar_bg_color; } .workspace { padding: 14px; } .queue-drop { border: 1px dashed @borders; border-radius: 10px; padding: 6px; } .queue-drop.drop-active { border-color: @accent_color; background: alpha(@accent_bg_color,0.14); } .queue-card { padding: 6px; border-radius: 8px; background: @card_bg_color; } .queue-card.queue-insert-before { box-shadow: inset 3px 0 @accent_color; } .queue-card.queue-insert-after { box-shadow: inset -3px 0 @accent_color; } .queue-card.queue-dragging { opacity: 0.55; } .queue-action { padding: 2px; min-width: 24px; min-height: 24px; } .queue-card .success { color: @success_color; } .queue-card .warning { color: @warning_color; } .queue-card .error { color: @error_color; } .queue-panel { padding: 12px; background: @view_bg_color; border-top: 1px solid @borders; } .statusbar { padding: 6px 12px; border-top: 1px solid @borders; } .tree-expander { min-width: 22px; min-height: 26px; padding: 0; } .tree-button { min-height: 26px; padding: 2px 5px; } .tree-current { background: alpha(@accent_bg_color,0.23); } .breadcrumb { padding: 4px 7px; } .machine-card image.success { color: @success_color; } .machine-card image.error { color: @error_color; } .machine-card { padding: 10px; border-radius: 12px; background: @card_bg_color; } .design-placeholder { background: @card_bg_color; border-radius: 6px; padding: 6px; } .design-card { padding: 8px; border-radius: 9px; } flowboxchild { border-radius: 10px; }");
+        css.load_from_data(".inspector { border-left: 1px solid @borders; } .inspector-documents row:selected { background: alpha(@accent_bg_color,0.18); color: @view_fg_color; } .inspector-summary { background: @card_bg_color; padding: 10px; border-radius: 9px; } .hoop-cell { background: alpha(@view_fg_color,0.055); padding: 5px 2px; border-radius: 6px; } .inspector .success { color: @success_color; } .inspector .warning { color: @warning_color; } .inspector .error { color: @error_color; } .sidebar { padding: 12px; background: @sidebar_bg_color; } .workspace { padding: 14px; } .queue-drop { border: 1px dashed @borders; border-radius: 10px; padding: 6px; } .queue-drop.drop-active { border-color: @accent_color; background: alpha(@accent_bg_color,0.14); } .queue-card { padding: 6px; border-radius: 8px; background: @card_bg_color; } .queue-card.queue-insert-before { box-shadow: inset 3px 0 @accent_color; } .queue-card.queue-insert-after { box-shadow: inset -3px 0 @accent_color; } .queue-card.queue-dragging { opacity: 0.55; } .queue-action { padding: 2px; min-width: 24px; min-height: 24px; } .queue-card .success { color: @success_color; } .queue-card .warning { color: @warning_color; } .queue-card .error { color: @error_color; } .queue-panel { padding: 12px; background: @view_bg_color; border-top: 1px solid @borders; } .statusbar { padding: 6px 12px; border-top: 1px solid @borders; } .tree-expander { min-width: 22px; min-height: 26px; padding: 0; } .tree-button { min-height: 26px; padding: 2px 5px; } .folder-drop-active { box-shadow: inset 0 0 0 2px @accent_color; background: alpha(@accent_bg_color,0.24); } .tree-current { background: alpha(@accent_bg_color,0.23); } .breadcrumb { padding: 4px 7px; } .machine-card image.success { color: @success_color; } .machine-card image.error { color: @error_color; } .machine-card { padding: 10px; border-radius: 12px; background: @card_bg_color; } .design-placeholder { background: @card_bg_color; border-radius: 6px; padding: 6px; } .design-card { padding: 8px; border-radius: 9px; } flowboxchild { border-radius: 10px; }");
         if let Some(display)=gdk::Display::default(){gtk::style_context_add_provider_for_display(&display,&css,gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);}
     });
     app.connect_activate(build);

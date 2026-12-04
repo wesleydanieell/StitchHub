@@ -1,6 +1,6 @@
 use super::{icon, label};
 use crate::{
-    hoops::{Fit, Profile},
+    hoops::{Fit, Hoop},
     pec::{Command, Design, Step},
 };
 use adw::prelude::*;
@@ -28,13 +28,11 @@ impl View {
         width: i32,
         height: i32,
         camera: super::viewport::Camera,
-        profile: Profile,
+        hoops: &[Hoop],
     ) -> Self {
         let (l, t, r, b) = design.bounds();
         let (w, h) = design.checked_dimensions();
-        let hoop = preset
-            .checked_sub(1)
-            .and_then(|i| profile.hoops().get(i as usize));
+        let hoop = preset.checked_sub(1).and_then(|i| hoops.get(i as usize));
         let (dw, dh) = hoop.map_or((w, h), |h0| (w.max(h0.width), h.max(h0.height)));
         let scale = ((f64::from(width) - 28.).max(1.) / f64::from(dw.max(1)))
             .min((f64::from(height) - 28.).max(1.) / f64::from(dh.max(1)))
@@ -206,7 +204,7 @@ fn active_block(blocks: &[ColorBlock], position: usize) -> usize {
         .partition_point(|b| b.start <= position)
         .saturating_sub(1)
 }
-pub(super) fn build(design: Design, picker: &gtk::DropDown, profile: Profile) -> gtk::Box {
+pub(super) fn build(design: Design, picker: &gtk::DropDown, hoops: Vec<Hoop>) -> gtk::Box {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 7);
     let design = Rc::new(design);
     let total = design.sequence.len();
@@ -328,7 +326,7 @@ pub(super) fn build(design: Design, picker: &gtk::DropDown, profile: Profile) ->
                     surface,
                     key,
                     rendered: 0,
-                    view: View::new(&design, key.2, w, h, camera, profile),
+                    view: View::new(&design, key.2, w, h, camera, &hoops),
                     camera,
                 });
             }

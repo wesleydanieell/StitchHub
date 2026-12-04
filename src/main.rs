@@ -11,6 +11,7 @@ mod library;
 mod pec;
 mod pes_colors;
 mod pes_writer;
+mod planning;
 mod queue;
 mod timing;
 mod ui;

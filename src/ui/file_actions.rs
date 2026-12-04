@@ -4,11 +4,193 @@ use crate::{
     library::Library,
 };
 use adw::prelude::*;
-use gtk::gio;
+use gtk::{gdk, gio, glib};
 use std::path::{Path, PathBuf};
+
+// Private payload: only drags originating in StitchHub may move files.
+#[derive(Clone, glib::Boxed)]
+#[boxed_type(name = "StitchHubDesignDrag")]
+enum DesignDrag {
+    Files(Vec<PathBuf>),
+    Folder(PathBuf),
+}
+
+impl DesignDrag {
+    fn can_drop(&self, folder: &Path) -> bool {
+        match self {
+            Self::Files(paths) => can_move(paths, folder),
+            Self::Folder(path) => path.parent() != Some(folder) && !folder.starts_with(path),
+        }
+    }
+}
+
+pub(super) fn folder_drag_content(path: &Path) -> gdk::ContentProvider {
+    gdk::ContentProvider::for_value(&DesignDrag::Folder(path.to_path_buf()).to_value())
+}
+
+pub(super) fn drag_content(paths: Vec<PathBuf>) -> Option<gdk::ContentProvider> {
+    if paths.is_empty() {
+        return None;
+    }
+    let files = paths.iter().map(gio::File::for_path).collect::<Vec<_>>();
+    Some(gdk::ContentProvider::new_union(&[
+        gdk::ContentProvider::for_value(&gdk::FileList::from_array(&files).to_value()),
+        gdk::ContentProvider::for_value(&DesignDrag::Files(paths).to_value()),
+    ]))
+}
+
+fn can_move(paths: &[PathBuf], folder: &Path) -> bool {
+    !paths.is_empty() && paths.iter().any(|p| p.parent() != Some(folder))
+}
+
+pub(super) fn folder_drop(ui: &Ui, button: &gtk::Button, folder: PathBuf) {
+    // COPY is the transport action, not a filesystem copy: the private
+    // receiver performs the move itself. External FileList targets retain
+    // copy semantics and cannot request deletion of the source.
+    let target = gtk::DropTarget::new(DesignDrag::static_type(), gdk::DragAction::COPY);
+    target.set_preload(true);
+    for enter in [true, false] {
+        let (u, weak, folder) = (ui.clone(), button.downgrade(), folder.clone());
+        let feedback = move |target: &gtk::DropTarget, _, _| {
+            let Some(button) = weak.upgrade() else {
+                return gdk::DragAction::empty();
+            };
+            let allowed = !u.state.borrow().busy
+                && target
+                    .value()
+                    .is_none_or(|v| v.get::<DesignDrag>().is_ok_and(|d| d.can_drop(&folder)));
+            if allowed {
+                button.add_css_class("folder-drop-active");
+                u.report(&format!("Solte para mover para {}", super::name(&folder)));
+                gdk::DragAction::COPY
+            } else {
+                button.remove_css_class("folder-drop-active");
+                gdk::DragAction::empty()
+            }
+        };
+        if enter {
+            target.connect_enter(feedback);
+        } else {
+            target.connect_motion(feedback);
+        }
+    }
+    let weak = button.downgrade();
+    let status = ui.status.downgrade();
+    let hint = format!("Solte para mover para {}", super::name(&folder));
+    target.connect_leave(move |_| {
+        if let Some(button) = weak.upgrade() {
+            button.remove_css_class("folder-drop-active");
+        }
+        if let Some(status) = status.upgrade()
+            && status.text() == hint
+        {
+            status.set_text("Pronto");
+        }
+    });
+    let (u, weak) = (ui.clone(), button.downgrade());
+    target.connect_drop(move |_, value, _, _| {
+        if let Some(button) = weak.upgrade() {
+            button.remove_css_class("folder-drop-active");
+        }
+        let Ok(payload) = value.get::<DesignDrag>() else {
+            return false;
+        };
+        if u.state.borrow().busy || !payload.can_drop(&folder) {
+            return false;
+        }
+        let (u, folder) = (u.clone(), folder.clone());
+        glib::idle_add_local_once(move || match payload {
+            DesignDrag::Files(paths) => {
+                let paths = paths
+                    .into_iter()
+                    .filter(|p| p.parent() != Some(folder.as_path()))
+                    .collect::<Vec<_>>();
+                execute_inner(&u, Completion::Drop, move || {
+                    result(file_ops::batch(Operation::Move, &paths, &folder))
+                });
+            }
+            DesignDrag::Folder(path) => {
+                execute_inner(&u, Completion::FolderDrop, move || {
+                    let outcome = result((|| {
+                        let roots = Library::open()?.roots()?;
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .ok_or("Nome da pasta não é UTF-8")?;
+                        file_ops::relocate_folder(&path, &folder, name, &roots)
+                    })());
+                    Ok(vec![FileResult {
+                        source: path,
+                        outcome,
+                    }])
+                });
+            }
+        });
+        true
+    });
+    button.add_controller(target);
+}
+
+#[derive(Clone)]
+pub(super) struct Clipboard {
+    operation: Operation,
+    paths: Vec<PathBuf>,
+}
+
+fn destination(source: &Source) -> Option<PathBuf> {
+    match source {
+        Source::Files(path) => Some(path.clone()),
+        _ => source.collection().map(|(_, path)| path.to_path_buf()),
+    }
+}
+
+pub(super) fn stage(ui: &Ui, operation: Operation, paths: Vec<PathBuf>) {
+    if paths.is_empty() || ui.state.borrow().busy {
+        return;
+    }
+    let n = paths.len();
+    ui.state.borrow_mut().clipboard = Some(Clipboard { operation, paths });
+    ui.report(&format!(
+        "{n} matriz(es) preparadas. Abra uma pasta e cole."
+    ));
+}
+pub(super) fn rename_selected(ui: &Ui) {
+    if ui.state.borrow().busy {
+        return;
+    }
+    if let [path] = ui.selected_files().as_slice() {
+        rename(ui, path.clone());
+    }
+}
+pub(super) fn paste_current(ui: &Ui) {
+    let folder = destination(&ui.state.borrow().source);
+    if let Some(folder) = folder {
+        paste(ui, folder);
+    } else {
+        ui.report("Abra uma pasta específica para colar matrizes.");
+    }
+}
+fn paste(ui: &Ui, folder: PathBuf) {
+    let clipboard = ui.state.borrow().clipboard.clone();
+    if let Some(c) = clipboard {
+        execute_inner(ui, Completion::Paste, move || {
+            result(file_ops::batch(c.operation, &c.paths, &folder))
+        });
+    }
+}
 
 pub(super) fn append(ui: &Ui, menu: &gtk::Box, pop: &gtk::Popover, paths: Vec<PathBuf>) {
     menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    for (title, op) in [("Recortar", Operation::Move), ("Copiar", Operation::Copy)] {
+        let b = gtk::Button::with_label(title);
+        b.add_css_class("flat");
+        let (u, p, paths) = (ui.clone(), pop.clone(), paths.clone());
+        b.connect_clicked(move |_| {
+            p.popdown();
+            stage(&u, op, paths.clone());
+        });
+        menu.append(&b);
+    }
     if paths.len() == 1 {
         let button = gtk::Button::with_label("Renomear…");
         button.add_css_class("flat");
@@ -130,6 +312,76 @@ enum FolderAction {
     Move,
 }
 
+fn append_clipboard(ui: &Ui, menu: &gtk::Box, pop: &gtk::Popover, path: &Path) {
+    let count = ui.state.borrow().clipboard.as_ref().map(|c| c.paths.len());
+    if let Some(count) = count {
+        let b = gtk::Button::with_label(&format!("Colar nesta pasta ({count})"));
+        b.add_css_class("flat");
+        let (u, p, path) = (ui.clone(), pop.clone(), path.to_path_buf());
+        b.connect_clicked(move |_| {
+            p.popdown();
+            paste(&u, path.clone());
+        });
+        menu.append(&b);
+        let clear = gtk::Button::with_label("Limpar área de transferência");
+        clear.add_css_class("flat");
+        let (u, p) = (ui.clone(), pop.clone());
+        clear.connect_clicked(move |_| {
+            p.popdown();
+            if !u.state.borrow().busy {
+                u.state.borrow_mut().clipboard = None;
+                u.report("Área de transferência limpa");
+            }
+        });
+        menu.append(&clear);
+    }
+}
+
+pub(super) fn attach_background_menu(ui: &Ui, area: &gtk::Overlay) {
+    let gesture = gtk::GestureClick::new();
+    gesture.set_button(3);
+    let (u, weak) = (ui.clone(), area.downgrade());
+    gesture.connect_released(move |g, _, x, y| {
+        let Some(area) = weak.upgrade() else {
+            return;
+        };
+        let mut hit = area.pick(x, y, gtk::PickFlags::DEFAULT);
+        while let Some(widget) = hit {
+            if widget.is::<gtk::FlowBoxChild>() || widget.is::<gtk::Scrollbar>() {
+                return;
+            }
+            if widget == area {
+                break;
+            }
+            hit = widget.parent();
+        }
+        let Some(path) = destination(&u.state.borrow().source) else {
+            return;
+        };
+        if u.state.borrow().busy {
+            return;
+        }
+        g.set_state(gtk::EventSequenceState::Claimed);
+        let pop = gtk::Popover::new();
+        pop.set_parent(&area);
+        pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        append_clipboard(&u, &menu, &pop, &path);
+        let create = gtk::Button::with_label("Nova pasta…");
+        create.add_css_class("flat");
+        let (u, p) = (u.clone(), pop.clone());
+        create.connect_clicked(move |_| {
+            p.popdown();
+            folder_dialog(&u, path.clone(), FolderAction::Create);
+        });
+        menu.append(&create);
+        pop.set_child(Some(&menu));
+        pop.connect_closed(|p| p.unparent());
+        pop.popup();
+    });
+    area.add_controller(gesture);
+}
+
 pub(super) fn folder_menu(
     ui: &Ui,
     menu: &gtk::Box,
@@ -137,6 +389,7 @@ pub(super) fn folder_menu(
     path: &Path,
     library_root: bool,
 ) {
+    append_clipboard(ui, menu, pop, path);
     for (title, action) in [
         ("Nova pasta…", FolderAction::Create),
         ("Renomear pasta…", FolderAction::Rename),
@@ -159,6 +412,9 @@ pub(super) fn folder_menu(
 }
 
 pub(super) fn new_folder(ui: &Ui) {
+    if ui.state.borrow().busy {
+        return;
+    }
     let source = ui.state.borrow().source.clone();
     let parent = match &source {
         Source::Files(p) => Some(p.as_path()),
@@ -216,29 +472,37 @@ fn folder_dialog(ui: &Ui, path: PathBuf, action: FolderAction) {
     dialog.connect_response(Some("apply"), move |_, _| {
         let input = value.text().to_string();
         let path = path.clone();
-        execute_inner(&u, action != FolderAction::Create, move || {
-            let outcome = result((|| {
-                if action == FolderAction::Create {
-                    return file_ops::create_folder(&path, &input);
-                }
-                let roots = Library::open()?.roots()?;
-                let (parent, name) = if action == FolderAction::Rename {
-                    (
-                        path.parent()
-                            .ok_or("Pasta sem diretório superior")?
-                            .to_path_buf(),
-                        input,
-                    )
-                } else {
-                    (PathBuf::from(input), super::name(&path))
-                };
-                file_ops::relocate_folder(&path, &parent, &name, &roots)
-            })());
-            Ok(vec![FileResult {
-                source: path,
-                outcome,
-            }])
-        });
+        execute_inner(
+            &u,
+            if action == FolderAction::Create {
+                Completion::Report
+            } else {
+                Completion::Relocate
+            },
+            move || {
+                let outcome = result((|| {
+                    if action == FolderAction::Create {
+                        return file_ops::create_folder(&path, &input);
+                    }
+                    let roots = Library::open()?.roots()?;
+                    let (parent, name) = if action == FolderAction::Rename {
+                        (
+                            path.parent()
+                                .ok_or("Pasta sem diretório superior")?
+                                .to_path_buf(),
+                            input,
+                        )
+                    } else {
+                        (PathBuf::from(input), super::name(&path))
+                    };
+                    file_ops::relocate_folder(&path, &parent, &name, &roots)
+                })());
+                Ok(vec![FileResult {
+                    source: path,
+                    outcome,
+                }])
+            },
+        );
     });
     dialog.present(Some(&ui.window));
     entry.grab_focus();
@@ -272,12 +536,21 @@ fn relocated_source(source: &Source, old: &Path, new: &Path) -> Option<Source> {
 }
 
 fn execute(ui: &Ui, task: impl FnOnce() -> super::Outcome<Vec<FileResult>> + Send + 'static) {
-    execute_inner(ui, false, task);
+    execute_inner(ui, Completion::Report, task);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Completion {
+    Report,
+    Relocate,
+    Paste,
+    Drop,
+    FolderDrop,
 }
 
 fn execute_inner(
     ui: &Ui,
-    relocate: bool,
+    completion: Completion,
     task: impl FnOnce() -> super::Outcome<Vec<FileResult>> + Send + 'static,
 ) {
     if ui.state.borrow().busy {
@@ -328,28 +601,67 @@ fn execute_inner(
                     return;
                 }
             };
+            if completion == Completion::Paste {
+                let mut state = u.state.borrow_mut();
+                if let Some(c) = state.clipboard.as_mut()
+                    && matches!(c.operation, Operation::Move)
+                {
+                    c.paths
+                        .retain(|p| !rows.iter().any(|r| &r.source == p && r.outcome.is_ok()));
+                    if c.paths.is_empty() {
+                        state.clipboard = None;
+                    }
+                }
+            } else if matches!(completion, Completion::Relocate | Completion::FolderDrop) {
+                let mut state = u.state.borrow_mut();
+                for row in &rows {
+                    if let Ok(target) = &row.outcome {
+                        state
+                            .navigation
+                            .remap(|s| relocated_source(s, &row.source, target));
+                        state.tree_expansions.relocate(&row.source, target);
+                        if let Some(c) = state.clipboard.as_mut() {
+                            for path in &mut c.paths {
+                                if let Ok(suffix) = path.strip_prefix(&row.source) {
+                                    *path = target.join(suffix);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let success = rows.iter().filter(|r| r.outcome.is_ok()).count();
             let title = format!("{success} de {} arquivos processados", rows.len());
             let source = u.state.borrow().source.clone();
             if success > 0 {
-                let relocated = if relocate {
-                    rows.iter().find_map(|r| {
-                        r.outcome
-                            .as_ref()
-                            .ok()
-                            .and_then(|target| relocated_source(&source, &r.source, target))
-                    })
-                } else {
-                    None
-                };
+                let relocated =
+                    if matches!(completion, Completion::Relocate | Completion::FolderDrop) {
+                        rows.iter().find_map(|r| {
+                            r.outcome
+                                .as_ref()
+                                .ok()
+                                .and_then(|target| relocated_source(&source, &r.source, target))
+                        })
+                    } else {
+                        None
+                    };
                 if let Some(new) = relocated {
-                    u.navigate(new);
+                    u.open_source(new);
                 } else {
                     match &source {
                         Source::Files(_) => u.navigate(source),
                         _ => super::catalog_monitor::refresh(&u, &changed),
                     }
                 }
+            }
+            if matches!(
+                completion,
+                Completion::Paste | Completion::Drop | Completion::FolderDrop
+            ) && success == rows.len()
+                && errors.is_empty()
+            {
+                u.report(&title);
+                return;
             }
             let d = adw::AlertDialog::new(Some(&title), None);
             let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -390,6 +702,25 @@ fn execute_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folder_drag_rejects_self_descendants_and_current_parent() {
+        let drag = DesignDrag::Folder(PathBuf::from("/library/a"));
+        assert!(!drag.can_drop(Path::new("/library")));
+        assert!(!drag.can_drop(Path::new("/library/a")));
+        assert!(!drag.can_drop(Path::new("/library/a/sub")));
+        assert!(drag.can_drop(Path::new("/library/b")));
+    }
+
+    #[test]
+    fn folder_drop_ignores_files_already_in_destination() {
+        let folder = Path::new("/library/dest");
+        let local = folder.join("a.pes");
+        let other = PathBuf::from("/library/b.pes");
+        assert!(!can_move(&[], folder));
+        assert!(!can_move(std::slice::from_ref(&local), folder));
+        assert!(can_move(&[local, other], folder));
+    }
+
     #[test]
     fn moved_folder_preserves_navigation_without_leaving_library_scope() {
         let root = Path::new("/library");

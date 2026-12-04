@@ -1,6 +1,6 @@
 use super::{Ui, clear, label, name, picture, result, work};
 use crate::{
-    hoops::{Fit, Hoop, Profile},
+    hoops::{Fit, Hoop},
     pec::Design,
 };
 use adw::prelude::*;
@@ -9,10 +9,7 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
 };
 
 #[derive(Clone, PartialEq, Eq)]
@@ -22,17 +19,18 @@ pub(super) struct SelectionItem {
     job: Option<(i64, String, String)>,
     invalid: bool,
     revision: Option<(i64, i64, i64)>,
-    timing: Option<crate::timing::Timing>,
-    profile: Profile,
+    planning: crate::planning::Planning,
 }
 
 impl SelectionItem {
-    pub(super) fn queued(job: &crate::queue::JobView) -> Self {
+    pub(super) fn queued(
+        job: &crate::queue::JobView,
+        settings: &crate::planning::Settings,
+    ) -> Self {
         Self {
             path: job.name.clone().into(),
             metadata: job.metadata,
-            timing: job.timing,
-            profile: job.profile,
+            planning: settings.plan(job.profile, job.timing, job.profile.name().into()),
             invalid: job.metadata.is_none(),
             revision: None,
             job: Some((job.id, job.host.clone(), job.state.clone())),
@@ -67,7 +65,7 @@ impl SelectionItem {
 
     fn estimated_seconds(&self) -> Option<u64> {
         let (_, _, stitches, blocks) = self.metadata?;
-        Some(self.timing?.estimate(stitches, blocks))
+        Some(self.planning.timing?.estimate(stitches, blocks))
     }
     fn timing_label(&self) -> String {
         self.estimated_seconds().map_or_else(
@@ -95,14 +93,19 @@ fn retained_index(previous: &[SelectionItem], active: usize, next: &[SelectionIt
         .unwrap_or_else(|| active.min(next.len().saturating_sub(1)))
 }
 
+#[derive(Clone, Copy)]
 struct Preview {
     hoop: Hoop,
     fit: Fit,
-    svg: String,
 }
 
-fn hoop_name(hoop: Hoop) -> String {
-    format!("{} × {} mm", hoop.width / 10, hoop.height / 10)
+fn rasterize_preview(
+    d: &Design,
+    hoop: Option<Preview>,
+    size: i32,
+) -> Option<super::thumbnails::Pixels> {
+    let svg = hoop.map_or_else(|| d.svg(), |p| d.hoop_svg(p.hoop, p.fit));
+    super::thumbnails::rasterize(&svg, size)
 }
 
 fn fit_status(fit: Fit) -> (&'static str, &'static str, &'static str) {
@@ -117,8 +120,21 @@ fn fit_status(fit: Fit) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-fn hoop_fits(profile: Profile, w: u32, h: u32) -> Vec<Fit> {
-    profile.hoops().iter().map(|hoop| hoop.fit(w, h)).collect()
+fn smallest_compatible(items: &[Preview]) -> Option<Preview> {
+    items
+        .iter()
+        .copied()
+        .filter(|p| p.fit != Fit::TooLarge)
+        .min_by_key(|p| {
+            (
+                p.fit != Fit::Fits,
+                u64::from(p.hoop.width) * u64::from(p.hoop.height),
+            )
+        })
+}
+
+fn hoop_fits(hoops: &[Hoop], w: u32, h: u32) -> Vec<Fit> {
+    hoops.iter().map(|hoop| hoop.fit(w, h)).collect()
 }
 
 fn compact_fit(fit: Option<Fit>) -> (&'static str, &'static str, &'static str) {
@@ -136,23 +152,16 @@ struct FitCell {
 }
 
 impl FitCell {
-    fn new(hoop: Hoop, pending: bool) -> (gtk::Box, Self) {
+    fn new(hoop: Hoop) -> (gtk::Box, Self) {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 3);
         column.add_css_class("hoop-cell");
         column.set_hexpand(true);
-        let size = label(&hoop_name(hoop).replace(" mm", ""), "caption");
+        let size = label(&hoop.name().replace(" mm", ""), "caption");
         size.set_xalign(0.5);
         column.append(&size);
-        let image = gtk::Image::from_icon_name(if pending {
-            "content-loading-symbolic"
-        } else {
-            "dialog-question-symbolic"
-        });
+        let image = gtk::Image::from_icon_name("dialog-question-symbolic");
         image.set_pixel_size(16);
-        let status = label(
-            if pending { "Consultando" } else { "Indefinido" },
-            "caption",
-        );
+        let status = label("Indefinido", "caption");
         status.set_xalign(0.5);
         status.set_wrap(true);
         column.append(&image);
@@ -198,14 +207,18 @@ fn set_status(image: &gtk::Image, status: &gtk::Label, fit: Option<Fit>) {
     }
 }
 
-fn comparison_row(item: &Preview) -> gtk::Box {
+fn comparison_row(item: &Preview, pixels: Option<super::thumbnails::Pixels>) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     row.add_css_class("card");
-    row.append(&picture(Some(&item.svg), 84));
+    let image = picture(None, 84);
+    if let Some(pixels) = pixels {
+        image.set_paintable(Some(&pixels.texture()));
+    }
+    row.append(&image);
     let info = gtk::Box::new(gtk::Orientation::Vertical, 5);
     info.set_valign(gtk::Align::Center);
     info.set_hexpand(true);
-    info.append(&label(&hoop_name(item.hoop), "heading"));
+    info.append(&label(&item.hoop.name(), "heading"));
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 5);
     let image = gtk::Image::new();
     let status = label("", "");
@@ -229,10 +242,9 @@ struct PreviewState {
     generation: Cell<u64>,
     current: RefCell<Vec<SelectionItem>>,
     active: Cell<usize>,
-    preset: Rc<Cell<u32>>,
+    preset: Rc<Cell<Option<Hoop>>>,
     compare: Rc<Cell<bool>>,
     expander: RefCell<Option<gtk::Expander>>,
-    summary_cancel: RefCell<Option<Arc<AtomicBool>>>,
 }
 
 impl Inspector {
@@ -253,10 +265,9 @@ impl Inspector {
                 generation: Cell::new(0),
                 current: RefCell::new(vec![]),
                 active: Cell::new(0),
-                preset: Rc::new(Cell::new(0)),
+                preset: Rc::new(Cell::new(None)),
                 compare: Rc::new(Cell::new(false)),
                 expander: RefCell::new(None),
-                summary_cancel: RefCell::new(None),
             }),
         };
         panel.message("Selecione uma matriz para visualizar suas propriedades.");
@@ -265,9 +276,6 @@ impl Inspector {
 
     fn reset(&self) {
         self.state.expander.borrow_mut().take();
-        if let Some(cancel) = self.state.summary_cancel.borrow_mut().take() {
-            cancel.store(true, Ordering::Release);
-        }
         clear(&self.content);
         self.content.append(&label("Visualizador", "title-4"));
     }
@@ -315,11 +323,30 @@ impl Inspector {
         self.content.append(&source);
         let preview = gtk::Box::new(gtk::Orientation::Vertical, 8);
         if items.len() > 1 {
-            let documents = gtk::ListBox::new();
+            let model = gtk::StringList::new(&[]);
+            for item in &items {
+                model.append(&name(&item.path));
+            }
+            let selection = gtk::SingleSelection::new(Some(model));
+            let factory = gtk::SignalListItemFactory::new();
+            let data = Rc::new(items.clone());
+            factory.connect_bind(move |_, object| {
+                let Some(row) = object.downcast_ref::<gtk::ListItem>() else {
+                    return;
+                };
+                if let Some(item) = data.get(row.position() as usize) {
+                    row.set_child(Some(&summary_row(item)));
+                }
+            });
+            factory.connect_unbind(|_, object| {
+                if let Some(row) = object.downcast_ref::<gtk::ListItem>() {
+                    row.set_child(None::<&gtk::Widget>);
+                }
+            });
+            let documents = gtk::ListView::new(Some(selection.clone()), Some(factory));
             documents.add_css_class("boxed-list");
             documents.add_css_class("inspector-documents");
-            documents.set_selection_mode(gtk::SelectionMode::Single);
-            documents.set_activate_on_single_click(true);
+            documents.set_single_click_activate(true);
             let stack = gtk::Stack::new();
             stack.set_vhomogeneous(false);
             stack.set_hhomogeneous(true);
@@ -352,15 +379,15 @@ impl Inspector {
                 let counter = counter.downgrade();
                 let previous = previous.downgrade();
                 let next = next.downgrade();
-                let documents = documents.downgrade();
+                let selection = selection.downgrade();
                 move |index: usize| {
                     let count = panel.current.borrow().len();
                     if index >= count {
                         return;
                     }
                     panel.active.set(index);
-                    if let Some(list) = documents.upgrade() {
-                        list.select_row(list.row_at_index(index as i32).as_ref());
+                    if let Some(selection) = selection.upgrade() {
+                        selection.set_selected(index as u32);
                     }
                     if let Some(counter) = counter.upgrade() {
                         counter.set_text(&format!("{} de {} matrizes", index + 1, count));
@@ -397,9 +424,9 @@ impl Inspector {
             let state = self.state.clone();
             let jump = update.clone();
             let stack = stack.downgrade();
-            documents.connect_row_activated(move |_, row| {
+            documents.connect_activate(move |_, index| {
                 state.compare.set(true);
-                jump(row.index() as usize);
+                jump(index as usize);
                 if let Some(stack) = stack.upgrade() {
                     stack.set_visible_child_name("detail");
                 }
@@ -414,7 +441,7 @@ impl Inspector {
         }
     }
 
-    fn summary(&self, items: &[SelectionItem], documents: &gtk::ListBox, page: &gtk::Box) {
+    fn summary(&self, items: &[SelectionItem], documents: &gtk::ListView, page: &gtk::Box) {
         let overview = gtk::Box::new(gtk::Orientation::Vertical, 5);
         overview.add_css_class("inspector-summary");
         overview.append(&label(
@@ -480,141 +507,75 @@ impl Inspector {
         page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         page.append(&label("Documentos", "heading"));
         let hint = label(
-            "Bastidores em mm. Clique em uma matriz para abrir seus detalhes.",
+            "Bastidores em mm, com base nos metadados catalogados. Clique em uma matriz para abrir seus detalhes.",
             "caption",
         );
         hint.set_wrap(true);
         page.append(&hint);
-        let mut checks = Vec::new();
-        let mut cells = Vec::with_capacity(items.len());
-        for (index, item) in items.iter().enumerate() {
-            let row = gtk::ListBoxRow::new();
-            let body = gtk::Box::new(gtk::Orientation::Vertical, 5);
-            body.set_margin_top(8);
-            body.set_margin_bottom(8);
-            body.set_margin_start(8);
-            body.set_margin_end(8);
-            let header = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-            let title = label(&name(&item.path), "heading");
-            title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-            title.set_hexpand(true);
-            title.set_tooltip_text(Some(&item.path.to_string_lossy()));
-            header.append(&title);
-            let open = super::icon(
-                "go-next-symbolic",
-                &format!("Ver detalhes de {}", name(&item.path)),
-            );
-            open.add_css_class("flat");
-            open.add_css_class("inspector-detail-button");
-            let list = documents.downgrade();
-            let target = row.downgrade();
-            open.connect_clicked(move |_| {
-                if let (Some(list), Some(row)) = (list.upgrade(), target.upgrade()) {
-                    list.emit_by_name::<()>("row-activated", &[&row]);
-                }
-            });
-            header.append(&open);
-            body.append(&header);
-            let detail = match item.metadata {
-                Some((w, h, s, c)) => {
-                    format!("{}\n{s} pontos · {c} cores", dimensions(w, h))
-                }
-                None if item.invalid => "Arquivo inválido".into(),
-                None => "Metadados indisponíveis".into(),
-            };
-            let detail = label(&detail, "dim-label");
-            detail.set_wrap(true);
-            body.append(&detail);
-            body.append(&label(&item.timing_label(), "caption"));
-            if let Some(source) = item.source_label() {
-                let text = label(&source, "caption");
-                text.set_wrap(true);
-                body.append(&text);
-            }
-            let profile = label(item.profile.name(), "caption");
-            profile.set_wrap(true);
-            body.append(&profile);
-            let pending =
-                !item.invalid && item.metadata.is_some() && !item.profile.hoops().is_empty();
-            let fits = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-            fits.set_homogeneous(true);
-            let indicators = item
-                .profile
-                .hoops()
-                .iter()
-                .map(|&hoop| {
-                    let (widget, cell) = FitCell::new(hoop, pending);
-                    fits.append(&widget);
-                    cell
-                })
-                .collect::<Vec<_>>();
-            body.append(&fits);
-            row.set_child(Some(&body));
-            documents.append(&row);
-            cells.push(indicators);
-            if pending {
-                if item.job.is_some() {
-                    let (w, h, _, _) = item.metadata.unwrap();
-                    let fits = hoop_fits(item.profile, w, h);
-                    for (cell, fit) in cells[index].iter().zip(fits) {
-                        cell.update(Some(fit));
-                    }
-                } else {
-                    checks.push((index, item.clone()));
-                }
-            }
-        }
-        page.append(documents);
-        if checks.is_empty() {
-            return;
-        }
-        // Verify geometry rather than trusting cached header dimensions alone.
-        // One worker processes the selected files sequentially and publishes
-        // individual results. Replacing the selection cancels obsolete checks.
-        let cancel = Arc::new(AtomicBool::new(false));
-        *self.state.summary_cancel.borrow_mut() = Some(cancel.clone());
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker_cancel = cancel.clone();
-        work(
-            move || {
-                for (index, item) in checks {
-                    if worker_cancel.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let fits = item.read().ok().map(|d| {
-                        let (w, h) = d.checked_dimensions();
-                        hoop_fits(item.profile, w, h)
-                    });
-                    if tx.send((index, fits)).is_err() {
-                        break;
-                    }
-                }
-                Ok(())
-            },
-            |_| {},
-        );
-        gtk::glib::timeout_add_local(std::time::Duration::from_millis(60), move || {
-            if cancel.load(Ordering::Acquire) {
-                return gtk::glib::ControlFlow::Break;
-            }
-            for _ in 0..64 {
-                match rx.try_recv() {
-                    Ok((index, fits)) => {
-                        for (i, cell) in cells[index].iter().enumerate() {
-                            cell.update(fits.as_ref().and_then(|f| f.get(i)).copied());
-                        }
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {
-                        return gtk::glib::ControlFlow::Continue;
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        return gtk::glib::ControlFlow::Break;
-                    }
-                }
-            }
-            gtk::glib::ControlFlow::Continue
-        });
+        // A bounded viewport lets ListView recycle rows instead of
+        // allocating a grid of hoop widgets for every selected design.
+        let list_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .min_content_height(320)
+            .max_content_height(440)
+            .propagate_natural_height(true)
+            .child(documents)
+            .build();
+        page.append(&list_scroll);
     }
+}
+
+fn summary_row(item: &SelectionItem) -> gtk::Box {
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    body.set_margin_top(8);
+    body.set_margin_bottom(8);
+    body.set_margin_start(8);
+    body.set_margin_end(8);
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    let title = label(&name(&item.path), "heading");
+    title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    title.set_hexpand(true);
+    title.set_tooltip_text(Some(&item.path.to_string_lossy()));
+    header.append(&title);
+    body.append(&header);
+    let detail = match item.metadata {
+        Some((w, h, s, c)) => {
+            format!("{}\n{s} pontos · {c} cores", dimensions(w, h))
+        }
+        None if item.invalid => "Arquivo inválido".into(),
+        None => "Metadados indisponíveis".into(),
+    };
+    let detail = label(&detail, "dim-label");
+    detail.set_wrap(true);
+    body.append(&detail);
+    body.append(&label(&item.timing_label(), "caption"));
+    if let Some(source) = item.source_label() {
+        let text = label(&source, "caption");
+        text.set_wrap(true);
+        body.append(&text);
+    }
+    let profile = label(&item.planning.name, "caption");
+    profile.set_wrap(true);
+    body.append(&profile);
+
+    // Indexed dimensions already include the decoded movement bounds.
+    // These are snapshot estimates; opening a design and transfer preflight
+    // still read the actual file/payload.
+    let fits = gtk::Grid::builder()
+        .column_homogeneous(true)
+        .column_spacing(4)
+        .row_spacing(4)
+        .build();
+    let results = item
+        .metadata
+        .map(|(w, h, _, _)| hoop_fits(&item.planning.hoops, w, h));
+    for (i, &hoop) in item.planning.hoops.iter().enumerate() {
+        let (widget, cell) = FitCell::new(hoop);
+        cell.update(results.as_ref().and_then(|r| r.get(i)).copied());
+        fits.attach(&widget, (i % 3) as i32, (i / 3) as i32, 1, 1);
+    }
+    body.append(&fits);
+    body
 }
 
 impl PreviewState {
@@ -649,58 +610,75 @@ impl PreviewState {
         }
         let panel = self.clone();
         let simulation_item = item.clone();
-        let timing = item.timing;
+        let timing = item.planning.timing;
         let format = item.format();
-        let profile = item.profile;
+        let planning = item.planning.clone();
         let preview = preview.clone();
         let loading = label("Carregando matriz…", "dim-label");
         preview.append(&loading);
         work(
             move || {
-                (|| {
-                    let d = item.read()?;
-                    let (w, h) = d.checked_dimensions();
-                    let previews = profile
-                        .hoops()
-                        .iter()
-                        .copied()
-                        .map(|hoop| {
-                            let fit = hoop.fit(w, h);
-                            Preview {
-                                hoop,
-                                fit,
-                                svg: d.hoop_svg(hoop, fit),
-                            }
-                        })
-                        .collect::<Vec<_>>();
-                    Ok((
-                        w,
-                        h,
-                        d.stitches,
-                        d.colors,
-                        d.custom_colors,
-                        d.svg(),
-                        previews,
-                    ))
-                })()
+                let d = item.read()?;
+                let (w, h) = d.checked_dimensions();
+                Ok((d, w, h))
             },
             move |out| {
                 if panel.generation.get() != request_id {
                     return;
                 }
                 match out {
-                    Ok((w, h, stitches, colors, custom_colors, svg, items)) => {
+                    Ok((d, w, h)) => {
+                        let (stitches, colors, custom_colors) =
+                            (d.stitches, d.colors, d.custom_colors);
+                        let design = Arc::new(d);
+                        let items = planning
+                            .hoops
+                            .iter()
+                            .copied()
+                            .map(|hoop| Preview {
+                                hoop,
+                                fit: hoop.fit(w, h),
+                            })
+                            .collect::<Vec<_>>();
                         preview.remove(&loading);
-                        let title = label(profile.name(), "dim-label");
+                        let title = label(&planning.name, "dim-label");
                         title.set_wrap(true);
                         preview.append(&title);
                         let names = std::iter::once("Sem bastidor".to_owned())
-                            .chain(profile.hoops().iter().copied().map(hoop_name))
+                            .chain(planning.hoops.iter().copied().map(|h| {
+                                let name = h.name();
+                                if planning.profile.hoops().contains(&h) {
+                                    name
+                                } else {
+                                    format!("{name} (personalizado)")
+                                }
+                            }))
                             .collect::<Vec<_>>();
                         let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
                         let picker = gtk::DropDown::from_strings(&refs);
                         picker.set_hexpand(true);
                         preview.append(&picker);
+                        if let Some(best) = smallest_compatible(&items) {
+                            let hint = label(
+                                &format!(
+                                    "Menor bastidor {}: {}",
+                                    if best.fit == Fit::Fits {
+                                        "na orientação atual"
+                                    } else {
+                                        "com rotação"
+                                    },
+                                    best.hoop.name()
+                                ),
+                                "caption",
+                            );
+                            hint.set_wrap(true);
+                            preview.append(&hint);
+                        } else if !items.is_empty() {
+                            let hint =
+                                label("Nenhum bastidor do perfil comporta esta matriz.", "warning");
+                            hint.set_wrap(true);
+                            preview.append(&hint);
+                        }
 
                         let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
                         let simulator = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -721,14 +699,46 @@ impl PreviewState {
                         let update = {
                             let items = items.clone();
                             let chosen = panel.preset.clone();
+                            let owner = Rc::downgrade(&panel);
+                            let design = design.clone();
+                            let serial = Rc::new(Cell::new(0u64));
+                            let draw = Rc::new(draw);
                             move |index: u32| {
-                                chosen.set(index);
-                                let item = index.checked_sub(1).and_then(|i| items.get(i as usize));
-                                draw(item.map_or(svg.as_str(), |p| p.svg.as_str()));
+                                let item = index
+                                    .checked_sub(1)
+                                    .and_then(|i| items.get(i as usize))
+                                    .copied();
+                                chosen.set(item.map(|p| p.hoop));
                                 set_status(&image, &status, item.map(|p| p.fit));
+                                draw(None);
+                                let ticket = serial.get().wrapping_add(1);
+                                serial.set(ticket);
+                                let (design, draw, serial, owner) =
+                                    (design.clone(), draw.clone(), serial.clone(), owner.clone());
+                                work(
+                                    move || Ok(rasterize_preview(&design, item, 1024)),
+                                    move |out| {
+                                        if serial.get() != ticket
+                                            || owner
+                                                .upgrade()
+                                                .is_none_or(|p| p.generation.get() != request_id)
+                                        {
+                                            return;
+                                        }
+                                        if let Ok(pixels) = out {
+                                            draw(pixels);
+                                        }
+                                    },
+                                );
                             }
                         };
-                        picker.set_selected(panel.preset.get().min(items.len() as u32));
+                        picker.set_selected(
+                            panel
+                                .preset
+                                .get()
+                                .and_then(|h| items.iter().position(|p| p.hoop == h))
+                                .map_or(0, |i| i as u32 + 1),
+                        );
                         update(picker.selected());
                         picker.connect_selected_notify(move |p| update(p.selected()));
                         let simulate = gtk::ToggleButton::with_label("Simular bordado");
@@ -738,6 +748,7 @@ impl PreviewState {
                         let simulator_weak = simulator.downgrade();
                         let picker_weak = picker.downgrade();
                         let owner = Rc::downgrade(&panel);
+                        let hoops = planning.hoops.clone();
                         simulate.connect_toggled(move |button| {
                             let Some(simulator) = simulator_weak.upgrade() else {
                                 return;
@@ -755,6 +766,7 @@ impl PreviewState {
                             let simulator = simulator.downgrade();
                             let picker = picker_weak.clone();
                             let owner = owner.clone();
+                            let hoops = hoops.clone();
                             work(
                                 move || item.read_simulation(),
                                 move |out| {
@@ -772,7 +784,7 @@ impl PreviewState {
                                     clear(&simulator);
                                     match out {
                                         Ok(d) => simulator
-                                            .append(&super::simulation::build(d, &picker, profile)),
+                                            .append(&super::simulation::build(d, &picker, hoops)),
                                         Err(e) => {
                                             let hint = label(&e, "dim-label");
                                             hint.set_wrap(true);
@@ -812,7 +824,7 @@ impl PreviewState {
                         preview.append(&label(&color_source, "caption"));
                         let time = label(
                             &timing.map_or_else(
-                                || "Tempo estimado: configure a máquina de destino".into(),
+                                || "Tempo estimado: configure o perfil de máquina".into(),
                                 |p| {
                                     format!(
                                         "Bordado: ~{}",
@@ -833,22 +845,48 @@ impl PreviewState {
                         }
                         preview.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
                         let expander = gtk::Expander::new(Some("Comparar todos os bastidores"));
-                        let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
-                        list.set_margin_top(8);
-                        for item in items.iter() {
-                            list.append(&comparison_row(item));
-                        }
-                        let note = label(
-                            "Contorno destacado: limite da área útil. A matriz está centralizada na orientação original; a rotação sugerida não altera o arquivo.",
-                            "caption",
-                        );
-                        note.set_wrap(true);
-                        list.append(&note);
-                        expander.set_child(Some(&list));
-                        expander.set_expanded(panel.compare.get());
-                        let compare = panel.compare.clone();
-                        expander.connect_expanded_notify(move |e| compare.set(e.is_expanded()));
                         if !items.is_empty() {
+                            let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
+                            list.set_margin_top(8);
+                            expander.set_child(Some(&list));
+                            let expanded = panel.compare.get();
+                            let compare = panel.compare.clone();
+                            let owner = Rc::downgrade(&panel);
+                            let picker_weak = picker.downgrade();
+                            let pending = Cell::new(false);
+                            let list = list.downgrade();
+                            expander.connect_expanded_notify(move |e|{
+                                compare.set(e.is_expanded());
+                                if !e.is_expanded() || pending.replace(true){return;}
+                                let Some(list)=list.upgrade() else{return;};
+                                list.append(&label("Preparando comparações…","dim-label"));
+                                let (items,design,owner,list)=(items.as_ref().clone(),design.clone(),owner.clone(),list.downgrade());
+                                let picker = picker_weak.clone();
+                                work(move || Ok(items.into_iter().map(|p|(p,rasterize_preview(&design,Some(p),84))).collect::<Vec<_>>()),move |out|{
+                                    if owner.upgrade().is_none_or(|p|p.generation.get()!=request_id){return;}
+                                    let Some(list)=list.upgrade() else{return;};
+                                    clear(&list);
+                                    match out {
+                                        Ok(rows)=>{
+                                            for (i,(item,pixels)) in rows.into_iter().enumerate(){
+                                                let button = gtk::Button::new();
+                                                button.add_css_class("flat");
+                                                button.set_tooltip_text(Some("Visualizar neste bastidor"));
+                                                button.set_child(Some(&comparison_row(&item,pixels)));
+                                                let picker = picker.clone();
+                                                button.connect_clicked(move |_| {
+                                                    if let Some(picker) = picker.upgrade() { picker.set_selected(i as u32 + 1); }
+                                                });
+                                                list.append(&button);
+                                            }
+                                            let note=label("Contorno destacado: limite da área útil. A matriz está centralizada na orientação original; a rotação sugerida não altera o arquivo.","caption");
+                                            note.set_wrap(true);list.append(&note);
+                                        }
+                                        Err(e)=>list.append(&label(&e,"dim-label")),
+                                    }
+                                });
+                            });
+                            expander.set_expanded(expanded);
                             preview.append(&expander);
                             *panel.expander.borrow_mut() = Some(expander);
                         }
@@ -867,6 +905,13 @@ impl PreviewState {
 
 impl Ui {
     pub(super) fn sync_inspector(&self) {
+        if self.file_drag_active.get() {
+            return;
+        }
+        if !self.inspector_toggle.is_active() {
+            self.inspector.select(vec![], false);
+            return;
+        }
         let items = {
             let state = self.state.borrow();
             let from_queue = self.inspector_queue.get();
@@ -882,6 +927,10 @@ impl Ui {
                     .cloned()
                     .collect()
             } else {
+                let planning = state.preferences.planning.resolve(
+                    self.machines.selected().as_ref(),
+                    &self.machines.registered(),
+                );
                 let mut children = grid_selected;
                 children.sort_by_key(|c| c.index());
                 children
@@ -895,11 +944,7 @@ impl Ui {
                             .as_ref()
                             .map(|_| (e.width.into(), e.height.into(), e.stitches, e.colors)),
                         job: None,
-                        timing: self.machines.selected().and_then(|d| d.timing),
-                        profile: self
-                            .machines
-                            .selected()
-                            .map_or(Profile::Reference, |d| d.profile()),
+                        planning: planning.clone(),
                         invalid: e.error.is_some(),
                         revision: e.revision,
                     })
@@ -935,6 +980,7 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hoops::Profile;
     fn item(path: &str) -> SelectionItem {
         SelectionItem {
             path: path.into(),
@@ -942,21 +988,90 @@ mod tests {
             invalid: false,
             revision: None,
             job: None,
-            timing: None,
-            profile: Profile::Reference,
+            planning: crate::planning::Settings::default().resolve(None, &[]),
         }
     }
     #[test]
+    fn recommendation_prefers_current_orientation_then_smallest_area() {
+        let make = |w, h, fit| Preview {
+            hoop: Hoop {
+                width: w,
+                height: h,
+            },
+            fit,
+        };
+        let small_rotated = make(100, 200, Fit::Rotated);
+        let large = make(300, 400, Fit::Fits);
+        let small = make(200, 200, Fit::Fits);
+        assert_eq!(
+            smallest_compatible(&[large, small_rotated, small])
+                .unwrap()
+                .hoop,
+            small.hoop
+        );
+        assert_eq!(
+            smallest_compatible(&[small_rotated]).unwrap().fit,
+            Fit::Rotated
+        );
+        assert!(smallest_compatible(&[make(10, 10, Fit::TooLarge)]).is_none());
+    }
+
+    #[test]
+    fn active_and_hoop_previews_rasterize_independently() {
+        let design = Design {
+            width: 100,
+            height: 100,
+            colors: 1,
+            custom_colors: 1,
+            stitches: 2,
+            jumps: 0,
+            trims: 0,
+            paths: vec![(0x123456, vec![(0, 0), (100, 100)])],
+            sequence: vec![],
+        };
+        let hoop = Profile::Bp1530l.hoops()[0];
+        assert!(rasterize_preview(&design, None, 84).is_some());
+        assert!(
+            rasterize_preview(
+                &design,
+                Some(Preview {
+                    hoop,
+                    fit: Fit::Fits
+                }),
+                84
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
     fn summary_reports_each_hoop_separately() {
         assert_eq!(
-            hoop_fits(Profile::Bp1530l, 1700, 1200),
-            [Fit::TooLarge, Fit::Rotated, Fit::Rotated]
+            hoop_fits(Profile::Bp1530l.hoops(), 1700, 1200),
+            [
+                Fit::TooLarge,
+                Fit::TooLarge,
+                Fit::TooLarge,
+                Fit::Rotated,
+                Fit::TooLarge,
+                Fit::Rotated
+            ]
         );
         assert_eq!(
-            hoop_fits(Profile::Bp1530l, 1200, 1700),
-            [Fit::TooLarge, Fit::Fits, Fit::Fits]
+            hoop_fits(Profile::Bp1530l.hoops(), 1200, 1700),
+            [
+                Fit::TooLarge,
+                Fit::TooLarge,
+                Fit::TooLarge,
+                Fit::Fits,
+                Fit::TooLarge,
+                Fit::Fits
+            ]
         );
-        assert_eq!(hoop_fits(Profile::Bp1530l, 3000, 3000), [Fit::TooLarge; 3]);
+        assert_eq!(
+            hoop_fits(Profile::Bp1530l.hoops(), 3000, 3000),
+            [Fit::TooLarge; 6]
+        );
         assert_eq!(compact_fit(None).0, "Indefinido");
     }
     #[test]

@@ -1,0 +1,261 @@
+// Rasterize only nearby thumbnails. GTK widgets and textures stay on
+// the UI thread; the worker returns ordinary pixel buffers.
+use super::{Ui, work};
+use adw::prelude::*;
+use gtk::{gdk, gdk_pixbuf, glib};
+use std::{collections::VecDeque, path::PathBuf};
+
+const CACHE_CAPACITY: usize = 128;
+const BATCH: usize = 12;
+
+#[derive(Clone, PartialEq, Eq)]
+struct Key {
+    path: PathBuf,
+    revision: Option<(i64, i64, i64)>,
+    size: i32,
+}
+
+struct Slot {
+    entry: usize,
+    picture: glib::WeakRef<gtk::Picture>,
+    key: Key,
+    wanted: bool,
+    loaded: bool,
+    failed: bool,
+}
+
+pub(super) struct Pixels {
+    width: i32,
+    height: i32,
+    stride: usize,
+    alpha: bool,
+    bytes: Vec<u8>,
+}
+
+pub(super) fn rasterize(svg: &str, size: i32) -> Option<Pixels> {
+    let loader = gdk_pixbuf::PixbufLoader::with_type("svg").ok()?;
+    loader.set_size(size, size);
+    let written = loader.write(svg.as_bytes()).is_ok();
+    if loader.close().is_err() || !written {
+        return None;
+    }
+    let pixbuf = loader.pixbuf()?;
+    Some(Pixels {
+        width: pixbuf.width(),
+        height: pixbuf.height(),
+        stride: pixbuf.rowstride() as usize,
+        alpha: pixbuf.has_alpha(),
+        bytes: pixbuf.read_pixel_bytes().as_ref().to_vec(),
+    })
+}
+
+impl Pixels {
+    pub(super) fn pixbuf(self) -> gdk_pixbuf::Pixbuf {
+        gdk_pixbuf::Pixbuf::from_bytes(
+            &glib::Bytes::from_owned(self.bytes),
+            gdk_pixbuf::Colorspace::Rgb,
+            self.alpha,
+            8,
+            self.width,
+            self.height,
+            self.stride as i32,
+        )
+    }
+
+    pub(super) fn texture(self) -> gdk::Texture {
+        let format = if self.alpha {
+            gdk::MemoryFormat::R8g8b8a8
+        } else {
+            gdk::MemoryFormat::R8g8b8
+        };
+        gdk::MemoryTexture::new(
+            self.width,
+            self.height,
+            format,
+            &glib::Bytes::from_owned(self.bytes),
+            self.stride,
+        )
+        .upcast()
+    }
+}
+
+#[derive(Default)]
+struct Cache(VecDeque<(Key, gdk::Texture)>);
+
+impl Cache {
+    fn get(&mut self, key: &Key) -> Option<gdk::Texture> {
+        let index = self.0.iter().position(|(k, _)| k == key)?;
+        let entry = self.0.remove(index)?;
+        let texture = entry.1.clone();
+        self.0.push_back(entry);
+        Some(texture)
+    }
+    fn put(&mut self, key: Key, texture: gdk::Texture) {
+        if key.revision.is_none() {
+            return;
+        }
+        if let Some(index) = self.0.iter().position(|(k, _)| *k == key) {
+            self.0.remove(index);
+        }
+        self.0.push_back((key, texture));
+        if self.0.len() > CACHE_CAPACITY {
+            self.0.pop_front();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Thumbnails {
+    slots: Vec<Slot>,
+    cache: Cache,
+    generation: u64,
+    working: bool,
+    dirty: bool,
+    viewport: Option<(f64, f64, i32, i32)>,
+}
+
+impl Thumbnails {
+    pub fn reset(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.slots.clear();
+        self.dirty = true;
+    }
+
+    pub fn add(&mut self, entry: usize, e: &crate::library::Entry, size: i32) -> gtk::Picture {
+        let picture = super::picture(None, size);
+        self.slots.push(Slot {
+            entry,
+            picture: picture.downgrade(),
+            key: Key {
+                path: e.path.clone(),
+                revision: e.revision,
+                size,
+            },
+            wanted: false,
+            loaded: false,
+            failed: false,
+        });
+        picture
+    }
+
+    fn update(&mut self, ui: &Ui, scroll: &gtk::ScrolledWindow) {
+        if ui.file_drag_active.get() {
+            return;
+        }
+        let adjustment = scroll.vadjustment();
+        let viewport = (
+            adjustment.value(),
+            adjustment.upper(),
+            scroll.width(),
+            scroll.height(),
+        );
+        if viewport.3 <= 0 || (!self.dirty && self.viewport == Some(viewport)) {
+            return;
+        }
+        self.viewport = Some(viewport);
+        self.dirty = false;
+        let height = viewport.3 as f32;
+        let state = ui.state.borrow();
+        let mut jobs = Vec::new();
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            let Some(picture) = slot.picture.upgrade() else {
+                continue;
+            };
+            slot.wanted = picture.compute_bounds(scroll).is_some_and(|b| {
+                b.height() > 0. && b.y() + b.height() > -height * 0.5 && b.y() < height * 1.5
+            });
+            if !slot.wanted {
+                if slot.loaded {
+                    picture.set_paintable(None::<&gdk::Paintable>);
+                    slot.loaded = false;
+                }
+                continue;
+            }
+            if slot.loaded || slot.failed {
+                continue;
+            }
+            if let Some(texture) = self.cache.get(&slot.key) {
+                picture.set_paintable(Some(&texture));
+                slot.loaded = true;
+            } else if !self.working
+                && jobs.len() < BATCH
+                && let Some(svg) = state
+                    .entries
+                    .get(slot.entry)
+                    .and_then(|e| e.preview.as_ref())
+            {
+                jobs.push((index, slot.key.size, svg.clone()));
+            }
+        }
+        drop(state);
+        if jobs.is_empty() {
+            return;
+        }
+        self.working = true;
+        let generation = self.generation;
+        let manager = ui.thumbnails.clone();
+        let active = ui.file_drag_active.clone();
+        work(
+            move || {
+                Ok(jobs
+                    .into_iter()
+                    .map(|(index, size, svg)| (index, rasterize(&svg, size)))
+                    .collect::<Vec<_>>())
+            },
+            move |out| {
+                let mut manager = manager.borrow_mut();
+                manager.working = false;
+                manager.dirty = true;
+                if manager.generation != generation {
+                    return;
+                }
+                if let Ok(rows) = out {
+                    for (index, pixels) in rows {
+                        let Some(slot) = manager.slots.get_mut(index) else {
+                            continue;
+                        };
+                        if let Some(pixels) = pixels {
+                            let texture = pixels.texture();
+                            let key = slot.key.clone();
+                            if !active.get()
+                                && slot.wanted
+                                && let Some(picture) = slot.picture.upgrade()
+                            {
+                                picture.set_paintable(Some(&texture));
+                                slot.loaded = true;
+                            }
+                            manager.cache.put(key, texture);
+                        } else {
+                            slot.failed = true;
+                        }
+                    }
+                }
+            },
+        );
+    }
+}
+
+pub(super) fn start(ui: &Ui, scroll: &gtk::ScrolledWindow) {
+    let ui = ui.clone();
+    let scroll = scroll.downgrade();
+    glib::timeout_add_local(std::time::Duration::from_millis(60), move || {
+        let Some(scroll) = scroll.upgrade().filter(|_| ui.window.is_visible()) else {
+            return glib::ControlFlow::Break;
+        };
+        ui.thumbnails.borrow_mut().update(&ui, &scroll);
+        glib::ControlFlow::Continue
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rasterization_produces_sized_pixels_and_rejects_invalid_svg() {
+        let image = rasterize(r#"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="red"/></svg>"#, 56).unwrap();
+        assert_eq!((image.width, image.height), (56, 56));
+        assert!(image.bytes.len() >= image.stride * 55 + 56 * 3);
+        assert_eq!(&image.bytes[..3], &[255, 0, 0]);
+        assert!(rasterize("invalid", 56).is_none());
+    }
+}

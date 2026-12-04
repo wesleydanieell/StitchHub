@@ -1,7 +1,7 @@
 // Estimates are planning values, not a measurement of machine performance.
 // BP1530L reference maximum: 850 stitches/min (Brother product specification).
 // https://www.brother.com.br/products/bp1530lbrdv
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Timing {
     pub ppm: u32,
     pub change_seconds: u32,

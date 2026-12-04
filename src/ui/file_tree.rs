@@ -1,7 +1,49 @@
 use super::{Source, Ui, label, name, result, work};
 use crate::library::Collection;
 use adw::prelude::*;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+};
+
+// Scope expansions by library root, or None for the filesystem tree.
+#[derive(Default)]
+pub(super) struct Expansions {
+    paths: VecDeque<(Option<PathBuf>, PathBuf)>,
+}
+
+impl Expansions {
+    fn contains(&self, scope: Option<&Path>, path: &Path) -> bool {
+        self.paths
+            .iter()
+            .any(|(root, p)| root.as_deref() == scope && p == path)
+    }
+
+    fn set(&mut self, scope: Option<&Path>, path: &Path, expanded: bool) {
+        self.paths
+            .retain(|(root, p)| root.as_deref() != scope || p != path);
+        if expanded {
+            self.paths
+                .push_back((scope.map(Path::to_path_buf), path.to_path_buf()));
+            if self.paths.len() > 256 {
+                self.paths.pop_front();
+            }
+        }
+    }
+
+    pub(super) fn relocate(&mut self, from: &Path, to: &Path) {
+        self.paths.retain_mut(|(root, path)| {
+            if let Ok(suffix) = path.strip_prefix(from) {
+                let next = to.join(suffix);
+                if root.as_ref().is_some_and(|r| !next.starts_with(r)) {
+                    return false;
+                }
+                *path = next;
+            }
+            true
+        });
+    }
+}
 
 #[derive(Debug)]
 struct Node {
@@ -167,11 +209,13 @@ impl Ui {
         let scope = collection.clone();
         button.connect_clicked(move |_| {
             if directory {
-                u.navigate(if let Some(c) = &scope {
+                let source = if let Some(c) = &scope {
                     Source::within(&c.path, p.clone())
                 } else {
                     Source::Files(p.clone())
-                });
+                };
+                let u = u.clone();
+                gtk::glib::idle_add_local_once(move || u.navigate(source));
             } else {
                 if let Some(c) = &scope {
                     if let Some(parent) = p.parent() {
@@ -187,6 +231,24 @@ impl Ui {
             }
         });
         if node.directory {
+            super::file_actions::folder_drop(self, &button, node.path.clone());
+            if !collection.as_ref().is_some_and(|c| c.path == node.path)
+                && node.path != Path::new("/")
+                && node.path != home
+            {
+                let drag = gtk::DragSource::builder()
+                    .actions(gtk::gdk::DragAction::COPY)
+                    .build();
+                let (u, path) = (self.clone(), node.path.clone());
+                drag.connect_prepare(move |_, _, _| {
+                    if u.state.borrow().busy {
+                        return None;
+                    }
+                    Some(super::file_actions::folder_drag_content(&path))
+                });
+                self.track_file_drag(&drag);
+                button.add_controller(drag);
+            }
             let collection = collection.as_ref().filter(|c| c.path == node.path).cloned();
             let gesture = gtk::GestureClick::new();
             gesture.set_button(3);
@@ -235,21 +297,15 @@ impl Ui {
             });
             button.add_controller(gesture);
         }
-        if !node.directory
-            && node
-                .path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("pes"))
-        {
+        if !node.directory {
             let drag = gtk::DragSource::builder()
                 .actions(gtk::gdk::DragAction::COPY)
                 .build();
             let path = node.path.clone();
             drag.connect_prepare(move |_, _, _| {
-                let list = gtk::gdk::FileList::from_array(&[gtk::gio::File::for_path(&path)]);
-                Some(gtk::gdk::ContentProvider::for_value(&list.to_value()))
+                super::file_actions::drag_content(vec![path.clone()])
             });
+            self.track_file_drag(&drag);
             button.add_controller(drag);
         }
         row.append(&button);
@@ -262,9 +318,29 @@ impl Ui {
             let p = node.path.clone();
             let active_path = current.clone();
             let loaded = std::rc::Rc::new(std::cell::Cell::new(false));
+            let scope = collection.as_ref().map(|c| c.path.clone());
+            let expanded = current.starts_with(&node.path)
+                || self
+                    .state
+                    .borrow()
+                    .tree_expansions
+                    .contains(scope.as_deref(), &node.path);
+            let generation = self.state.borrow().generation;
             expander.connect_toggled(move |b| {
                 let active = b.is_active();
+                if u.state.borrow().generation != generation {
+                    return;
+                }
+                u.state
+                    .borrow_mut()
+                    .tree_expansions
+                    .set(scope.as_deref(), &p, active);
                 nested.set_visible(active);
+                b.set_tooltip_text(Some(if active {
+                    "Recolher pasta"
+                } else {
+                    "Expandir pasta"
+                }));
                 b.set_icon_name(if active {
                     "pan-down-symbolic"
                 } else {
@@ -294,27 +370,33 @@ impl Ui {
                             )
                         }
                     },
-                    move |r| match r {
-                        Ok(nodes) => {
-                            for node in nodes {
-                                nested.append(&u.tree_row(
-                                    node,
-                                    current.clone(),
-                                    depth + 1,
-                                    collection.clone(),
-                                ));
-                            }
+                    move |r| {
+                        // A detached row may finish loading after navigation or refresh.
+                        if nested.root().is_none() || u.state.borrow().generation != generation {
+                            return;
                         }
-                        Err(e) => {
-                            let msg = label("Pasta inacessível", "dim-label");
-                            msg.set_margin_start(((depth + 1) * 12).min(72) + 24);
-                            msg.set_tooltip_text(Some(&e));
-                            nested.append(&msg);
+                        match r {
+                            Ok(nodes) => {
+                                for node in nodes {
+                                    nested.append(&u.tree_row(
+                                        node,
+                                        current.clone(),
+                                        depth + 1,
+                                        collection.clone(),
+                                    ));
+                                }
+                            }
+                            Err(e) => {
+                                let msg = label("Pasta inacessível", "dim-label");
+                                msg.set_margin_start(((depth + 1) * 12).min(72) + 24);
+                                msg.set_tooltip_text(Some(&e));
+                                nested.append(&msg);
+                            }
                         }
                     },
                 );
             });
-            if current.starts_with(&node.path) {
+            if expanded {
                 expander.set_active(true);
             }
         }
@@ -325,6 +407,31 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn expansions_are_scoped_and_follow_folder_moves() {
+        let mut tree = Expansions::default();
+        let root = Path::new("/library");
+        let old = root.join("a");
+        let child = old.join("sub");
+        tree.set(Some(root), &old, true);
+        tree.set(Some(root), &child, true);
+        tree.set(None, &old, true);
+        tree.set(Some(root), &old, false);
+        assert!(!tree.contains(Some(root), &old));
+        assert!(tree.contains(Some(root), &child));
+        assert!(tree.contains(None, &old));
+        tree.relocate(&old, &root.join("b"));
+        assert!(tree.contains(Some(root), &root.join("b/sub")));
+        assert!(tree.contains(None, &root.join("b")));
+        tree.relocate(&root.join("b"), Path::new("/elsewhere/b"));
+        assert!(!tree.contains(Some(root), Path::new("/elsewhere/b/sub")));
+        assert!(tree.contains(None, Path::new("/elsewhere/b")));
+        for i in 0..300 {
+            tree.set(None, &PathBuf::from(format!("/folder-{i}")), true);
+        }
+        assert_eq!(tree.paths.len(), 256);
+    }
+
     #[test]
     fn tree_shows_directories_by_default() {
         let dir = std::env::temp_dir().join(format!("stitchhub-tree-{}", std::process::id()));
