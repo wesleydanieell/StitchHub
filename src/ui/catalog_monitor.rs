@@ -41,7 +41,7 @@ pub(super) fn start(ui: &Ui) {
                     for root in db.roots()? {
                         let scan = db.needs_scan(&root).and_then(|needed| {
                             if needed {
-                                db.scan_registered(&root).map(|_| true)
+                                db.scan_registered(&root).map(|scan| scan.changed())
                             } else {
                                 Ok(false)
                             }

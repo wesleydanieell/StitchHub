@@ -413,15 +413,18 @@ impl Ui {
                 result((|| {
                     let mut db = Library::open()?;
                     let mut failures = vec![];
+                    let mut changed = vec![];
                     for path in paths {
-                        if let Err(e) = db.scan_registered(&path) {
-                            failures.push(format!("{}: {e}", name(&path)));
+                        match db.scan_registered(&path) {
+                            Ok(scan) if scan.changed() => changed.push(path),
+                            Ok(_) => {}
+                            Err(e) => failures.push(format!("{}: {e}", name(&path))),
                         }
                     }
                     if let Err(e) = db.compact_legacy_previews() {
                         failures.push(format!("Compactação do catálogo: {e}"));
                     }
-                    Ok(failures)
+                    Ok((failures, changed))
                 })())
             },
             move |r| {
@@ -437,16 +440,23 @@ impl Ui {
                         .collection()
                         .is_some_and(|(root, _)| finished.iter().any(|p| p == root));
                 if affected {
-                    // Refresh the current view only; never force the user back to
-                    // the folder whose scan just completed.
-                    if matches!(source, Source::Fixed(None)) || !u.state.borrow().live_folder {
+                    let changed = r.as_ref().is_ok_and(|(_, changed)| match &source {
+                        Source::Fixed(None) => !changed.is_empty(),
+                        _ => source
+                            .collection()
+                            .is_some_and(|(root, _)| changed.iter().any(|p| p == root)),
+                    });
+                    // An unchanged scan must not rebuild the current view again.
+                    if changed
+                        && (matches!(source, Source::Fixed(None)) || !u.state.borrow().live_folder)
+                    {
                         u.navigate(source);
                     } else {
                         u.report_indexing();
                     }
                 }
                 match r {
-                    Ok(errors) if !errors.is_empty() => {
+                    Ok((errors, _)) if !errors.is_empty() => {
                         u.report(&format!("Indexação incompleta: {}", errors.join("; ")))
                     }
                     Err(e) => u.report(&e),

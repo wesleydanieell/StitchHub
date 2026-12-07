@@ -85,6 +85,12 @@ pub struct Scan {
     pub removed: usize,
 }
 
+impl Scan {
+    pub fn changed(&self) -> bool {
+        self.updated != 0 || self.invalid != 0 || self.removed != 0
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Collection {
     pub path: PathBuf,
@@ -538,6 +544,38 @@ fn index(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn only_catalog_changes_trigger_refresh() {
+        assert!(
+            !Scan {
+                unchanged: 15031,
+                ..Scan::default()
+            }
+            .changed()
+        );
+        assert!(
+            Scan {
+                updated: 1,
+                ..Scan::default()
+            }
+            .changed()
+        );
+        assert!(
+            Scan {
+                invalid: 1,
+                ..Scan::default()
+            }
+            .changed()
+        );
+        assert!(
+            Scan {
+                removed: 1,
+                ..Scan::default()
+            }
+            .changed()
+        );
+    }
 
     #[test]
     fn compaction_preserves_metadata_and_unavailable_collections() {
