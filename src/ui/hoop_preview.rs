@@ -19,7 +19,7 @@ pub(super) struct SelectionItem {
     job: Option<(i64, String, String)>,
     invalid: bool,
     revision: Option<(i64, i64, i64)>,
-    planning: crate::planning::Planning,
+    planning: Arc<crate::planning::Planning>,
 }
 
 impl SelectionItem {
@@ -30,7 +30,7 @@ impl SelectionItem {
         Self {
             path: job.name.clone().into(),
             metadata: job.metadata,
-            planning: settings.plan(job.profile, job.timing, job.profile.name().into()),
+            planning: Arc::new(settings.plan(job.profile, job.timing, job.profile.name().into())),
             invalid: job.metadata.is_none(),
             revision: None,
             job: Some((job.id, job.host.clone(), job.state.clone())),
@@ -256,7 +256,7 @@ pub(super) struct Inspector {
 
 struct PreviewState {
     generation: Cell<u64>,
-    current: RefCell<Vec<SelectionItem>>,
+    current: RefCell<Rc<Vec<SelectionItem>>>,
     active: Cell<usize>,
     preset: Rc<Cell<Option<Hoop>>>,
     compare: Rc<Cell<bool>>,
@@ -279,7 +279,7 @@ impl Inspector {
             content,
             state: Rc::new(PreviewState {
                 generation: Cell::new(0),
-                current: RefCell::new(vec![]),
+                current: RefCell::new(Rc::new(vec![])),
                 active: Cell::new(0),
                 preset: Rc::new(Cell::new(None)),
                 compare: Rc::new(Cell::new(false)),
@@ -313,12 +313,13 @@ impl Inspector {
     fn select(&self, items: Vec<SelectionItem>, enabled: bool) {
         self.widget.set_visible(enabled);
         let items = if enabled { items } else { vec![] };
-        if *self.state.current.borrow() == items {
+        if self.state.current.borrow().as_ref() == &items {
             return;
         }
         let previous = self.state.current.borrow();
         let active = retained_index(&previous, self.state.active.get(), &items);
         drop(previous);
+        let items = Rc::new(items);
         *self.state.current.borrow_mut() = items.clone();
         self.state.active.set(active);
         self.state.generation.set(self.state.generation.get() + 1);
@@ -331,12 +332,12 @@ impl Inspector {
         let preview = gtk::Box::new(gtk::Orientation::Vertical, 8);
         if items.len() > 1 {
             let model = gtk::StringList::new(&[]);
-            for item in &items {
+            for item in items.iter() {
                 model.append(&name(&item.path));
             }
             let selection = gtk::SingleSelection::new(Some(model));
             let factory = gtk::SignalListItemFactory::new();
-            let data = Rc::new(items.clone());
+            let data = items.clone();
             factory.connect_bind(move |_, object| {
                 let Some(row) = object.downcast_ref::<gtk::ListItem>() else {
                     return;
@@ -1091,10 +1092,10 @@ impl Ui {
                     .cloned()
                     .collect()
             } else {
-                let planning = state.preferences.planning.resolve(
+                let planning = Arc::new(state.preferences.planning.resolve(
                     self.machines.selected().as_ref(),
                     &self.machines.registered(),
-                );
+                ));
                 grid_selected
                     .into_iter()
                     .filter_map(|i| state.shown.get(i))
@@ -1151,7 +1152,7 @@ mod tests {
             invalid: false,
             revision: None,
             job: None,
-            planning: crate::planning::Settings::default().resolve(None, &[]),
+            planning: Arc::new(crate::planning::Settings::default().resolve(None, &[])),
         }
     }
     #[test]
