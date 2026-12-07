@@ -217,7 +217,9 @@ impl Library {
                 } else if ty.is_file() && supported(&entry.path()) {
                     let path = entry.path();
                     let name = utf8(path.strip_prefix(&root)?)?;
-                    self.db.execute("INSERT INTO seen VALUES (?1)", [name])?;
+                    self.db
+                        .prepare_cached("INSERT INTO seen VALUES (?1)")?
+                        .execute([name])?;
                     index(&self.db, key, name, &path, &entry.metadata()?, &mut result)?;
                 }
             }
@@ -490,7 +492,7 @@ fn index(
     scan: &mut Scan,
 ) -> Result<()> {
     let (size, mtime, nanos) = signature(metadata);
-    let unchanged:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM designs WHERE root=?1 AND path=?2 AND size=?3 AND modified=?4 AND nanos=?5 AND version=?6)",
+    let unchanged:bool=db.prepare_cached("SELECT EXISTS(SELECT 1 FROM designs WHERE root=?1 AND path=?2 AND size=?3 AND modified=?4 AND nanos=?5 AND version=?6)")?.query_row(
         params![root,name,size,mtime,nanos,DECODER_VERSION],|row|row.get(0))?;
     if unchanged {
         scan.unchanged += 1;
@@ -503,29 +505,29 @@ fn index(
 
     match decoded {
         None => {
-            db.execute("INSERT INTO staged(root,path,size,modified,nanos,version) VALUES (?1,?2,?3,?4,?5,?6)",params![root,name,size,mtime,nanos,DECODER_VERSION])?;
+            db.prepare_cached("INSERT INTO staged(root,path,size,modified,nanos,version) VALUES (?1,?2,?3,?4,?5,?6)")?.execute(params![root,name,size,mtime,nanos,DECODER_VERSION])?;
             scan.updated += 1;
         }
         Some(Ok(d)) => {
-            db.execute("INSERT INTO staged(root,path,size,modified,nanos,version,width,height,stitches,colors,jumps,trims)
-                VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+            db.prepare_cached("INSERT INTO staged(root,path,size,modified,nanos,version,width,height,stitches,colors,jumps,trims)
+                VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)")?.execute(
                 params![root,name,size,mtime,nanos,DECODER_VERSION,d.width,d.height,d.stitches as i64,d.colors as i64,d.jumps as i64,d.trims as i64])?;
             scan.updated += 1;
         }
         Some(Err(e)) => {
-            db.execute(
+            db.prepare_cached(
                 "INSERT INTO staged(root,path,size,modified,nanos,version,error)
                 VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                params![
-                    root,
-                    name,
-                    size,
-                    mtime,
-                    nanos,
-                    DECODER_VERSION,
-                    e.to_string()
-                ],
-            )?;
+            )?
+            .execute(params![
+                root,
+                name,
+                size,
+                mtime,
+                nanos,
+                DECODER_VERSION,
+                e.to_string()
+            ])?;
             scan.invalid += 1;
         }
     }
