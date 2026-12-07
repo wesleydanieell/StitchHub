@@ -315,6 +315,57 @@ pub(super) fn wrap(grid: &gtk::FlowBox, scroll: &gtk::ScrolledWindow) -> gtk::Ov
     overlay
 }
 
+fn on_card(grid: &gtk::GridView, x: f64, y: f64) -> bool {
+    let mut hit = grid.pick(x, y, gtk::PickFlags::DEFAULT);
+    while let Some(widget) = hit {
+        if widget.has_css_class("design-card") {
+            return true;
+        }
+        if widget == *grid {
+            break;
+        }
+        hit = widget.parent();
+    }
+    false
+}
+
+pub(super) fn install(grid: &gtk::GridView, selection: &gtk::MultiSelection) {
+    let gesture = gtk::GestureClick::new();
+    gesture.set_button(1);
+    gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let empty_click = Rc::new(Cell::new(false));
+    {
+        let grid = grid.downgrade();
+        let empty_click = empty_click.clone();
+        gesture.connect_pressed(move |g, _, x, y| {
+            let Some(grid) = grid.upgrade() else { return };
+            let empty = !on_card(&grid, x, y);
+            grid.set_enable_rubberband(empty);
+            empty_click.set(
+                empty
+                    && !g.current_event_state().intersects(
+                        gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK,
+                    ),
+            );
+        });
+    }
+    {
+        let selection = selection.clone();
+        let empty_click = empty_click.clone();
+        let grid = grid.downgrade();
+        gesture.connect_released(move |_, _, x, y| {
+            if let Some(grid) = grid.upgrade()
+                && empty_click.replace(false)
+                && !on_card(&grid, x, y)
+            {
+                selection.unselect_all();
+            }
+        });
+    }
+    gesture.connect_stopped(move |_| empty_click.set(false));
+    grid.add_controller(gesture);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

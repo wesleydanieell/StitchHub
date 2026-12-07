@@ -1080,7 +1080,7 @@ impl Ui {
             let state = self.state.borrow();
             let from_queue = self.inspector_queue.get();
             let queue_selected = self.tray.selected_children();
-            let grid_selected = self.grid.selected_children();
+            let grid_selected = self.selected_grid_positions();
             if (from_queue && !queue_selected.is_empty()) || grid_selected.is_empty() {
                 let mut children = queue_selected;
                 children.sort_by_key(|c| c.index());
@@ -1095,11 +1095,9 @@ impl Ui {
                     self.machines.selected().as_ref(),
                     &self.machines.registered(),
                 );
-                let mut children = grid_selected;
-                children.sort_by_key(|c| c.index());
-                children
-                    .iter()
-                    .filter_map(|c| state.shown.get(c.index() as usize))
+                grid_selected
+                    .into_iter()
+                    .filter_map(|i| state.shown.get(i))
                     .filter_map(|&i| state.entries.get(i))
                     .map(|e| SelectionItem {
                         path: e.path.clone(),
@@ -1121,7 +1119,7 @@ impl Ui {
             .select(items, self.inspector_toggle.is_active());
     }
     pub(super) fn inspect_hoops(&self) {
-        if self.grid.selected_children().is_empty() && self.tray.selected_children().is_empty() {
+        if self.grid_selection.selection().is_empty() && self.tray.selected_children().is_empty() {
             self.report("Selecione uma matriz para comparar bastidores.");
             return;
         }
@@ -1134,10 +1132,9 @@ impl Ui {
             let s = self.state.borrow();
             s.shown.iter().position(|&i| s.entries[i].path == path)
         };
-        if let Some(child) = index.and_then(|i| self.grid.child_at_index(i as i32)) {
+        if let Some(i) = index {
             self.inspector_queue.set(false);
-            self.grid.unselect_all();
-            self.grid.select_child(&child);
+            self.grid_selection.select_item(i as u32, true);
             self.inspect_hoops();
         }
     }

@@ -175,7 +175,9 @@ struct Ui {
     window: adw::ApplicationWindow,
     state: Rc<RefCell<State>>,
     folders: gtk::Box,
-    grid: gtk::FlowBox,
+    grid: gtk::GridView,
+    grid_model: gio::ListStore,
+    grid_selection: gtk::MultiSelection,
     thumbnails: Rc<RefCell<thumbnails::Thumbnails>>,
     search: gtk::SearchEntry,
     heading: gtk::Label,
@@ -524,11 +526,12 @@ impl Ui {
                 .iter()
                 .position(|&i| state.entries[i].path == path)
         };
-        if let Some(i) = index
-            && let Some(child) = self.grid.child_at_index(i as i32)
-        {
-            self.grid.select_child(&child);
-            child.grab_focus();
+        if let Some(i) = index {
+            self.grid_selection.select_item(i as u32, false);
+            let _ = self
+                .grid
+                .activate_action("list.scroll-to-item", Some(&(i as u32).to_variant()));
+            self.grid.grab_focus();
         }
     }
     fn zoom(&self, delta: i32) {
@@ -754,10 +757,7 @@ impl Ui {
     fn render_with_selection(&self, selected: Vec<PathBuf>) {
         self.rebuilding_inspector_source.set(true);
         self.thumbnails.borrow_mut().reset();
-        self.grid.unselect_all();
-        while let Some(child) = self.grid.first_child() {
-            self.grid.remove(&child);
-        }
+        self.grid_selection.unselect_all();
         let query = self.search.text().to_lowercase();
         let mut state = self.state.borrow_mut();
         state.shown = state
@@ -767,8 +767,7 @@ impl Ui {
             .filter(|(_, e)| e.path.to_string_lossy().to_lowercase().contains(&query))
             .map(|(i, _)| i)
             .collect();
-        self.grid
-            .set_max_children_per_line(if state.list { 1 } else { 8 });
+        let columns = if state.list { 1 } else { 8 };
         let mut shown = std::mem::take(&mut state.shown);
         shown.sort_by(|&a, &b| {
             let (a, b) = (&state.entries[a], &state.entries[b]);
@@ -780,151 +779,6 @@ impl Ui {
             }
         });
         state.shown = shown;
-        for &i in &state.shown {
-            let e = &state.entries[i];
-            let card = gtk::Box::new(
-                if state.list {
-                    gtk::Orientation::Horizontal
-                } else {
-                    gtk::Orientation::Vertical
-                },
-                8,
-            );
-            card.add_css_class("design-card");
-            card.set_size_request(if state.list { 300 } else { state.thumbnail + 8 }, -1);
-            let size = if state.list { 56 } else { state.thumbnail };
-            if e.has_preview {
-                card.append(&self.thumbnails.borrow_mut().add(e, size));
-            } else {
-                let placeholder = gtk::Box::new(gtk::Orientation::Vertical, 6);
-                placeholder.set_size_request(size, size);
-                placeholder.set_valign(gtk::Align::Center);
-                placeholder.add_css_class("design-placeholder");
-                let image = gtk::Image::from_icon_name("text-x-generic-symbolic");
-                image.set_pixel_size((size / 3).min(48));
-                image.set_halign(gtk::Align::Center);
-                placeholder.append(&image);
-                let ext = e
-                    .path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("")
-                    .to_uppercase();
-                let format = label(&ext, "dim-label");
-                format.set_xalign(0.5);
-                placeholder.append(&format);
-                card.append(&placeholder);
-            }
-            let meta = gtk::Box::new(gtk::Orientation::Vertical, 3);
-            let title = label(&name(&e.path), "");
-            title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-            title.set_max_width_chars(19);
-            title.set_tooltip_text(Some(&e.path.to_string_lossy()));
-            meta.append(&title);
-            let detail = if e.error.is_some() {
-                "Arquivo inválido".into()
-            } else if !library::preview_supported(&e.path) {
-                "Sem prévia".into()
-            } else {
-                format!(
-                    "{:.1} × {:.1} mm",
-                    f64::from(e.width) / 10.,
-                    f64::from(e.height) / 10.
-                )
-            };
-            meta.append(&label(&detail, "dim-label"));
-            if state.list && e.has_preview {
-                meta.append(&label(
-                    &format!("{} pontos · {} cores", e.stitches, e.colors),
-                    "dim-label",
-                ));
-            }
-            card.append(&meta);
-            let drag = gtk::DragSource::builder()
-                .actions(gdk::DragAction::COPY)
-                .build();
-            let u = self.clone();
-            let path = e.path.clone();
-            drag.connect_prepare(move |_, _, _| {
-                if u.state.borrow().busy {
-                    return None;
-                }
-                file_actions::drag_content(u.context_selection(&path))
-            });
-            self.track_file_drag(&drag);
-            card.add_controller(drag);
-            {
-                let previewable = e.error.is_none() && library::preview_supported(&e.path);
-                let gesture = gtk::GestureClick::new();
-                gesture.set_button(3);
-                gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
-                gesture.connect_pressed(|g, _, _, _| {
-                    g.set_state(gtk::EventSequenceState::Claimed);
-                });
-                let u = self.clone();
-                let path = e.path.clone();
-                let anchor = card.downgrade();
-                gesture.connect_released(move |_, _, x, y| {
-                    let Some(anchor) = anchor.upgrade() else {
-                        return;
-                    };
-                    let pop = gtk::Popover::new();
-                    pop.set_parent(&anchor);
-                    pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-                    let action = gtk::Button::with_label("Ver compatibilidade de bastidores");
-                    action.add_css_class("flat");
-                    let u = u.clone();
-                    let path = path.clone();
-                    let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
-                    let p = pop.clone();
-                    let inspect_ui = u.clone();
-                    let inspect_path = path.clone();
-                    action.connect_clicked(move |_| {
-                        p.popdown();
-                        inspect_ui.inspect_path(&inspect_path);
-                    });
-                    if previewable {
-                        menu.append(&action);
-                    }
-                    if previewable && crate::pes_writer::supported(&path) {
-                        let convert = gtk::Button::with_label("Exportar como PES (experimental)");
-                        convert.add_css_class("flat");
-                        let p = pop.clone();
-                        let export_ui = u.clone();
-                        let export_path = path.clone();
-                        convert.connect_clicked(move |_| {
-                            p.popdown();
-                            export_ui.export_pes(export_path.clone());
-                        });
-                        menu.append(&convert);
-                    }
-                    let selection = u.context_selection(&path);
-                    if selection.len() > 1
-                        && selection.iter().any(|p| crate::pes_writer::supported(p))
-                    {
-                        let batch = gtk::Button::with_label(&format!(
-                            "Exportar seleção como PES ({})",
-                            selection.len()
-                        ));
-                        batch.add_css_class("flat");
-                        let p = pop.clone();
-                        let u = u.clone();
-                        let selection = selection.clone();
-                        batch.connect_clicked(move |_| {
-                            p.popdown();
-                            export_batch::choose(&u, selection.clone());
-                        });
-                        menu.append(&batch);
-                    }
-                    file_actions::append(&u, &menu, &pop, selection.clone());
-                    pop.set_child(Some(&menu));
-                    pop.connect_closed(|p| p.unparent());
-                    pop.popup();
-                });
-                card.add_controller(gesture);
-            }
-            self.grid.insert(&card, -1);
-        }
         let count = state.shown.len();
         let selected: HashSet<_> = selected.into_iter().collect();
         let restore = state
@@ -933,18 +787,175 @@ impl Ui {
             .enumerate()
             .filter_map(|(index, &i)| selected.contains(&state.entries[i].path).then_some(index))
             .collect::<Vec<_>>();
+        let rows = state
+            .shown
+            .iter()
+            .map(|&i| glib::BoxedAnyObject::new(i))
+            .collect::<Vec<_>>();
         drop(state);
+        self.grid.set_max_columns(columns);
+        self.grid_model.splice(0, self.grid_model.n_items(), &rows);
+        let selected = gtk::Bitset::new_empty();
         for index in restore {
-            if let Some(child) = self.grid.child_at_index(index as i32) {
-                self.grid.select_child(&child);
-            }
+            selected.add(index as u32);
         }
+        self.grid_selection
+            .set_selection(&selected, &gtk::Bitset::new_range(0, count as u32));
         self.rebuilding_inspector_source.set(false);
         self.sync_inspector();
         self.update_selection_count(count);
     }
+    fn design_card(&self, e: &Entry, list: bool, thumbnail: i32) -> gtk::Box {
+        let card = gtk::Box::new(
+            if list {
+                gtk::Orientation::Horizontal
+            } else {
+                gtk::Orientation::Vertical
+            },
+            8,
+        );
+        card.add_css_class("design-card");
+        card.set_size_request(if list { 300 } else { thumbnail + 8 }, -1);
+        let size = if list { 56 } else { thumbnail };
+        if e.has_preview {
+            card.append(&self.thumbnails.borrow_mut().add(e, size));
+        } else {
+            let placeholder = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            placeholder.set_size_request(size, size);
+            placeholder.set_valign(gtk::Align::Center);
+            placeholder.add_css_class("design-placeholder");
+            let image = gtk::Image::from_icon_name("text-x-generic-symbolic");
+            image.set_pixel_size((size / 3).min(48));
+            image.set_halign(gtk::Align::Center);
+            placeholder.append(&image);
+            let ext = e
+                .path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_uppercase();
+            let format = label(&ext, "dim-label");
+            format.set_xalign(0.5);
+            placeholder.append(&format);
+            card.append(&placeholder);
+        }
+        let meta = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        let title = label(&name(&e.path), "");
+        title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        title.set_max_width_chars(19);
+        title.set_tooltip_text(Some(&e.path.to_string_lossy()));
+        meta.append(&title);
+        let detail = if e.error.is_some() {
+            "Arquivo inválido".into()
+        } else if !library::preview_supported(&e.path) {
+            "Sem prévia".into()
+        } else {
+            format!(
+                "{:.1} × {:.1} mm",
+                f64::from(e.width) / 10.,
+                f64::from(e.height) / 10.
+            )
+        };
+        meta.append(&label(&detail, "dim-label"));
+        if list && e.has_preview {
+            meta.append(&label(
+                &format!("{} pontos · {} cores", e.stitches, e.colors),
+                "dim-label",
+            ));
+        }
+        card.append(&meta);
+        let drag = gtk::DragSource::builder()
+            .actions(gdk::DragAction::COPY)
+            .build();
+        let u = self.clone();
+        let path = e.path.clone();
+        drag.connect_prepare(move |_, _, _| {
+            if u.state.borrow().busy {
+                return None;
+            }
+            file_actions::drag_content(u.context_selection(&path))
+        });
+        self.track_file_drag(&drag);
+        card.add_controller(drag);
+        {
+            let previewable = e.error.is_none() && library::preview_supported(&e.path);
+            let gesture = gtk::GestureClick::new();
+            gesture.set_button(3);
+            gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+            gesture.connect_pressed(|g, _, _, _| {
+                g.set_state(gtk::EventSequenceState::Claimed);
+            });
+            let u = self.clone();
+            let path = e.path.clone();
+            let anchor = card.downgrade();
+            gesture.connect_released(move |_, _, x, y| {
+                let Some(anchor) = anchor.upgrade() else {
+                    return;
+                };
+                let pop = gtk::Popover::new();
+                pop.set_parent(&anchor);
+                pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                let action = gtk::Button::with_label("Ver compatibilidade de bastidores");
+                action.add_css_class("flat");
+                let u = u.clone();
+                let path = path.clone();
+                let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                let p = pop.clone();
+                let inspect_ui = u.clone();
+                let inspect_path = path.clone();
+                action.connect_clicked(move |_| {
+                    p.popdown();
+                    inspect_ui.inspect_path(&inspect_path);
+                });
+                if previewable {
+                    menu.append(&action);
+                }
+                if previewable && crate::pes_writer::supported(&path) {
+                    let convert = gtk::Button::with_label("Exportar como PES (experimental)");
+                    convert.add_css_class("flat");
+                    let p = pop.clone();
+                    let export_ui = u.clone();
+                    let export_path = path.clone();
+                    convert.connect_clicked(move |_| {
+                        p.popdown();
+                        export_ui.export_pes(export_path.clone());
+                    });
+                    menu.append(&convert);
+                }
+                let selection = u.context_selection(&path);
+                if selection.len() > 1 && selection.iter().any(|p| crate::pes_writer::supported(p))
+                {
+                    let batch = gtk::Button::with_label(&format!(
+                        "Exportar seleção como PES ({})",
+                        selection.len()
+                    ));
+                    batch.add_css_class("flat");
+                    let p = pop.clone();
+                    let u = u.clone();
+                    let selection = selection.clone();
+                    batch.connect_clicked(move |_| {
+                        p.popdown();
+                        export_batch::choose(&u, selection.clone());
+                    });
+                    menu.append(&batch);
+                }
+                file_actions::append(&u, &menu, &pop, selection.clone());
+                pop.set_child(Some(&menu));
+                pop.connect_closed(|p| p.unparent());
+                pop.popup();
+            });
+            card.add_controller(gesture);
+        }
+        card
+    }
+    fn selected_grid_positions(&self) -> Vec<usize> {
+        let selected = self.grid_selection.selection();
+        (0..selected.size() as u32)
+            .map(|i| selected.nth(i) as usize)
+            .collect()
+    }
     fn update_selection_count(&self, total: usize) {
-        let selected = self.grid.selected_children().len();
+        let selected = self.grid_selection.selection().size();
         self.count.set_text(&if selected > 0 {
             format!("{selected} de {total} selecionadas")
         } else {
@@ -1001,10 +1012,9 @@ impl Ui {
     fn context_selection(&self, clicked: &Path) -> Vec<PathBuf> {
         let state = self.state.borrow();
         let paths = self
-            .grid
-            .selected_children()
-            .iter()
-            .filter_map(|c| state.shown.get(c.index() as usize))
+            .selected_grid_positions()
+            .into_iter()
+            .filter_map(|i| state.shown.get(i))
             .filter_map(|&i| state.entries.get(i))
             .map(|e| e.path.clone())
             .collect::<Vec<_>>();
@@ -1054,20 +1064,18 @@ impl Ui {
     }
     fn selected_files(&self) -> Vec<PathBuf> {
         let state = self.state.borrow();
-        self.grid
-            .selected_children()
-            .iter()
-            .filter_map(|c| state.shown.get(c.index() as usize))
+        self.selected_grid_positions()
+            .into_iter()
+            .filter_map(|i| state.shown.get(i))
             .filter_map(|&i| state.entries.get(i))
             .map(|e| e.path.clone())
             .collect()
     }
     fn selected(&self) -> Vec<PathBuf> {
         let state = self.state.borrow();
-        self.grid
-            .selected_children()
-            .iter()
-            .filter_map(|c| state.shown.get(c.index() as usize))
+        self.selected_grid_positions()
+            .into_iter()
+            .filter_map(|i| state.shown.get(i))
             .filter_map(|&i| state.entries.get(i))
             .filter(|e| e.error.is_none())
             .map(|e| e.path.clone())
@@ -1852,18 +1860,20 @@ fn build(app: &adw::Application) {
     toolbar.append(&view);
     content.append(&toolbar);
     let count = label("0 matrizes", "dim-label");
-    let grid = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::Multiple)
-        .min_children_per_line(1)
-        .max_children_per_line(8)
-        .column_spacing(8)
-        .row_spacing(8)
-        .homogeneous(true)
-        .valign(gtk::Align::Start)
-        .activate_on_single_click(false)
+    let grid_model = gio::ListStore::new::<glib::BoxedAnyObject>();
+    let grid_selection = gtk::MultiSelection::new(Some(grid_model.clone()));
+    let grid_factory = gtk::SignalListItemFactory::new();
+    let grid = gtk::GridView::builder()
+        .model(&grid_selection)
+        .factory(&grid_factory)
+        .min_columns(1)
+        .max_columns(8)
+        .enable_rubberband(true)
+        .single_click_activate(false)
         .build();
     let grid_scroll = scroll(&grid);
-    let design_area = rubberband::wrap(&grid, &grid_scroll);
+    let design_area = gtk::Overlay::new();
+    design_area.set_child(Some(&grid_scroll));
     content.append(&design_area);
     let inspector = hoop_preview::Inspector::new();
     let workspace = gtk::Paned::new(gtk::Orientation::Horizontal);
@@ -2081,6 +2091,8 @@ fn build(app: &adw::Application) {
         })),
         folders,
         grid,
+        grid_model,
+        grid_selection,
         thumbnails: Rc::new(RefCell::new(thumbnails::Thumbnails::default())),
         search,
         heading,
@@ -2117,6 +2129,26 @@ fn build(app: &adw::Application) {
         refresh,
         choose,
     };
+    {
+        let u = ui.clone();
+        grid_factory.connect_bind(move |_, object| {
+            let Some(item) = object.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let Some(index) = item.item().and_downcast::<glib::BoxedAnyObject>() else {
+                return;
+            };
+            let state = u.state.borrow();
+            if let Some(entry) = state.entries.get(*index.borrow::<usize>()) {
+                item.set_child(Some(&u.design_card(entry, state.list, state.thumbnail)));
+            }
+        });
+        grid_factory.connect_unbind(|_, object| {
+            if let Some(item) = object.downcast_ref::<gtk::ListItem>() {
+                item.set_child(None::<&gtk::Widget>);
+            }
+        });
+    }
     macro_rules! on {
         ($widget:expr,$method:ident) => {{
             let u = ui.clone();
@@ -2167,12 +2199,12 @@ fn build(app: &adw::Application) {
     ui.send.set_sensitive(false);
     {
         let u = ui.clone();
-        ui.grid.connect_child_activated(move |_, child| {
+        ui.grid.connect_activate(move |_, position| {
             let path = {
                 let state = u.state.borrow();
                 state
                     .shown
-                    .get(child.index() as usize)
+                    .get(position as usize)
                     .and_then(|&i| state.entries.get(i))
                     .filter(|e| e.error.is_none())
                     .map(|e| e.path.clone())
@@ -2214,7 +2246,9 @@ fn build(app: &adw::Application) {
     }
     {
         let u = ui.clone();
-        select_all.connect_clicked(move |_| u.grid.select_all());
+        select_all.connect_clicked(move |_| {
+            u.grid_selection.select_all();
+        });
     }
     {
         let u = ui.clone();
@@ -2314,7 +2348,7 @@ fn build(app: &adw::Application) {
                     if queue_focused {
                         u.tray.select_all();
                     } else {
-                        u.grid.select_all();
+                        u.grid_selection.select_all();
                     }
                 }
                 (true, gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add) if !editing => {
@@ -2348,14 +2382,18 @@ fn build(app: &adw::Application) {
     }
     {
         let u = ui.clone();
-        ui.grid.connect_selected_children_changed(move |_| {
+        ui.grid_selection.connect_selection_changed(move |_, _, _| {
             if !u.rebuilding_inspector_source.get() {
                 u.inspector_queue.set(false);
                 u.schedule_selection_update();
             }
         });
     }
-    for (widget, is_queue) in [(&ui.grid, false), (&ui.tray, true)] {
+    rubberband::install(&ui.grid, &ui.grid_selection);
+    for (widget, is_queue) in [
+        (ui.grid.upcast_ref::<gtk::Widget>(), false),
+        (ui.tray.upcast_ref::<gtk::Widget>(), true),
+    ] {
         let click = gtk::GestureClick::new();
         click.set_button(1);
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -2522,7 +2560,7 @@ pub fn run() -> std::process::ExitCode {
         .build();
     app.connect_startup(|_|{
         let css=gtk::CssProvider::new();
-        css.load_from_data(".inspector { border-left: 1px solid @borders; } .inspector-documents row:selected { background: alpha(@accent_bg_color,0.18); color: @view_fg_color; } .inspector-summary { background: @card_bg_color; padding: 10px; border-radius: 9px; } .hoop-cell { background: alpha(@view_fg_color,0.04); padding: 4px 5px; border-radius: 5px; } .inspector .success { color: @success_color; } .inspector .warning { color: @warning_color; } .inspector .error { color: @error_color; } .sidebar { padding: 12px; background: @sidebar_bg_color; } .workspace { padding: 14px; } .queue-drop { border: 1px dashed @borders; border-radius: 10px; padding: 6px; transition: background-color 100ms ease-out; } .queue-drop.drop-active { border-color: @accent_color; background: alpha(@accent_bg_color,0.14); } .queue-card { padding: 6px; border-radius: 8px; background: @card_bg_color; } .queue-card.queue-insert-before { box-shadow: inset 3px 0 @accent_color; } .queue-card.queue-insert-after { box-shadow: inset -3px 0 @accent_color; } .queue-card.queue-dragging { opacity: 0.55; } .queue-action { padding: 2px; min-width: 24px; min-height: 24px; } .queue-card .success { color: @success_color; } .queue-card .warning { color: @warning_color; } .queue-card .error { color: @error_color; } .queue-panel { padding: 12px; background: @view_bg_color; border-top: 1px solid @borders; } .statusbar { padding: 6px 12px; border-top: 1px solid @borders; } .tree-expander { min-width: 22px; min-height: 26px; padding: 0; } .tree-button { min-height: 26px; padding: 2px 5px; transition: background-color 100ms ease-out; } .folder-drop-active { box-shadow: inset 0 0 0 2px @accent_color; background: alpha(@accent_bg_color,0.24); } .tree-current { background: alpha(@accent_bg_color,0.23); } .breadcrumb { padding: 4px 7px; } .machine-card image.success { color: @success_color; } .machine-card image.error { color: @error_color; } .machine-card { padding: 10px; border-radius: 12px; background: @card_bg_color; } .design-placeholder { background: @card_bg_color; border-radius: 6px; padding: 6px; } .design-card { padding: 8px; border-radius: 9px; } flowboxchild { border-radius: 10px; }");
+        css.load_from_data(".inspector { border-left: 1px solid @borders; } .inspector-documents row:selected { background: alpha(@accent_bg_color,0.18); color: @view_fg_color; } .inspector-summary { background: @card_bg_color; padding: 10px; border-radius: 9px; } .hoop-cell { background: alpha(@view_fg_color,0.04); padding: 4px 5px; border-radius: 5px; } .inspector .success { color: @success_color; } .inspector .warning { color: @warning_color; } .inspector .error { color: @error_color; } .sidebar { padding: 12px; background: @sidebar_bg_color; } .workspace { padding: 14px; } .queue-drop { border: 1px dashed @borders; border-radius: 10px; padding: 6px; transition: background-color 100ms ease-out; } .queue-drop.drop-active { border-color: @accent_color; background: alpha(@accent_bg_color,0.14); } .queue-card { padding: 6px; border-radius: 8px; background: @card_bg_color; } .queue-card.queue-insert-before { box-shadow: inset 3px 0 @accent_color; } .queue-card.queue-insert-after { box-shadow: inset -3px 0 @accent_color; } .queue-card.queue-dragging { opacity: 0.55; } .queue-action { padding: 2px; min-width: 24px; min-height: 24px; } .queue-card .success { color: @success_color; } .queue-card .warning { color: @warning_color; } .queue-card .error { color: @error_color; } .queue-panel { padding: 12px; background: @view_bg_color; border-top: 1px solid @borders; } .statusbar { padding: 6px 12px; border-top: 1px solid @borders; } .tree-expander { min-width: 22px; min-height: 26px; padding: 0; } .tree-button { min-height: 26px; padding: 2px 5px; transition: background-color 100ms ease-out; } .folder-drop-active { box-shadow: inset 0 0 0 2px @accent_color; background: alpha(@accent_bg_color,0.24); } .tree-current { background: alpha(@accent_bg_color,0.23); } .breadcrumb { padding: 4px 7px; } .machine-card image.success { color: @success_color; } .machine-card image.error { color: @error_color; } .machine-card { padding: 10px; border-radius: 12px; background: @card_bg_color; } .design-placeholder { background: @card_bg_color; border-radius: 6px; padding: 6px; } .design-card { padding: 8px; border-radius: 9px; } flowboxchild { border-radius: 10px; } gridview > child { margin: 4px; border-radius: 10px; }");
         if let Some(display)=gdk::Display::default(){gtk::style_context_add_provider_for_display(&display,&css,gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);}
     });
     app.connect_activate(build);

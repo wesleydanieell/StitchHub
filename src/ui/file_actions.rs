@@ -347,7 +347,7 @@ pub(super) fn attach_background_menu(ui: &Ui, area: &gtk::Overlay) {
         };
         let mut hit = area.pick(x, y, gtk::PickFlags::DEFAULT);
         while let Some(widget) = hit {
-            if widget.is::<gtk::FlowBoxChild>() || widget.is::<gtk::Scrollbar>() {
+            if widget.has_css_class("design-card") || widget.is::<gtk::Scrollbar>() {
                 return;
             }
             if widget == area {

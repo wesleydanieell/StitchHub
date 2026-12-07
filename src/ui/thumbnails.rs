@@ -136,6 +136,7 @@ impl Thumbnails {
 
     pub fn add(&mut self, e: &crate::library::Entry, size: i32) -> gtk::Picture {
         let picture = super::picture(None, size);
+        self.dirty = true;
         self.slots.push(Slot {
             picture: picture.downgrade(),
             key: Key {
@@ -167,15 +168,28 @@ impl Thumbnails {
         }
         self.viewport = Some(viewport);
         self.dirty = false;
+        if !self.working {
+            self.slots.retain_mut(|slot| {
+                let attached = slot
+                    .picture
+                    .upgrade()
+                    .is_some_and(|p| p.is_ancestor(&ui.grid));
+                if !attached && let Some(fade) = slot.fade.take() {
+                    fade.skip();
+                }
+                attached
+            });
+        }
         let height = viewport.3 as f32;
         let mut jobs = Vec::new();
         for (index, slot) in self.slots.iter_mut().enumerate() {
             let Some(picture) = slot.picture.upgrade() else {
                 continue;
             };
-            slot.wanted = picture.compute_bounds(scroll).is_some_and(|b| {
-                b.height() > 0. && b.y() + b.height() > -height * 0.5 && b.y() < height * 1.5
-            });
+            slot.wanted = picture.is_ancestor(&ui.grid)
+                && picture.compute_bounds(scroll).is_some_and(|b| {
+                    b.height() > 0. && b.y() + b.height() > -height * 0.5 && b.y() < height * 1.5
+                });
             if !slot.wanted {
                 if slot.loaded {
                     if let Some(fade) = slot.fade.take() {
