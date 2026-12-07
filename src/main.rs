@@ -140,6 +140,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     "{} updated, {} unchanged, {} invalid, {} removed",
                     result.updated, result.unchanged, result.invalid, result.removed
                 );
+                library.compact_legacy_previews()?;
             }
             [command] if command == "list" => library.list("")?,
             [command, query] if command == "search" => library.list(query)?,

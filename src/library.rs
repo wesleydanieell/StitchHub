@@ -133,6 +133,33 @@ impl Library {
         Ok(Self { db })
     }
 
+    // Older catalogs stored generated SVGs inline. They are no longer read;
+    // reclaim that space outside the UI thread, keeping all indexed metadata.
+    pub fn compact_legacy_previews(&self) -> Result<()> {
+        let _guard = SCAN_LOCK
+            .lock()
+            .map_err(|_| "Library indexing lock poisoned")?;
+        let version: i64 = self
+            .db
+            .pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version >= 2 {
+            return Ok(());
+        }
+        self.db.execute(
+            "UPDATE designs SET preview=NULL WHERE preview IS NOT NULL",
+            [],
+        )?;
+        let free: i64 = self
+            .db
+            .pragma_query_value(None, "freelist_count", |r| r.get(0))?;
+        if free > 0 {
+            self.db.execute_batch("VACUUM")?;
+        }
+        // Only mark maintenance complete after a successful compaction.
+        self.db.pragma_update(None, "user_version", 2)?;
+        Ok(())
+    }
+
     pub fn scan(&mut self, root: &Path) -> Result<Scan> {
         let path = root.canonicalize()?;
         if !path.is_dir() {
@@ -509,6 +536,41 @@ fn index(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn compaction_preserves_metadata_and_unavailable_collections() {
+        let lib = Library::new(Connection::open_in_memory().unwrap()).unwrap();
+        lib.db
+            .execute(
+                "INSERT INTO roots(path,name) VALUES ('/offline','Archive')",
+                [],
+            )
+            .unwrap();
+        lib.db.execute(
+            "INSERT INTO designs(root,path,size,modified,nanos,version,width,height,stitches,colors,preview)
+             VALUES ('/offline','sample.pes',5,1,0,7,100,200,12,3,zeroblob(100000))", [],
+        ).unwrap();
+        let entries = lib.entries(None).unwrap();
+        let pages: i64 = lib
+            .db
+            .pragma_query_value(None, "page_count", |r| r.get(0))
+            .unwrap();
+        lib.compact_legacy_previews().unwrap();
+        lib.compact_legacy_previews().unwrap();
+        assert_eq!(lib.entries(None).unwrap(), entries);
+        assert_eq!(lib.collections().unwrap()[0].name, "Archive");
+        assert!(
+            lib.db
+                .query_row("SELECT preview IS NULL FROM designs", [], |r| r
+                    .get::<_, bool>(0))
+                .unwrap()
+        );
+        let compacted: i64 = lib
+            .db
+            .pragma_query_value(None, "page_count", |r| r.get(0))
+            .unwrap();
+        assert!(compacted < pages);
+    }
 
     #[test]
     fn rename_preserves_catalog_and_does_not_require_folder_access() {

@@ -418,6 +418,9 @@ impl Ui {
                             failures.push(format!("{}: {e}", name(&path)));
                         }
                     }
+                    if let Err(e) = db.compact_legacy_previews() {
+                        failures.push(format!("Compactação do catálogo: {e}"));
+                    }
                     Ok(failures)
                 })())
             },
