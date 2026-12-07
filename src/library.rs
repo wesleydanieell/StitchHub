@@ -473,14 +473,14 @@ fn signature(m: &Metadata) -> (i64, i64, i64) {
 
 // Thumbnail workers only decode the visible files. A stale revision must not
 // populate the cache under the catalog's older key.
-pub(crate) fn thumbnail_svg(path: &Path, revision: Option<(i64, i64, i64)>) -> Option<String> {
+pub(crate) fn thumbnail_design(path: &Path, revision: Option<(i64, i64, i64)>) -> Option<Design> {
     let before = fs::symlink_metadata(path).ok()?;
     if !before.is_file() || revision.is_some_and(|r| r != signature(&before)) {
         return None;
     }
     let design = Design::read(path).ok()?;
     let after = fs::symlink_metadata(path).ok()?;
-    (after.is_file() && signature(&before) == signature(&after)).then(|| design.svg())
+    (after.is_file() && signature(&before) == signature(&after)).then_some(design)
 }
 
 fn index(
@@ -664,14 +664,15 @@ mod tests {
                 .unwrap()
         );
         assert!(
-            thumbnail_svg(&entry.path, entry.revision)
+            thumbnail_design(&entry.path, entry.revision)
                 .unwrap()
+                .svg()
                 .contains("<svg")
         );
         fs::write(folder.join("ignore.txt"), b"ignore").unwrap();
         assert!(!lib.needs_scan(&path).unwrap());
         fs::write(folder.join("sub/a.exp"), [10, 20, 5, 6, 3, 2]).unwrap();
-        assert!(thumbnail_svg(&entry.path, entry.revision).is_none());
+        assert!(thumbnail_design(&entry.path, entry.revision).is_none());
         assert!(lib.needs_scan(&path).unwrap());
         lib.scan_registered(&path).unwrap();
         assert_eq!(lib.entries(None).unwrap()[0].stitches, 3);

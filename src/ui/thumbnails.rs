@@ -57,6 +57,80 @@ pub(super) fn rasterize(svg: &str, size: i32) -> Option<Pixels> {
     })
 }
 
+fn rasterize_design(design: &crate::pec::Design, size: i32) -> Option<Pixels> {
+    use gtk::cairo;
+    use std::f64::consts::PI;
+    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, size, size).ok()?;
+    {
+        let cr = cairo::Context::new(&surface).ok()?;
+        let factor = f64::from(size) / 256.;
+        cr.scale(factor, factor);
+        cr.new_sub_path();
+        for (x, y, start) in [
+            (248., 8., -PI / 2.),
+            (248., 248., 0.),
+            (8., 248., PI / 2.),
+            (8., 8., PI),
+        ] {
+            cr.arc(x, y, 8., start, start + PI / 2.);
+        }
+        cr.close_path();
+        cr.set_source_rgb(243. / 255., 240. / 255., 232. / 255.);
+        cr.fill().ok()?;
+        let layout = design.preview_layout(false);
+        // Match the existing SVG path coordinates after its two-decimal rounding.
+        let point = |x, y| {
+            let (x, y) = layout.point(x, y);
+            ((x * 100.).round() / 100., (y * 100.).round() / 100.)
+        };
+        cr.set_line_width(1.1);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+        for (color, path) in &design.paths {
+            let Some((&(x, y), rest)) = path.split_first().filter(|(_, r)| !r.is_empty()) else {
+                continue;
+            };
+            cr.set_source_rgb(
+                f64::from((color >> 16) & 255) / 255.,
+                f64::from((color >> 8) & 255) / 255.,
+                f64::from(color & 255) / 255.,
+            );
+            let (x, y) = point(x, y);
+            cr.move_to(x, y);
+            for &(x, y) in rest {
+                let (x, y) = point(x, y);
+                cr.line_to(x, y);
+            }
+            cr.stroke().ok()?;
+        }
+    }
+    let stride = surface.stride() as usize;
+    let data = surface.data().ok()?;
+    let mut bytes = Vec::with_capacity(size as usize * size as usize * 4);
+    for row in data.chunks_exact(stride).take(size as usize) {
+        for pixel in row.as_chunks::<4>().0.iter().take(size as usize) {
+            let argb = u32::from_ne_bytes(*pixel);
+            let a = argb >> 24;
+            let straight = |shift: u32| {
+                let channel = (argb >> shift) & 255;
+                match a {
+                    0 => 0,
+                    255 => channel as u8,
+                    _ => ((channel * 255 + a / 2) / a).min(255) as u8,
+                }
+            };
+            bytes.extend_from_slice(&[straight(16), straight(8), straight(0), a as u8]);
+        }
+    }
+    Some(Pixels {
+        width: size,
+        height: size,
+        stride: size as usize * 4,
+        alpha: true,
+        bytes,
+    })
+}
+
 impl Pixels {
     pub(super) fn pixbuf(self) -> gdk_pixbuf::Pixbuf {
         gdk_pixbuf::Pixbuf::from_bytes(
@@ -222,8 +296,8 @@ impl Thumbnails {
                 Ok(jobs
                     .into_iter()
                     .map(|(index, key)| {
-                        let pixels = crate::library::thumbnail_svg(&key.path, key.revision)
-                            .and_then(|svg| rasterize(&svg, key.size));
+                        let pixels = crate::library::thumbnail_design(&key.path, key.revision)
+                            .and_then(|design| rasterize_design(&design, key.size));
                         (index, pixels)
                     })
                     .collect::<Vec<_>>())
@@ -277,6 +351,56 @@ pub(super) fn start(ui: &Ui, scroll: &gtk::ScrolledWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_thumbnails_match_svg_layout_and_colors() {
+        let design = crate::pec::Design {
+            width: 100,
+            height: 200,
+            colors: 2,
+            custom_colors: 2,
+            stitches: 4,
+            jumps: 1,
+            trims: 0,
+            paths: vec![
+                (0x123456, vec![(0, 0), (40, 120), (100, 30)]),
+                (0xc01c28, vec![(-50, 20), (50, 200), (60, 50)]),
+            ],
+            sequence: vec![],
+        };
+        for size in [56, 124, 264] {
+            let reference = rasterize(&design.svg(), size).unwrap();
+            let actual = rasterize_design(&design, size).unwrap();
+            assert_eq!(
+                (actual.width, actual.height, actual.alpha),
+                (size, size, true)
+            );
+            let mut deviation = 0u64;
+            let mut pixels = 0u64;
+            for (a, b) in reference
+                .bytes
+                .chunks(reference.stride)
+                .zip(actual.bytes.chunks(actual.stride))
+            {
+                for (a, b) in a
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(b.as_chunks::<4>().0.iter())
+                    .take(size as usize)
+                {
+                    deviation +=
+                        u64::from(a.iter().zip(b).map(|(&x, &y)| x.abs_diff(y)).max().unwrap());
+                    pixels += 1;
+                }
+            }
+            assert_eq!(pixels, (size * size) as u64);
+            assert!(
+                deviation < pixels,
+                "mean per-pixel channel deviation must be below 1"
+            );
+        }
+    }
+
     #[test]
     fn rectangular_svg_keeps_its_aspect_ratio() {
         let image = rasterize(r#"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120"><rect width="240" height="120" fill="red"/></svg>"#, 1024).unwrap();

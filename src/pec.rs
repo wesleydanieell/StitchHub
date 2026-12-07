@@ -62,6 +62,25 @@ pub(crate) struct DesignMetadata {
     pub trims: usize,
 }
 
+pub(crate) struct PreviewLayout {
+    pub width: f64,
+    pub height: f64,
+    left: i32,
+    top: i32,
+    scale: f64,
+    ox: f64,
+    oy: f64,
+}
+
+impl PreviewLayout {
+    pub fn point(&self, x: i32, y: i32) -> (f64, f64) {
+        (
+            (f64::from(x) - f64::from(self.left)) * self.scale + self.ox,
+            (f64::from(y) - f64::from(self.top)) * self.scale + self.oy,
+        )
+    }
+}
+
 #[derive(Debug)]
 pub struct Design {
     pub width: u16,
@@ -209,7 +228,7 @@ impl Design {
         self.design_frame(true)
     }
 
-    fn design_frame(&self, tight: bool) -> String {
+    pub(crate) fn preview_layout(&self, tight: bool) -> PreviewLayout {
         let (left, top, right, bottom) = self.bounds();
         let w = (f64::from(right) - f64::from(left)).max(1.0);
         let h = (f64::from(bottom) - f64::from(top)).max(1.0);
@@ -219,17 +238,24 @@ impl Design {
         } else {
             (256., 256.)
         };
-        let ox = (fw - w * scale) / 2.;
-        let oy = (fh - h * scale) / 2.;
+        PreviewLayout {
+            width: fw,
+            height: fh,
+            left,
+            top,
+            scale,
+            ox: (fw - w * scale) / 2.,
+            oy: (fh - h * scale) / 2.,
+        }
+    }
+
+    fn design_frame(&self, tight: bool) -> String {
+        let layout = self.preview_layout(tight);
+        let (fw, fh) = (layout.width, layout.height);
         let mut svg = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{fw}\" height=\"{fh}\" viewBox=\"0 0 {fw} {fh}\"><rect width=\"{fw}\" height=\"{fh}\" rx=\"8\" fill=\"#f3f0e8\"/>"
         );
-        self.write_paths(&mut svg, |x, y| {
-            (
-                (f64::from(x) - f64::from(left)) * scale + ox,
-                (f64::from(y) - f64::from(top)) * scale + oy,
-            )
-        });
+        self.write_paths(&mut svg, |x, y| layout.point(x, y));
         svg.push_str("</svg>");
         svg
     }
