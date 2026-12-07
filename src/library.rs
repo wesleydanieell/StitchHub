@@ -35,7 +35,7 @@ impl Entry {
                 error: None,
             };
         }
-        match Design::read(&path) {
+        match Design::read_metadata(&path) {
             Ok(d) => Self {
                 path,
                 revision,
@@ -496,7 +496,7 @@ fn index(
         scan.unchanged += 1;
         return Ok(());
     }
-    let decoded = preview_supported(path).then(|| Design::read(path));
+    let decoded = preview_supported(path).then(|| Design::read_metadata(path));
     if signature(&fs::symlink_metadata(path)?) != (size, mtime, nanos) {
         return Err(format!("File changed during scan: {name}; retry").into());
     }

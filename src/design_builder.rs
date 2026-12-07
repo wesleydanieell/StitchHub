@@ -1,5 +1,5 @@
 // Shared geometry construction for formats that encode relative movements.
-use crate::pec::{Command, Design, Step};
+use crate::pec::{Command, DecodeMode, Design, Step};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub(crate) fn illustrative_color(block: usize) -> u32 {
@@ -16,11 +16,11 @@ pub(crate) struct Builder {
     path: Vec<(i32, i32)>,
     color: u32,
     commands: usize,
-    record: bool,
+    mode: DecodeMode,
 }
 
 impl Builder {
-    pub fn new(color: u32, record: bool) -> Self {
+    pub fn new(color: u32, mode: DecodeMode) -> Self {
         Self {
             design: Design {
                 width: 0,
@@ -38,7 +38,7 @@ impl Builder {
             path: vec![],
             color,
             commands: 0,
-            record,
+            mode,
         }
     }
     pub fn position(&self) -> (i32, i32) {
@@ -73,10 +73,12 @@ impl Builder {
             if self.design.stitches >= 1_000_000 {
                 return Err("Design exceeds stitch reader limit".into());
             }
-            if self.path.is_empty() {
-                self.path.push(self.position);
+            if self.mode.geometry() {
+                if self.path.is_empty() {
+                    self.path.push(self.position);
+                }
+                self.path.push((x, y));
             }
-            self.path.push((x, y));
             self.design.stitches += 1;
         } else {
             self.flush();
@@ -97,7 +99,7 @@ impl Builder {
         self.position = (x, y);
         let (l, t, r, b) = self.bounds;
         self.bounds = (l.min(x), t.min(y), r.max(x), b.max(y));
-        if self.record {
+        if self.mode.sequence() {
             self.design.sequence.push(Step {
                 x,
                 y,

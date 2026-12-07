@@ -2,7 +2,7 @@
 // EmbroidePy/pyembroidery JefReader and EmbThreadJef (MIT).
 use crate::{
     design_builder::Builder,
-    pec::{Command, Design},
+    pec::{Command, DecodeMode, Design},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PALETTE: [u32; 79] = [
@@ -28,7 +28,7 @@ fn delta(bytes: [u8; 2]) -> (i32, i32) {
     (i32::from(bytes[0] as i8), -i32::from(bytes[1] as i8))
 }
 
-pub(crate) fn decode(data: &[u8], record: bool) -> Result<Design> {
+pub(crate) fn decode(data: &[u8], mode: DecodeMode) -> Result<Design> {
     let offset = integer(data, 0)? as usize;
     let count = integer(data, 24)? as usize;
     if count == 0 || count > 65_536 {
@@ -50,7 +50,7 @@ pub(crate) fn decode(data: &[u8], record: bool) -> Result<Design> {
         .next()
         .filter(|i| *i != 0)
         .ok_or("Missing initial JEF thread")?;
-    let mut builder = Builder::new(PALETTE[first % PALETTE.len()], record);
+    let mut builder = Builder::new(PALETTE[first % PALETTE.len()], mode);
     let mut stream = &data[offset..];
     while let Some((&[a, b], rest)) = stream.split_first_chunk::<2>() {
         stream = rest;
@@ -106,7 +106,10 @@ mod tests {
                 10, 20, 0x80, 2, 20, 0, 0x80, 1, 0, 0, 5, 0, 0x80, 1, 0, 0, 251, 246, 0x80, 0x10,
             ],
         );
-        let d = decode(&data, true).unwrap();
+        let d = decode(&data, DecodeMode::Simulation).unwrap();
+        let metadata = decode(&data, DecodeMode::Metadata).unwrap();
+        assert_eq!(metadata.metadata(), d.metadata());
+        assert!(metadata.paths.is_empty() && metadata.sequence.is_empty());
         assert_eq!(
             (d.width, d.height, d.stitches, d.colors, d.jumps, d.trims),
             (35, 20, 3, 2, 1, 0)
@@ -127,13 +130,30 @@ mod tests {
         );
         assert!(d.svg().contains("#ff0000"));
         assert!(d.svg().contains("#237336"));
-        assert!(decode(&data, false).unwrap().sequence.is_empty());
+        assert!(
+            decode(&data, DecodeMode::Preview)
+                .unwrap()
+                .sequence
+                .is_empty()
+        );
     }
     #[test]
     fn rejects_bad_offsets_and_truncated_controls() {
-        assert!(decode(&[0; 100], false).is_err());
-        assert!(decode(&fixture(&[1], &[1, 2, 0x80, 2, 0]), false).is_err());
-        assert!(decode(&fixture(&[1], &[1, 2, 0x80, 1, 0, 0, 0x80, 0x10]), false).is_err());
-        assert!(decode(&fixture(&[1], &[1, 2, 0x80, 3, 0, 0, 0x80, 0x10]), false).is_err());
+        assert!(decode(&[0; 100], DecodeMode::Preview).is_err());
+        assert!(decode(&fixture(&[1], &[1, 2, 0x80, 2, 0]), DecodeMode::Preview).is_err());
+        assert!(
+            decode(
+                &fixture(&[1], &[1, 2, 0x80, 1, 0, 0, 0x80, 0x10]),
+                DecodeMode::Preview
+            )
+            .is_err()
+        );
+        assert!(
+            decode(
+                &fixture(&[1], &[1, 2, 0x80, 3, 0, 0, 0x80, 0x10]),
+                DecodeMode::Preview
+            )
+            .is_err()
+        );
     }
 }

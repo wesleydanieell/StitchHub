@@ -354,7 +354,7 @@ mod tests {
 
     #[test]
     fn exact_round_trip_preserves_signed_coordinates_colors_and_commands() {
-        let mut b = Builder::new(0x123456, true);
+        let mut b = Builder::new(0x123456, pec::DecodeMode::Simulation);
         for (cmd, x, y, color) in [
             (Command::Jump, -64, 63, 0),
             (Command::Stitch, 2047, -2047, 0),
@@ -381,7 +381,7 @@ mod tests {
             (Command::Stitch, 2048, 1),
             (Command::ColorChange, 0, 0),
         ] {
-            let mut b = Builder::new(0x123456, true);
+            let mut b = Builder::new(0x123456, pec::DecodeMode::Simulation);
             b.push(Command::Stitch, 10, 20, 0).unwrap();
             b.push(cmd, x, y, 0x123456).unwrap();
             b.push(Command::Stitch, 10, 20, 0).unwrap();

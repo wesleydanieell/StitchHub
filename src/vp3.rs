@@ -2,7 +2,7 @@
 // Vp3Reader and Vp3Writer (MIT). Coordinates use tenths of a millimeter.
 use crate::{
     design_builder::Builder,
-    pec::{Command, Design},
+    pec::{Command, DecodeMode, Design},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -81,7 +81,7 @@ fn stitches(mut r: Reader<'_>, builder: &mut Builder) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn decode(data: &[u8], record: bool) -> Result<Design> {
+pub(crate) fn decode(data: &[u8], mode: DecodeMode) -> Result<Design> {
     let mut r = Reader(data);
     if r.take(6)? != b"%vsm%\0" {
         return Err("Invalid VP3 signature".into());
@@ -120,7 +120,7 @@ pub(crate) fn decode(data: &[u8], record: bool) -> Result<Design> {
                 b.push(Command::ColorChange, 0, 0, color)?;
                 b
             }
-            None => builder.insert(Builder::new(color, record)),
+            None => builder.insert(Builder::new(color, mode)),
         };
         let (px, py) = b.position();
         if x != px || y != py {
@@ -180,7 +180,10 @@ mod tests {
     }
     #[test]
     fn preserves_block_origins_long_stitches_and_trims() {
-        let d = decode(&fixture(), true).unwrap();
+        let d = decode(&fixture(), DecodeMode::Simulation).unwrap();
+        let metadata = decode(&fixture(), DecodeMode::Metadata).unwrap();
+        assert_eq!(metadata.metadata(), d.metadata());
+        assert!(metadata.paths.is_empty() && metadata.sequence.is_empty());
         assert_eq!(
             (
                 d.width,
@@ -210,17 +213,25 @@ mod tests {
         );
         assert!(d.svg().contains("#123456"));
         assert!(d.svg().contains("#abcdef"));
-        assert!(decode(&fixture(), false).unwrap().sequence.is_empty());
+        assert!(
+            decode(&fixture(), DecodeMode::Preview)
+                .unwrap()
+                .sequence
+                .is_empty()
+        );
     }
     #[test]
     fn rejects_truncated_and_invalid_nested_lengths() {
         let data = fixture();
         for n in 0..data.len() {
-            assert!(decode(&data[..n], false).is_err(), "prefix {n}");
+            assert!(
+                decode(&data[..n], DecodeMode::Preview).is_err(),
+                "prefix {n}"
+            );
         }
         let mut invalid = data.clone();
         invalid[11..15].copy_from_slice(&i32::MAX.to_be_bytes());
-        assert!(decode(&invalid, false).is_err());
+        assert!(decode(&invalid, DecodeMode::Preview).is_err());
         assert_eq!(coordinate(100, 50, false).unwrap(), 2);
         assert_eq!(coordinate(100, 50, true).unwrap(), -2);
     }

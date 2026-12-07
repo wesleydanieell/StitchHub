@@ -35,6 +35,33 @@ pub(crate) struct Step {
     pub command: Command,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum DecodeMode {
+    Metadata,
+    Preview,
+    Simulation,
+}
+
+impl DecodeMode {
+    pub(crate) fn geometry(self) -> bool {
+        !matches!(self, Self::Metadata)
+    }
+
+    pub(crate) fn sequence(self) -> bool {
+        matches!(self, Self::Simulation)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct DesignMetadata {
+    pub width: u16,
+    pub height: u16,
+    pub stitches: usize,
+    pub colors: usize,
+    pub jumps: usize,
+    pub trims: usize,
+}
+
 #[derive(Debug)]
 pub struct Design {
     pub width: u16,
@@ -50,12 +77,25 @@ pub struct Design {
 
 impl Design {
     pub fn read(path: &Path) -> Result<Self> {
-        Self::read_mode(path, false)
+        Self::read_mode(path, DecodeMode::Preview)
     }
     pub(crate) fn read_simulation(path: &Path) -> Result<Self> {
-        Self::read_mode(path, true)
+        Self::read_mode(path, DecodeMode::Simulation)
     }
-    fn read_mode(path: &Path, record: bool) -> Result<Self> {
+    pub(crate) fn read_metadata(path: &Path) -> Result<DesignMetadata> {
+        Self::read_mode(path, DecodeMode::Metadata).map(|d| d.metadata())
+    }
+    pub(crate) fn metadata(&self) -> DesignMetadata {
+        DesignMetadata {
+            width: self.width,
+            height: self.height,
+            stitches: self.stitches,
+            colors: self.colors,
+            jumps: self.jumps,
+            trims: self.trims,
+        }
+    }
+    fn read_mode(path: &Path, mode: DecodeMode) -> Result<Self> {
         let mut data = Vec::new();
         std::fs::File::open(path)?
             .take(MAX_FILE + 1)
@@ -69,11 +109,11 @@ impl Design {
             .map(str::to_ascii_lowercase)
             .as_deref()
         {
-            Some("dst") => crate::dst::decode(&data, record),
-            Some("jef") => crate::jef::decode(&data, record),
-            Some("exp") => crate::exp::decode(&data, record),
-            Some("vp3") => crate::vp3::decode(&data, record),
-            _ => decode_mode(&data, record),
+            Some("dst") => crate::dst::decode(&data, mode),
+            Some("jef") => crate::jef::decode(&data, mode),
+            Some("exp") => crate::exp::decode(&data, mode),
+            Some("vp3") => crate::vp3::decode(&data, mode),
+            _ => decode_mode(&data, mode),
         }
     }
 
@@ -257,12 +297,12 @@ fn coordinate(data: &[u8], cursor: &mut usize) -> Result<(i32, u8)> {
 }
 
 pub(crate) fn decode(data: &[u8]) -> Result<Design> {
-    decode_mode(data, false)
+    decode_mode(data, DecodeMode::Preview)
 }
 pub(crate) fn decode_simulation(data: &[u8]) -> Result<Design> {
-    decode_mode(data, true)
+    decode_mode(data, DecodeMode::Simulation)
 }
-fn decode_mode(data: &[u8], record: bool) -> Result<Design> {
+fn decode_mode(data: &[u8], mode: DecodeMode) -> Result<Design> {
     let p = pec_block(data)?;
     let (width, height) = dimensions(data)?;
     let colors = if p[48] == 255 {
@@ -321,7 +361,7 @@ fn decode_mode(data: &[u8], record: bool) -> Result<Design> {
             if color >= colors {
                 return Err("PEC color changes exceed declared color table".into());
             }
-            if record {
+            if mode.sequence() {
                 design.sequence.push(Step {
                     x,
                     y,
@@ -350,13 +390,15 @@ fn decode_mode(data: &[u8], record: bool) -> Result<Design> {
             if design.stitches >= 1_000_000 {
                 return Err("Design exceeds stitch reader limit".into());
             }
-            if path.is_empty() {
-                path.push((x, y));
+            if mode.geometry() {
+                if path.is_empty() {
+                    path.push((x, y));
+                }
+                path.push((nx, ny));
             }
-            path.push((nx, ny));
             design.stitches += 1;
         }
-        if record {
+        if mode.sequence() {
             let command = if flags == 0 {
                 Command::Stitch
             } else if flags & 0x20 != 0 && flags & 0x10 == 0 {
@@ -489,6 +531,9 @@ mod tests {
         ]);
         assert!(decode(&data).unwrap().sequence.is_empty());
         let d = decode_simulation(&data).unwrap();
+        let metadata = decode_mode(&data, DecodeMode::Metadata).unwrap();
+        assert_eq!(metadata.metadata(), d.metadata());
+        assert!(metadata.paths.is_empty() && metadata.sequence.is_empty());
         let commands = d
             .sequence
             .iter()

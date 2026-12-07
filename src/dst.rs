@@ -2,7 +2,7 @@
 // Record layout cross-checked with EmbroidePy/pyembroidery DstReader (MIT).
 use crate::{
     design_builder::Builder,
-    pec::{Command, Design},
+    pec::{Command, DecodeMode, Design},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -38,7 +38,7 @@ fn thread_chart(header: &[u8]) -> Vec<Option<u32>> {
         .collect()
 }
 
-pub(crate) fn decode(data: &[u8], record: bool) -> Result<Design> {
+pub(crate) fn decode(data: &[u8], mode: DecodeMode) -> Result<Design> {
     let header = data.get(..512).ok_or("Truncated DST header")?;
     if !header.starts_with(b"LA:") {
         return Err("Invalid DST header".into());
@@ -51,7 +51,7 @@ pub(crate) fn decode(data: &[u8], record: bool) -> Result<Design> {
             .flatten()
             .unwrap_or(crate::design_builder::illustrative_color(block))
     };
-    let mut builder = Builder::new(rgb(0), record);
+    let mut builder = Builder::new(rgb(0), mode);
     for bytes in data[512..].as_chunks::<3>().0 {
         let c = bytes[2];
         if c & 3 != 3 {
@@ -103,7 +103,10 @@ mod tests {
             ],
             "TC:#123456,One,1\rTC:#abcdef,Two,2\r",
         );
-        let d = decode(&data, true).unwrap();
+        let d = decode(&data, DecodeMode::Simulation).unwrap();
+        let metadata = decode(&data, DecodeMode::Metadata).unwrap();
+        assert_eq!(metadata.metadata(), d.metadata());
+        assert!(metadata.paths.is_empty() && metadata.sequence.is_empty());
         assert_eq!(
             (
                 d.width,
@@ -131,16 +134,33 @@ mod tests {
         assert_eq!(d.paths[1].1, [(82, 0), (82, -1)]);
         assert!(d.svg().contains("#123456"));
         assert!(d.svg().contains("#abcdef"));
-        assert!(decode(&data, false).unwrap().sequence.is_empty());
+        assert!(
+            decode(&data, DecodeMode::Preview)
+                .unwrap()
+                .sequence
+                .is_empty()
+        );
     }
     #[test]
     fn invalid_streams_fail_and_missing_colors_are_illustrative() {
-        assert!(decode(&fixture(&[[1, 0, 3]], ""), false).is_err());
-        assert!(decode(&fixture(&[[0, 0, 0x43], [0, 0, 0xf3]], ""), false).is_err());
-        assert!(decode(&fixture(&[[0, 0, 0], [0, 0, 0xf3]], ""), false).is_err());
+        assert!(decode(&fixture(&[[1, 0, 3]], ""), DecodeMode::Preview).is_err());
+        assert!(
+            decode(
+                &fixture(&[[0, 0, 0x43], [0, 0, 0xf3]], ""),
+                DecodeMode::Preview
+            )
+            .is_err()
+        );
+        assert!(
+            decode(
+                &fixture(&[[0, 0, 0], [0, 0, 0xf3]], ""),
+                DecodeMode::Preview
+            )
+            .is_err()
+        );
         let d = decode(
             &fixture(&[[1, 0, 3], [0, 0, 0xf3]], "TC:invalid,a,b\r"),
-            false,
+            DecodeMode::Preview,
         )
         .unwrap();
         assert_eq!(d.custom_colors, 0);

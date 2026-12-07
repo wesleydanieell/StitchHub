@@ -2,7 +2,7 @@
 // Layout cross-checked with EmbroidePy/pyembroidery ExpReader (MIT).
 use crate::{
     design_builder::Builder,
-    pec::{Command, Design},
+    pec::{Command, DecodeMode, Design},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -10,8 +10,8 @@ fn delta([x, y]: [u8; 2]) -> (i32, i32) {
     (i32::from(x as i8), -i32::from(y as i8))
 }
 
-pub(crate) fn decode(mut data: &[u8], record: bool) -> Result<Design> {
-    let mut builder = Builder::new(crate::design_builder::illustrative_color(0), record);
+pub(crate) fn decode(mut data: &[u8], mode: DecodeMode) -> Result<Design> {
+    let mut builder = Builder::new(crate::design_builder::illustrative_color(0), mode);
     while !data.is_empty() {
         let (&[a, b], rest) = data
             .split_first_chunk::<2>()
@@ -57,13 +57,13 @@ mod tests {
 
     #[test]
     fn preserves_signed_geometry_and_explicit_trim() {
-        let d = decode(
-            &[
-                10, 20, 0x80, 4, 30, 0, 0x80, 0x80, 7, 0, 0x80, 1, 5, 246, 251, 10, 0x80, 2, 1, 255,
-            ],
-            true,
-        )
-        .unwrap();
+        let data = [
+            10, 20, 0x80, 4, 30, 0, 0x80, 0x80, 7, 0, 0x80, 1, 5, 246, 251, 10, 0x80, 2, 1, 255,
+        ];
+        let d = decode(&data, DecodeMode::Simulation).unwrap();
+        let metadata = decode(&data, DecodeMode::Metadata).unwrap();
+        assert_eq!(metadata.metadata(), d.metadata());
+        assert!(metadata.paths.is_empty() && metadata.sequence.is_empty());
         assert_eq!(
             (d.width, d.height, d.stitches, d.colors, d.jumps, d.trims),
             (45, 20, 3, 2, 2, 1)
@@ -94,9 +94,9 @@ mod tests {
             &[1, 2, 0x80, 4, 1][..],
             &[1, 2, 0x80, 3, 0, 0][..],
         ] {
-            assert!(decode(data, false).is_err());
+            assert!(decode(data, DecodeMode::Preview).is_err());
         }
-        let d = decode(&[1, 2], false).unwrap();
+        let d = decode(&[1, 2], DecodeMode::Preview).unwrap();
         assert!(d.sequence.is_empty());
         assert_eq!(d.stitches, 1);
     }
