@@ -793,8 +793,8 @@ impl Ui {
             card.add_css_class("design-card");
             card.set_size_request(if state.list { 300 } else { state.thumbnail + 8 }, -1);
             let size = if state.list { 56 } else { state.thumbnail };
-            if e.preview.is_some() {
-                card.append(&self.thumbnails.borrow_mut().add(i, e, size));
+            if e.has_preview {
+                card.append(&self.thumbnails.borrow_mut().add(e, size));
             } else {
                 let placeholder = gtk::Box::new(gtk::Orientation::Vertical, 6);
                 placeholder.set_size_request(size, size);
@@ -833,7 +833,7 @@ impl Ui {
                 )
             };
             meta.append(&label(&detail, "dim-label"));
-            if state.list && e.preview.is_some() {
+            if state.list && e.has_preview {
                 meta.append(&label(
                     &format!("{} pontos · {} cores", e.stitches, e.colors),
                     "dim-label",

@@ -15,7 +15,7 @@ pub struct Entry {
     pub height: u16,
     pub stitches: usize,
     pub colors: usize,
-    pub preview: Option<String>,
+    pub has_preview: bool,
     pub error: Option<String>,
     pub revision: Option<(i64, i64, i64)>,
 }
@@ -31,7 +31,7 @@ impl Entry {
                 height: 0,
                 stitches: 0,
                 colors: 0,
-                preview: None,
+                has_preview: false,
                 error: None,
             };
         }
@@ -43,7 +43,7 @@ impl Entry {
                 height: d.height,
                 stitches: d.stitches,
                 colors: d.colors,
-                preview: Some(d.svg()),
+                has_preview: true,
                 error: None,
             },
             Err(e) => Self {
@@ -53,7 +53,7 @@ impl Entry {
                 height: 0,
                 stitches: 0,
                 colors: 0,
-                preview: None,
+                has_preview: false,
                 error: Some(e.to_string()),
             },
         }
@@ -328,7 +328,7 @@ impl Library {
             _ => None,
         };
         let root = root.map(utf8).transpose()?;
-        let mut stmt=self.db.prepare("SELECT root,path,width,height,stitches,colors,preview,error,size,modified,nanos FROM designs WHERE (?1 IS NULL OR root=?1) AND (?2 IS NULL OR (substr(path,1,length(?2))=?2 AND instr(substr(path,length(?2)+1),'/')=0)) ORDER BY path")?;
+        let mut stmt=self.db.prepare("SELECT root,path,width,height,stitches,colors,width IS NOT NULL AND error IS NULL,error,size,modified,nanos FROM designs WHERE (?1 IS NULL OR root=?1) AND (?2 IS NULL OR (substr(path,1,length(?2))=?2 AND instr(substr(path,length(?2)+1),'/')=0)) ORDER BY path")?;
         let rows = stmt.query_map(params![root, prefix], |r| {
             Ok(Entry {
                 path: std::path::PathBuf::from(r.get::<_, String>(0)?).join(r.get::<_, String>(1)?),
@@ -336,7 +336,7 @@ impl Library {
                 height: r.get::<_, Option<u16>>(3)?.unwrap_or_default(),
                 stitches: r.get::<_, Option<u32>>(4)?.unwrap_or_default() as usize,
                 colors: r.get::<_, Option<u32>>(5)?.unwrap_or_default() as usize,
-                preview: r.get(6)?,
+                has_preview: r.get(6)?,
                 error: r.get(7)?,
                 revision: Some((r.get(8)?, r.get(9)?, r.get(10)?)),
             })
@@ -442,6 +442,18 @@ fn signature(m: &Metadata) -> (i64, i64, i64) {
     (m.len() as i64, m.mtime(), m.mtime_nsec())
 }
 
+// Thumbnail workers only decode the visible files. A stale revision must not
+// populate the cache under the catalog's older key.
+pub(crate) fn thumbnail_svg(path: &Path, revision: Option<(i64, i64, i64)>) -> Option<String> {
+    let before = fs::symlink_metadata(path).ok()?;
+    if !before.is_file() || revision.is_some_and(|r| r != signature(&before)) {
+        return None;
+    }
+    let design = Design::read(path).ok()?;
+    let after = fs::symlink_metadata(path).ok()?;
+    (after.is_file() && signature(&before) == signature(&after)).then(|| design.svg())
+}
+
 fn index(
     db: &Connection,
     root: &str,
@@ -468,9 +480,9 @@ fn index(
             scan.updated += 1;
         }
         Some(Ok(d)) => {
-            db.execute("INSERT INTO staged(root,path,size,modified,nanos,version,width,height,stitches,colors,jumps,trims,preview)
-                VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-                params![root,name,size,mtime,nanos,DECODER_VERSION,d.width,d.height,d.stitches as i64,d.colors as i64,d.jumps as i64,d.trims as i64,d.svg()])?;
+            db.execute("INSERT INTO staged(root,path,size,modified,nanos,version,width,height,stitches,colors,jumps,trims)
+                VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                params![root,name,size,mtime,nanos,DECODER_VERSION,d.width,d.height,d.stitches as i64,d.colors as i64,d.jumps as i64,d.trims as i64])?;
             scan.updated += 1;
         }
         Some(Err(e)) => {
@@ -526,7 +538,7 @@ mod tests {
             assert!(!supported(Path::new(path)));
         }
         let entry = Entry::read(PathBuf::from("design.pxf"));
-        assert!(entry.preview.is_none() && entry.error.is_none());
+        assert!(!entry.has_preview && entry.error.is_none());
     }
 
     #[test]
@@ -579,9 +591,23 @@ mod tests {
         assert!(lib.entries(None).unwrap().is_empty());
         lib.scan_registered(&path).unwrap();
         assert!(!lib.needs_scan(&path).unwrap());
+        let entry = lib.entries(None).unwrap().pop().unwrap();
+        assert!(entry.has_preview);
+        assert!(
+            lib.db
+                .query_row("SELECT preview IS NULL FROM designs", [], |r| r
+                    .get::<_, bool>(0))
+                .unwrap()
+        );
+        assert!(
+            thumbnail_svg(&entry.path, entry.revision)
+                .unwrap()
+                .contains("<svg")
+        );
         fs::write(folder.join("ignore.txt"), b"ignore").unwrap();
         assert!(!lib.needs_scan(&path).unwrap());
         fs::write(folder.join("sub/a.exp"), [10, 20, 5, 6, 3, 2]).unwrap();
+        assert!(thumbnail_svg(&entry.path, entry.revision).is_none());
         assert!(lib.needs_scan(&path).unwrap());
         lib.scan_registered(&path).unwrap();
         assert_eq!(lib.entries(None).unwrap()[0].stitches, 3);

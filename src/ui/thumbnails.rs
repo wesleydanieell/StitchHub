@@ -16,7 +16,6 @@ struct Key {
 }
 
 struct Slot {
-    entry: usize,
     picture: glib::WeakRef<gtk::Picture>,
     key: Key,
     wanted: bool,
@@ -135,10 +134,9 @@ impl Thumbnails {
         self.dirty = true;
     }
 
-    pub fn add(&mut self, entry: usize, e: &crate::library::Entry, size: i32) -> gtk::Picture {
+    pub fn add(&mut self, e: &crate::library::Entry, size: i32) -> gtk::Picture {
         let picture = super::picture(None, size);
         self.slots.push(Slot {
-            entry,
             picture: picture.downgrade(),
             key: Key {
                 path: e.path.clone(),
@@ -170,7 +168,6 @@ impl Thumbnails {
         self.viewport = Some(viewport);
         self.dirty = false;
         let height = viewport.3 as f32;
-        let state = ui.state.borrow();
         let mut jobs = Vec::new();
         for (index, slot) in self.slots.iter_mut().enumerate() {
             let Some(picture) = slot.picture.upgrade() else {
@@ -195,17 +192,10 @@ impl Thumbnails {
             if let Some(texture) = self.cache.get(&slot.key) {
                 picture.set_paintable(Some(&texture));
                 slot.loaded = true;
-            } else if !self.working
-                && jobs.len() < BATCH
-                && let Some(svg) = state
-                    .entries
-                    .get(slot.entry)
-                    .and_then(|e| e.preview.as_ref())
-            {
-                jobs.push((index, slot.key.size, svg.clone()));
+            } else if !self.working && jobs.len() < BATCH {
+                jobs.push((index, slot.key.clone()));
             }
         }
-        drop(state);
         if jobs.is_empty() {
             return;
         }
@@ -217,7 +207,11 @@ impl Thumbnails {
             move || {
                 Ok(jobs
                     .into_iter()
-                    .map(|(index, size, svg)| (index, rasterize(&svg, size)))
+                    .map(|(index, key)| {
+                        let pixels = crate::library::thumbnail_svg(&key.path, key.revision)
+                            .and_then(|svg| rasterize(&svg, key.size));
+                        (index, pixels)
+                    })
                     .collect::<Vec<_>>())
             },
             move |out| {

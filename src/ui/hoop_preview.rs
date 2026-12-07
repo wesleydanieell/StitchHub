@@ -1103,10 +1103,12 @@ impl Ui {
                     .filter_map(|&i| state.entries.get(i))
                     .map(|e| SelectionItem {
                         path: e.path.clone(),
-                        metadata: e
-                            .preview
-                            .as_ref()
-                            .map(|_| (e.width.into(), e.height.into(), e.stitches, e.colors)),
+                        metadata: e.has_preview.then_some((
+                            e.width.into(),
+                            e.height.into(),
+                            e.stitches,
+                            e.colors,
+                        )),
                         job: None,
                         planning: planning.clone(),
                         invalid: e.error.is_some(),
