@@ -3,7 +3,14 @@
 use super::{Ui, work};
 use adw::prelude::*;
 use gtk::{gdk, gdk_pixbuf, glib};
-use std::{collections::VecDeque, path::PathBuf};
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 const CACHE_CAPACITY: usize = 128;
 const BATCH: usize = 12;
@@ -22,6 +29,15 @@ struct Slot {
     loaded: bool,
     failed: bool,
     fade: Option<adw::TimedAnimation>,
+    cancelled: Option<Arc<AtomicBool>>,
+}
+
+impl Slot {
+    fn cancel(&self) {
+        if let Some(flag) = &self.cancelled {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 pub(super) struct Pixels {
@@ -200,6 +216,7 @@ impl Thumbnails {
     pub fn reset(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         for slot in &mut self.slots {
+            slot.cancel();
             if let Some(fade) = slot.fade.take() {
                 fade.skip();
             }
@@ -222,6 +239,7 @@ impl Thumbnails {
             loaded: false,
             failed: false,
             fade: None,
+            cancelled: None,
         });
         picture
     }
@@ -258,13 +276,20 @@ impl Thumbnails {
         let mut jobs = Vec::new();
         for (index, slot) in self.slots.iter_mut().enumerate() {
             let Some(picture) = slot.picture.upgrade() else {
+                slot.wanted = false;
+                slot.cancel();
                 continue;
             };
-            slot.wanted = picture.is_ancestor(&ui.grid)
-                && picture.compute_bounds(scroll).is_some_and(|b| {
+            let bounds = if picture.is_ancestor(&ui.grid) {
+                picture.compute_bounds(scroll).filter(|b| {
                     b.height() > 0. && b.y() + b.height() > -height * 0.5 && b.y() < height * 1.5
-                });
-            if !slot.wanted {
+                })
+            } else {
+                None
+            };
+            slot.wanted = bounds.is_some();
+            let Some(bounds) = bounds else {
+                slot.cancel();
                 if slot.loaded {
                     if let Some(fade) = slot.fade.take() {
                         fade.skip();
@@ -273,20 +298,34 @@ impl Thumbnails {
                     slot.loaded = false;
                 }
                 continue;
-            }
+            };
             if slot.loaded || slot.failed {
                 continue;
             }
             if let Some(texture) = self.cache.get(&slot.key) {
                 picture.set_paintable(Some(&texture));
                 slot.loaded = true;
-            } else if !self.working && jobs.len() < BATCH {
-                jobs.push((index, slot.key.clone()));
+            } else if !self.working {
+                // Prefer visible thumbnails to speculative work outside the viewport.
+                let visible = bounds.y() < height && bounds.y() + bounds.height() > 0.;
+                let distance = (bounds.y() + bounds.height() * 0.5 - height * 0.5).abs();
+                jobs.push((!visible, distance, index));
             }
         }
         if jobs.is_empty() {
             return;
         }
+        jobs.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        let jobs = jobs
+            .into_iter()
+            .take(BATCH)
+            .map(|(_, _, index)| {
+                let slot = &mut self.slots[index];
+                let cancelled = Arc::new(AtomicBool::new(false));
+                slot.cancelled = Some(cancelled.clone());
+                (index, slot.key.clone(), cancelled)
+            })
+            .collect::<Vec<_>>();
         self.working = true;
         let generation = self.generation;
         let manager = ui.thumbnails.clone();
@@ -295,10 +334,17 @@ impl Thumbnails {
             move || {
                 Ok(jobs
                     .into_iter()
-                    .map(|(index, key)| {
+                    .filter_map(|(index, key, cancelled)| {
+                        if cancelled.load(Ordering::Relaxed) {
+                            return None;
+                        }
                         let pixels = crate::library::thumbnail_design(&key.path, key.revision)
-                            .and_then(|design| rasterize_design(&design, key.size));
-                        (index, pixels)
+                            .and_then(|design| {
+                                (!cancelled.load(Ordering::Relaxed))
+                                    .then(|| rasterize_design(&design, key.size))
+                                    .flatten()
+                            });
+                        (!cancelled.load(Ordering::Relaxed)).then_some((index, pixels))
                     })
                     .collect::<Vec<_>>())
             },
@@ -314,6 +360,13 @@ impl Thumbnails {
                         let Some(slot) = manager.slots.get_mut(index) else {
                             continue;
                         };
+                        if slot
+                            .cancelled
+                            .as_ref()
+                            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+                        {
+                            continue;
+                        }
                         if let Some(pixels) = pixels {
                             let texture = pixels.texture();
                             let key = slot.key.clone();
@@ -330,6 +383,9 @@ impl Thumbnails {
                             slot.failed = true;
                         }
                     }
+                }
+                for slot in &mut manager.slots {
+                    slot.cancelled = None;
                 }
             },
         );
@@ -351,6 +407,29 @@ pub(super) fn start(ui: &Ui, scroll: &gtk::ScrolledWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resetting_thumbnails_cancels_pending_work() {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut manager = Thumbnails::default();
+        manager.slots.push(Slot {
+            picture: glib::WeakRef::new(),
+            key: Key {
+                path: "sample.pes".into(),
+                revision: None,
+                size: 124,
+            },
+            wanted: true,
+            loaded: false,
+            failed: false,
+            fade: None,
+            cancelled: Some(cancelled.clone()),
+        });
+        manager.reset();
+        assert!(cancelled.load(Ordering::Relaxed));
+        assert!(manager.slots.is_empty());
+        assert!(manager.dirty);
+    }
+
     #[test]
     fn direct_thumbnails_match_svg_layout_and_colors() {
         let design = crate::pec::Design {
