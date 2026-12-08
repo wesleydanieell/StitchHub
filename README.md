@@ -96,7 +96,9 @@ install -Dm644 data/icons/hicolor/scalable/apps/io.github.stitchhub.StitchHub.sv
 ```
 
 Ensure `~/.local/bin` is on your desktop session's PATH. StitchHub should
-then appear in the application launcher with its icon.
+then appear in the application launcher with its icon. If an existing icon
+cache prevents the new icon from appearing, refresh it with
+`gtk4-update-icon-cache -f -t ~/.local/share/icons/hicolor` (if available).
 
 ### Command-line tools
 
