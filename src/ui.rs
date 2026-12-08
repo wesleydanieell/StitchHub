@@ -183,6 +183,7 @@ struct Ui {
     search: gtk::SearchEntry,
     heading: gtk::Label,
     status: gtk::Label,
+    toasts: adw::ToastOverlay,
     machines: MachinePanel,
     inspector: hoop_preview::Inspector,
     inspector_toggle: gtk::ToggleButton,
@@ -1627,16 +1628,38 @@ impl Ui {
                         }
                         u.busy(false);
                         match r {
-                            Ok(report) => u.report(&format!(
-                                "{}: {} de {} matrizes recebidas",
-                                if report.stopped {
-                                    "Envio pausado"
-                                } else {
-                                    "Envio concluído"
-                                },
-                                report.completed,
-                                report.total
-                            )),
+                            Ok(report) => {
+                                let text = format!(
+                                    "{}: {} de {} matrizes recebidas",
+                                    if report.stopped {
+                                        "Envio pausado"
+                                    } else {
+                                        "Envio concluído"
+                                    },
+                                    report.completed,
+                                    report.total
+                                );
+                                u.report(&text);
+                                if !report.stopped
+                                    && report.total > 0
+                                    && report.completed == report.total
+                                {
+                                    let toast = adw::Toast::new(&text);
+                                    let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                                    let check = gtk::Image::from_icon_name("emblem-ok-symbolic");
+                                    check.add_css_class("success");
+                                    content.append(&check);
+                                    let message = if report.total == 1 {
+                                        "Matriz recebida com sucesso".to_string()
+                                    } else {
+                                        format!("{} matrizes recebidas com sucesso", report.total)
+                                    };
+                                    content.append(&label(&message, "heading"));
+                                    toast.set_custom_title(Some(&content));
+                                    toast.set_timeout(5);
+                                    u.toasts.add_toast(toast);
+                                }
+                            }
                             Err(e) => u.report(&e),
                         }
                     },
@@ -2117,7 +2140,9 @@ fn build(app: &adw::Application) {
     count.set_margin_end(12);
     footer.append(&count);
     root.append(&footer);
-    window.set_content(Some(&root));
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&root));
+    window.set_content(Some(&toasts));
     let start =
         glib::user_special_dir(glib::UserDirectory::Documents).unwrap_or_else(glib::home_dir);
     let ui = Ui {
@@ -2156,6 +2181,7 @@ fn build(app: &adw::Application) {
         search,
         heading,
         status,
+        toasts,
         machines,
         inspector,
         inspector_toggle: inspector_toggle.clone(),
