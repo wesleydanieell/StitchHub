@@ -1475,16 +1475,18 @@ impl Ui {
         }
         self.busy(true);
         self.report("Validando matrizes antes do envio…");
-        let ids = selection.clone();
         let u = self.clone();
         work(
-            move || result(Queue::open().and_then(|q| q.preflight(ids.as_deref()))),
+            move || result(Queue::open().and_then(|q| q.preflight(selection.as_deref()))),
             move |out| {
                 u.busy(false);
                 match out {
-                    Ok(count) => {
-                        u.report(&format!("{count} matriz(es) passaram na validação local"));
-                        u.confirm_validated_batch(selection, count);
+                    Ok(report) => {
+                        u.report(&format!(
+                            "{} matriz(es) passaram na validação local",
+                            report.ids.len()
+                        ));
+                        u.confirm_validated_batch(report);
                     }
                     Err(e) => {
                         u.report("Validação de transferência falhou");
@@ -1500,22 +1502,59 @@ impl Ui {
         );
     }
 
-    fn confirm_validated_batch(&self, selection: Option<Vec<i64>>, count: usize) {
-        let title = format!("Enviar {count} matriz(es)?");
-        let dialog = adw::AlertDialog::new(
-            Some(&title),
-            Some(
-                "Arquivos validados localmente e dimensões comparadas com as áreas cadastradas, quando disponíveis. A identidade, área atual e espaço livre serão verificados na máquina antes de cada envio. A execução para se uma entrega exigir revisão.",
-            ),
+    fn confirm_validated_batch(&self, report: queue::Preflight) {
+        let title = format!("Enviar {} matriz(es)?", report.ids.len());
+        let requires_rotation = !report.rotations.is_empty();
+        let mut body = String::from(
+            "Arquivos validados localmente e dimensões comparadas com as áreas cadastradas, quando disponíveis. A identidade, área atual e espaço livre serão verificados na máquina antes de cada envio. A execução para se uma entrega exigir revisão.",
         );
+        if requires_rotation {
+            body.push_str("\n\nAtenção: as seguintes matrizes só cabem se giradas em 90°. Os arquivos serão enviados sem alteração. Gire as matrizes na máquina e confira o bastidor antes de bordar:");
+            for warning in report.rotations.iter().take(6) {
+                body.push_str(&format!(
+                    "\n• {} ({:.1} × {:.1} mm; área {})",
+                    warning.name,
+                    warning.width as f64 / 10.,
+                    warning.height as f64 / 10.,
+                    warning.area.name()
+                ));
+            }
+            if report.rotations.len() > 6 {
+                body.push_str(&format!(
+                    "\n… e mais {} matriz(es).",
+                    report.rotations.len() - 6
+                ));
+            }
+        }
+        let dialog = adw::AlertDialog::new(Some(&title), Some(&body));
         dialog.add_response("cancel", "Cancelar");
-        dialog.add_response("send", "Enviar");
-        dialog.set_response_appearance("send", adw::ResponseAppearance::Suggested);
+        dialog.add_response(
+            "send",
+            if requires_rotation {
+                "Enviar mesmo assim"
+            } else {
+                "Enviar"
+            },
+        );
+        dialog.set_close_response("cancel");
+        if requires_rotation {
+            dialog.set_default_response(Some("cancel"));
+        }
+        dialog.set_response_appearance(
+            "send",
+            if requires_rotation {
+                adw::ResponseAppearance::Destructive
+            } else {
+                adw::ResponseAppearance::Suggested
+            },
+        );
         let ui = self.clone();
-        dialog.connect_response(Some("send"), move |_, _| ui.start_batch(selection.clone()));
+        dialog.connect_response(Some("send"), move |_, _| {
+            ui.start_batch(report.ids.clone(), report.rotations.clone());
+        });
         dialog.present(Some(&self.window));
     }
-    fn start_batch(&self, selection: Option<Vec<i64>>) {
+    fn start_batch(&self, selection: Vec<i64>, approved_rotations: Vec<queue::RotationWarning>) {
         if self.state.borrow().busy {
             return;
         }
@@ -1561,7 +1600,7 @@ impl Ui {
         work(
             move || {
                 result(Queue::open().and_then(|q| {
-                    q.run_batch(selection.as_deref(), &stop, |p| {
+                    q.run_batch(Some(&selection), &approved_rotations, &stop, |p| {
                         let _ = tx.send(p);
                     })
                 }))

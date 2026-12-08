@@ -197,7 +197,13 @@ impl Brother {
         parse_storage(data.diagnostic_body()?)
     }
 
-    pub fn send(&self, machine_id: &str, name: &str, pes: &[u8]) -> Result<Delivery> {
+    pub fn send(
+        &self,
+        machine_id: &str,
+        name: &str,
+        pes: &[u8],
+        allow_rotation: bool,
+    ) -> Result<Delivery> {
         let lock = session_lock()?;
         lock.lock()?;
         let (width, height) = checked_pes_dimensions(pes)?;
@@ -205,9 +211,7 @@ impl Brother {
         if info.machine_id.as_deref() != Some(machine_id) {
             return Err("Machine identity changed; verify the address before sending".into());
         }
-        if width > info.features.embwidth || height > info.features.embheight {
-            return Err("Design dimensions exceed the machine embroidery area".into());
-        }
+        check_transfer_area(width, height, &info.features, allow_rotation)?;
         let before = self.read_storage()?;
         let session = before
             .term_info
@@ -390,6 +394,25 @@ fn upload_body(session: u32, name: &str, pes: &[u8]) -> Result<Vec<u8>> {
     Ok(body)
 }
 
+fn check_transfer_area(
+    width: u32,
+    height: u32,
+    features: &Features,
+    allow_rotation: bool,
+) -> Result<()> {
+    use crate::hoops::{Fit, Hoop};
+    let area = Hoop {
+        width: features.embwidth,
+        height: features.embheight,
+    };
+    match area.fit(width, height) {
+        Fit::Fits => Ok(()),
+        Fit::Rotated if allow_rotation => Ok(()),
+        Fit::Rotated => Err("Design requires rotation; explicit confirmation is required".into()),
+        Fit::TooLarge => Err("Design dimensions exceed the machine embroidery area".into()),
+    }
+}
+
 pub(crate) fn checked_pes_dimensions(pes: &[u8]) -> Result<(u32, u32)> {
     pes_dimensions(pes)?;
     let design = crate::pec::decode(pes)?;
@@ -536,6 +559,20 @@ mod tests {
         assert!(pes_dimensions(&pes[..535]).is_err());
         pes[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(pes_dimensions(&pes).is_err());
+    }
+
+    #[test]
+    fn live_transfer_area_requires_rotation_consent() {
+        let features = Features {
+            embwidth: 1600,
+            embheight: 2600,
+            postsize: 1000,
+        };
+        assert!(check_transfer_area(1600, 2600, &features, false).is_ok());
+        assert!(check_transfer_area(2600, 1600, &features, false).is_err());
+        assert!(check_transfer_area(2600, 1600, &features, true).is_ok());
+        assert!(check_transfer_area(2601, 1600, &features, false).is_err());
+        assert!(check_transfer_area(2601, 1600, &features, true).is_err());
     }
 
     #[test]
