@@ -69,6 +69,13 @@ impl Builder {
                 .checked_add(dy)
                 .ok_or("Coordinate overflow")?,
         );
+        let (l, t, r, b) = self.bounds;
+        let bounds = (l.min(x), t.min(y), r.max(x), b.max(y));
+        if bounds.2.abs_diff(bounds.0) > u32::from(u16::MAX)
+            || bounds.3.abs_diff(bounds.1) > u32::from(u16::MAX)
+        {
+            return Err("Design movement exceeds reader dimension limit".into());
+        }
         if command == Command::Stitch {
             if self.design.stitches >= 1_000_000 {
                 return Err("Design exceeds stitch reader limit".into());
@@ -97,8 +104,7 @@ impl Builder {
             }
         }
         self.position = (x, y);
-        let (l, t, r, b) = self.bounds;
-        self.bounds = (l.min(x), t.min(y), r.max(x), b.max(y));
+        self.bounds = bounds;
         if self.mode.sequence() {
             self.design.sequence.push(Step {
                 x,
@@ -122,5 +128,20 @@ impl Builder {
             u16::try_from(b.abs_diff(t)).map_err(|_| "Design height exceeds reader limit")?;
         self.design.custom_colors = custom_colors.min(self.design.colors);
         Ok(self.design)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn excessive_movement_is_rejected_before_recording() {
+        let mut b = Builder::new(0, crate::pec::DecodeMode::Simulation);
+        b.push(Command::Jump, 65_535, 0, 0).unwrap();
+        assert!(b.push(Command::Stitch, 1, 0, 0).is_err());
+        assert_eq!(b.position(), (65_535, 0));
+        assert_eq!(b.design.sequence.len(), 1);
+        assert_eq!(b.design.stitches, 0);
     }
 }

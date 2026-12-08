@@ -115,6 +115,10 @@ impl Design {
         }
     }
     fn read_mode(path: &Path, mode: DecodeMode) -> Result<Self> {
+        // Pipes and devices are not embroidery documents and may block reads.
+        if !std::fs::metadata(path)?.is_file() {
+            return Err("Design source must be a regular file".into());
+        }
         let mut data = Vec::new();
         std::fs::File::open(path)?
             .take(MAX_FILE + 1)
@@ -446,6 +450,10 @@ fn decode_mode(data: &[u8], mode: DecodeMode) -> Result<Design> {
         top = top.min(y);
         right = right.max(x);
         bottom = bottom.max(y);
+        if right.abs_diff(left) > u32::from(u16::MAX) || bottom.abs_diff(top) > u32::from(u16::MAX)
+        {
+            return Err("PEC movement exceeds reader dimension limit".into());
+        }
     }
     if !ended {
         return Err("Missing PEC end command".into());
@@ -486,6 +494,67 @@ mod tests {
         data.extend(stream);
         data
     }
+    #[test]
+    fn mutated_and_truncated_documents_do_not_panic() {
+        let pec = fixture(&[1, 2, 0xfe, 0xb0, 1, 3, 4, 0xff]);
+        let pes = custom_fixture(b"#PES0060", 36, 24, false);
+        let mut dst = b"LA:Example".to_vec();
+        dst.resize(512, b' ');
+        dst.extend([1, 0, 3, 0, 0, 0xf3]);
+        let mut jef = vec![0; 124];
+        jef[..4].copy_from_slice(&124u32.to_le_bytes());
+        jef[24..28].copy_from_slice(&1u32.to_le_bytes());
+        jef[116..120].copy_from_slice(&10u32.to_le_bytes());
+        jef.extend([1, 2, 0x80, 0x10]);
+        let exp = vec![1, 2, 0x80, 4, 3, 4, 5, 6];
+        let vp3 = crate::vp3::tests::fixture();
+        type Reader = fn(&[u8], DecodeMode) -> Result<Design>;
+        let readers: [(Vec<u8>, Reader); 6] = [
+            (pec, decode_mode),
+            (pes, decode_mode),
+            (dst, crate::dst::decode),
+            (jef, crate::jef::decode),
+            (exp, crate::exp::decode),
+            (vp3, crate::vp3::decode),
+        ];
+        for (data, decode) in readers {
+            assert!(decode(&data, DecodeMode::Simulation).is_ok());
+            for length in 0..data.len() {
+                for mode in [
+                    DecodeMode::Metadata,
+                    DecodeMode::Preview,
+                    DecodeMode::Simulation,
+                ] {
+                    let _ = decode(&data[..length], mode);
+                }
+            }
+            for offset in 0..data.len() {
+                for value in [0, 0x80, 0xff] {
+                    let mut input = data.clone();
+                    input[offset] = value;
+                    for mode in [
+                        DecodeMode::Metadata,
+                        DecodeMode::Preview,
+                        DecodeMode::Simulation,
+                    ] {
+                        if let Ok(design) = decode(&input, mode) {
+                            assert!(design.stitches > 0);
+                            assert!(design.stitches <= 1_000_000);
+                            let _ = design.svg();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_non_regular_design_sources() {
+        let directory = std::env::temp_dir();
+        assert!(Design::read(&directory).is_err());
+        assert!(Design::read(Path::new("/dev/zero")).is_err());
+    }
+
     #[test]
     fn hoop_preview_preserves_scale_and_checks_real_stitch_bounds() {
         use crate::hoops::{BP1530L, Fit};

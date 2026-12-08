@@ -140,7 +140,7 @@ pub(crate) fn decode(data: &[u8], mode: DecodeMode) -> Result<Design> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     fn block(kind: u8, content: Vec<u8>) -> Vec<u8> {
         let mut b = vec![0, kind, 0];
@@ -161,7 +161,7 @@ mod tests {
         b.push(0);
         block(5, b)
     }
-    fn fixture() -> Vec<u8> {
+    pub(crate) fn fixture() -> Vec<u8> {
         let mut design = vec![0; 8 + 27 + 2 + 24 + 2];
         design.extend(2u16.to_be_bytes());
         design.extend(color(
