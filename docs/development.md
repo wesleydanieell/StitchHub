@@ -1206,3 +1206,26 @@ creation and rejection of a shared directory. No physical transfer or
 external network scan was performed. Public examples and historical
 fixtures are synthetic; avoid publishing logs, screenshots, database
 copies or machine identifiers. AI-assisted development.
+
+## Stability candidate validation
+
+The integrated candidate combines the lazy catalog and virtualized grid work,
+reader input hardening, single-window activation, the README refresh and Linux
+CI configuration. The reader regression cases exercise truncated and mutated
+PES/PEC, DST, JEF, EXP and VP3 inputs in metadata, preview and simulation modes.
+
+On CachyOS, 106 tests, Clippy with warnings denied, formatting, locked debug and
+release builds passed. An isolated GTK session verified reactivation without
+creating duplicate main windows. With a synthetic catalog of 3,000 PES files
+(16 distinct generated designs), the application opened the catalog, filtered
+to the last item, displayed its preview and properties, sought to command 500
+in the simulation, and restored the full catalog while preserving selection.
+
+One sequential debug-build CLI benchmark on that catalog compared the upstream
+baseline (with only the activation fix) to the candidate. Initial scans took
+2.48 s and 0.54 s, respectively; unchanged scans took 0.06 s and 0.05 s.
+Directory disk usage was 72 MiB and 664 KiB. These are local observations, not
+general performance guarantees. No physical-machine transfer was performed.
+GitHub-hosted CI and packaging have not yet been validated. A nonfatal GDK
+Vulkan swapchain warning was observed on this Wayland desktop.
+AI-assisted development.
