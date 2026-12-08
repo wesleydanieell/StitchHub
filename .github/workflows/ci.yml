@@ -2,7 +2,7 @@ name: Linux CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'test/**']
   pull_request:
   workflow_dispatch:
 
@@ -18,7 +18,7 @@ jobs:
       - name: Install native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libsqlite3-dev pkg-config curl iproute2
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libsqlite3-dev librsvg2-common pkg-config curl iproute2
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - name: Check formatting
