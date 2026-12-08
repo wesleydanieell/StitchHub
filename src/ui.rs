@@ -220,6 +220,17 @@ impl Ui {
     fn report(&self, text: &str) {
         self.status.set_text(text);
     }
+    fn transfer_toast(&self, message: &str, symbol: &str, class: &str, timeout: u32) {
+        let toast = adw::Toast::new(message);
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let indicator = gtk::Image::from_icon_name(symbol);
+        indicator.add_css_class(class);
+        content.append(&indicator);
+        content.append(&label(message, "heading"));
+        toast.set_custom_title(Some(&content));
+        toast.set_timeout(timeout);
+        self.toasts.add_toast(toast);
+    }
     fn navigate(&self, source: Source) {
         {
             let mut state = self.state.borrow_mut();
@@ -1644,23 +1655,32 @@ impl Ui {
                                     && report.total > 0
                                     && report.completed == report.total
                                 {
-                                    let toast = adw::Toast::new(&text);
-                                    let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-                                    let check = gtk::Image::from_icon_name("emblem-ok-symbolic");
-                                    check.add_css_class("success");
-                                    content.append(&check);
                                     let message = if report.total == 1 {
                                         "Matriz recebida com sucesso".to_string()
                                     } else {
                                         format!("{} matrizes recebidas com sucesso", report.total)
                                     };
-                                    content.append(&label(&message, "heading"));
-                                    toast.set_custom_title(Some(&content));
-                                    toast.set_timeout(5);
-                                    u.toasts.add_toast(toast);
+                                    u.transfer_toast(&message, "emblem-ok-symbolic", "success", 5);
                                 }
                             }
-                            Err(e) => u.report(&e),
+                            Err(e) => {
+                                u.report(&e);
+                                if u.state.borrow().blocked {
+                                    u.transfer_toast(
+                                        "Recebimento não confirmado. Confira a máquina.",
+                                        "dialog-warning-symbolic",
+                                        "warning",
+                                        8,
+                                    );
+                                } else {
+                                    u.transfer_toast(
+                                        "Envio não concluído. Confira a fila.",
+                                        "dialog-error-symbolic",
+                                        "error",
+                                        8,
+                                    );
+                                }
+                            }
                         }
                     },
                 );
