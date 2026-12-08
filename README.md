@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="data/icons/hicolor/scalable/apps/io.github.stitchhub.StitchHub.svg" alt="StitchHub application icon" width="112">
+</p>
+
 # StitchHub
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -76,6 +80,22 @@ cd StitchHub
 cargo build --release --locked
 ./target/release/stitchhub
 ```
+
+### Desktop integration (optional)
+
+After building the release executable, install the binary, launcher and icon
+for your user:
+
+```sh
+install -Dm755 target/release/stitchhub ~/.local/bin/stitchhub
+install -Dm644 data/io.github.stitchhub.StitchHub.desktop \
+  ~/.local/share/applications/io.github.stitchhub.StitchHub.desktop
+install -Dm644 data/icons/hicolor/scalable/apps/io.github.stitchhub.StitchHub.svg \
+  ~/.local/share/icons/hicolor/scalable/apps/io.github.stitchhub.StitchHub.svg
+```
+
+Ensure `~/.local/bin` is on your desktop session's PATH. StitchHub should
+then appear in the application launcher with its icon.
 
 ### Command-line tools
 
