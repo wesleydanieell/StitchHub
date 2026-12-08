@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>StitchHub</title>
+  <defs>
+    <linearGradient id="wood" x1="0" y1="0" x2="0.7" y2="1">
+      <stop stop-color="#F0BD7B"/>
+      <stop offset="1" stop-color="#CB8142"/>
+    </linearGradient>
+    <linearGradient id="fabric" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#FFF9E9"/>
+      <stop offset="1" stop-color="#E8DBC0"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#A2B4BD"/>
+      <stop offset=".5" stop-color="#F1F7FA"/>
+      <stop offset="1" stop-color="#738793"/>
+    </linearGradient>
+  </defs>
+  <!-- The wooden hoop and its clamp form the recognizable silhouette. -->
+  <ellipse cx="62" cy="116" rx="43" ry="5" fill="#242932" opacity=".14"/>
+  <rect x="51" y="8" width="9" height="19" rx="3" fill="#A66332"/>
+  <rect x="65" y="8" width="9" height="19" rx="3" fill="#A66332"/>
+  <rect x="48" y="11" width="29" height="7" rx="3.5" fill="#637784"/>
+  <rect x="49" y="11" width="25" height="5" rx="2.5" fill="#AABCC4"/>
+  <circle cx="62" cy="70" r="49" fill="#94552C"/>
+  <circle cx="62" cy="65" r="49" fill="url(#wood)" stroke="#A76A39" stroke-width="1.5"/>
+  <circle cx="62" cy="65" r="40" fill="url(#fabric)" stroke="#AA713F" stroke-width="2"/>
+  <path d="M27 47 A40 40 0 0 1 94 39" fill="none" stroke="#FFFDF4" stroke-width="2" stroke-linecap="round" opacity=".85"/>
+  <!-- A stitched S, not lettering or an imitation of another brand. -->
+  <path d="M79 43 C68 34 46 36 44 50 C42 64 80 64 80 78 C80 93 56 101 43 87"
+        fill="none" stroke="#175A63" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="10 5"/>
+  <path d="M79 42 C68 33 46 35 44 49 C42 63 80 63 80 77 C80 92 56 100 43 86"
+        fill="none" stroke="#479FA0" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="10 5"/>
+  <!-- Needle, sized to remain recognizable when reduced. -->
+  <g transform="rotate(32 101 40)">
+    <path d="M101 13 C104.4 13 106 16 106 20 L104 65 L101 80 L98 65 L96 20 C96 16 97.6 13 101 13Z"
+          fill="url(#metal)" stroke="#667984" stroke-width="1.3" stroke-linejoin="round"/>
+    <rect x="99" y="17" width="4" height="12" rx="2" fill="#364A56"/>
+    <path d="M101 32 V62" stroke="#FFFFFF" stroke-width="1.1" opacity=".85" stroke-linecap="round"/>
+  </g>
+</svg>

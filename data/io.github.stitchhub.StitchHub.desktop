@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=StitchHub
+Comment=Manage, preview and transfer embroidery designs
+Comment[pt_BR]=Organize, visualize e transfira matrizes de bordado
+Exec=stitchhub
+Icon=io.github.stitchhub.StitchHub
+Terminal=false
+StartupNotify=true
+Categories=Graphics;
+Keywords=Embroidery;PES;DST;Stitch;Brother;
