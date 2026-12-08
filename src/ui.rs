@@ -9,6 +9,7 @@ mod navigation;
 mod planning_settings;
 mod preferences;
 mod queue_drag;
+mod rotation_warning;
 mod rubberband;
 mod simulation;
 mod thumbnails;
@@ -1384,6 +1385,13 @@ impl Ui {
         });
     }
     fn queue_action(&self, task: impl FnOnce() -> Outcome<()> + Send + 'static) {
+        self.queue_action_with(task, |u, ()| u.report("Operação concluída"));
+    }
+    fn queue_action_with<T: Send + 'static>(
+        &self,
+        task: impl FnOnce() -> Outcome<T> + Send + 'static,
+        done: impl FnOnce(&Self, T) + 'static,
+    ) {
         if self.state.borrow().busy {
             return;
         }
@@ -1401,7 +1409,7 @@ impl Ui {
                     }
                     u.busy(false);
                     match out {
-                        Ok(()) => u.report("Operação concluída"),
+                        Ok(value) => done(&u, value),
                         Err(e) => {
                             u.report(&e);
                             let dialog =
@@ -1456,9 +1464,22 @@ impl Ui {
             self.report("Cadastre e selecione uma máquina de destino.");
             return;
         };
-        self.queue_action(move || {
-            result(Queue::open().and_then(|mut q| q.add_batch(device.host, &device.id, &paths)))
-        });
+        self.queue_action_with(
+            move || {
+                result(Queue::open().and_then(|mut q| q.add_batch(device.host, &device.id, &paths)))
+            },
+            |ui, rotations| {
+                ui.report("Matrizes adicionadas à fila");
+                if !rotations.is_empty() {
+                    let dialog = rotation_warning::dialog(&rotations, "Rotação necessária");
+                    dialog.add_response("close", "Entendi");
+                    dialog.set_response_appearance("close", adw::ResponseAppearance::Suggested);
+                    dialog.set_close_response("close");
+                    dialog.set_default_response(Some("close"));
+                    dialog.present(Some(&ui.window));
+                }
+            },
+        );
     }
     fn send(&self) {
         self.confirm_batch(None);
@@ -1505,28 +1526,14 @@ impl Ui {
     fn confirm_validated_batch(&self, report: queue::Preflight) {
         let title = format!("Enviar {} matriz(es)?", report.ids.len());
         let requires_rotation = !report.rotations.is_empty();
-        let mut body = String::from(
-            "Arquivos validados localmente e dimensões comparadas com as áreas cadastradas, quando disponíveis. A identidade, área atual e espaço livre serão verificados na máquina antes de cada envio. A execução para se uma entrega exigir revisão.",
-        );
-        if requires_rotation {
-            body.push_str("\n\nAtenção: as seguintes matrizes só cabem se giradas em 90°. Os arquivos serão enviados sem alteração. Gire as matrizes na máquina e confira o bastidor antes de bordar:");
-            for warning in report.rotations.iter().take(6) {
-                body.push_str(&format!(
-                    "\n• {} ({:.1} × {:.1} mm; área {})",
-                    warning.name,
-                    warning.width as f64 / 10.,
-                    warning.height as f64 / 10.,
-                    warning.area.name()
-                ));
-            }
-            if report.rotations.len() > 6 {
-                body.push_str(&format!(
-                    "\n… e mais {} matriz(es).",
-                    report.rotations.len() - 6
-                ));
-            }
-        }
-        let dialog = adw::AlertDialog::new(Some(&title), Some(&body));
+        let dialog = if requires_rotation {
+            rotation_warning::dialog(&report.rotations, &title)
+        } else {
+            adw::AlertDialog::new(
+                Some(&title),
+                Some("A máquina e o espaço disponível serão verificados antes do envio."),
+            )
+        };
         dialog.add_response("cancel", "Cancelar");
         dialog.add_response(
             "send",

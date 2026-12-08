@@ -200,7 +200,7 @@ impl Queue {
         host: Ipv4Addr,
         machine_id: &str,
         paths: &[std::path::PathBuf],
-    ) -> Result<()> {
+    ) -> Result<Vec<RotationWarning>> {
         let designs = paths
             .iter()
             .map(|p| read_pes(p))
@@ -214,17 +214,7 @@ impl Queue {
             .iter()
             .find(|d| d.id == machine_id)
             .ok_or("Machine is no longer registered")?;
-        for (name, pes) in &designs {
-            crate::brother::checked_pes_dimensions(pes)
-                .and_then(|(w, h)| check_area(w, h, Some(device)))
-                .map_err(|e| format!("{name}: {e}"))?;
-        }
-        let tx = self.db.transaction()?;
-        for (name, pes) in designs {
-            insert(&tx, &host.to_string(), machine_id, &name, &pes)?;
-        }
-        tx.commit()?;
-        Ok(())
+        insert_batch(&mut self.db, host, device, designs)
     }
 
     pub fn remove_many(&mut self, ids: &[i64]) -> Result<()> {
@@ -431,6 +421,37 @@ fn check_area(width: u32, height: u32, device: Option<&crate::devices::Device>) 
         .into());
     }
     Ok(fit)
+}
+
+fn insert_batch(
+    db: &mut Connection,
+    host: Ipv4Addr,
+    device: &crate::devices::Device,
+    designs: Vec<(String, Vec<u8>)>,
+) -> Result<Vec<RotationWarning>> {
+    let tx = db.transaction()?;
+    let mut rotations = Vec::new();
+    for (name, pes) in designs {
+        let (width, height) = crate::brother::checked_pes_dimensions(&pes)
+            .map_err(|e| format!("{name}: {e}"))?;
+        let fit = check_area(width, height, Some(device)).map_err(|e| format!("{name}: {e}"))?;
+        let id = insert(&tx, &host.to_string(), &device.id, &name, &pes)?;
+        if fit == Fit::Rotated {
+            rotations.push(RotationWarning {
+                id,
+                machine_id: device.id.clone(),
+                name,
+                width,
+                height,
+                area: Hoop {
+                    width: device.width,
+                    height: device.height,
+                },
+            });
+        }
+    }
+    tx.commit()?;
+    Ok(rotations)
 }
 
 fn preflight(
@@ -868,7 +889,7 @@ mod tests {
             data.extend([1, 2, 0xff]);
             data
         }
-        let db = database();
+        let mut db = database();
         let mut device = crate::devices::Device {
             id: "machine".into(),
             name: "test".into(),
@@ -879,8 +900,39 @@ mod tests {
             model: 56,
             timing: None,
         };
-        let normal = insert(&db, "host", "machine", "normal.pes", &pes(1000, 2000)).unwrap();
-        let rotated = insert(&db, "host", "machine", "rotated.pes", &pes(2200, 1500)).unwrap();
+        let warnings = insert_batch(
+            &mut db,
+            device.host,
+            &device,
+            vec![
+                ("normal.pes".into(), pes(1000, 2000)),
+                ("rotated.pes".into(), pes(2200, 1500)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 1);
+        let rotated = warnings[0].id;
+        let normal: i64 = db
+            .query_row("SELECT id FROM jobs WHERE name='normal.pes'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(
+            insert_batch(
+                &mut db,
+                device.host,
+                &device,
+                vec![
+                    ("rollback.pes".into(), pes(1000, 2000)),
+                    ("too-large.pes".into(), pes(2601, 1600)),
+                ],
+            )
+            .is_err()
+        );
+        let count: i64 = db
+            .query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
         let oversized = insert(&db, "host", "machine", "oversized.pes", &pes(2601, 1600)).unwrap();
         let devices = std::slice::from_ref(&device);
         let direct = preflight(&db, Some(&[normal]), devices).unwrap();
@@ -888,7 +940,7 @@ mod tests {
         assert!(direct.require_rotation_confirmation(&[]).is_ok());
         let report = preflight(&db, Some(&[normal, rotated]), devices).unwrap();
         assert_eq!(report.ids, [normal, rotated]);
-        assert_eq!(report.rotations.len(), 1);
+        assert_eq!(report.rotations, warnings);
         assert_eq!(report.rotations[0].id, rotated);
         assert_eq!(report.rotations[0].width, 2200);
         assert!(report.require_rotation_confirmation(&[]).is_err());
