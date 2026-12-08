@@ -22,7 +22,12 @@ fn orientation(warning: &RotationWarning, rotated: bool) -> gtk::Box {
             cr.rectangle((f64::from(w) - rw) / 2., (f64::from(h) - rh) / 2., rw, rh);
         };
         #[allow(deprecated)]
-        let color = |name, fallback| widget.style_context().lookup_color(name).unwrap_or(fallback);
+        let color = |name, fallback| {
+            widget
+                .style_context()
+                .lookup_color(name)
+                .unwrap_or(fallback)
+        };
         let outline = color("window_fg_color", gdk::RGBA::new(0.5, 0.5, 0.5, 1.));
         let design = if rotated {
             color("success_color", gdk::RGBA::new(0.18, 0.65, 0.36, 1.))
@@ -90,11 +95,17 @@ pub(super) fn dialog(warnings: &[RotationWarning], title: &str) -> adw::AlertDia
     visual.append(&arrow);
     visual.append(&orientation(first, true));
     content.append(&visual);
-    let area = label(&format!("Área da máquina: {}", first.area.name()), "dim-label");
+    let area = label(
+        &format!("Área da máquina: {}", first.area.name()),
+        "dim-label",
+    );
     area.set_xalign(0.5);
     content.append(&area);
     if warnings.len() > 1 {
-        let more = label(&format!("Mais {} matriz(es)", warnings.len() - 1), "heading");
+        let more = label(
+            &format!("Mais {} matriz(es)", warnings.len() - 1),
+            "heading",
+        );
         content.append(&more);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
         for warning in warnings.iter().skip(1).take(6) {

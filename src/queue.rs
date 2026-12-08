@@ -432,8 +432,8 @@ fn insert_batch(
     let tx = db.transaction()?;
     let mut rotations = Vec::new();
     for (name, pes) in designs {
-        let (width, height) = crate::brother::checked_pes_dimensions(&pes)
-            .map_err(|e| format!("{name}: {e}"))?;
+        let (width, height) =
+            crate::brother::checked_pes_dimensions(&pes).map_err(|e| format!("{name}: {e}"))?;
         let fit = check_area(width, height, Some(device)).map_err(|e| format!("{name}: {e}"))?;
         let id = insert(&tx, &host.to_string(), &device.id, &name, &pes)?;
         if fit == Fit::Rotated {
