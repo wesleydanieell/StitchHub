@@ -1,0 +1,31 @@
+name: Linux CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libsqlite3-dev pkg-config curl iproute2
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Check formatting
+        run: cargo +stable fmt --check
+      - name: Run tests
+        run: cargo +stable test --locked
+      - name: Run Clippy
+        run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - name: Build
+        run: cargo +stable build --locked
