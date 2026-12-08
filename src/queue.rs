@@ -1,4 +1,5 @@
 use crate::brother::{Brother, Delivery, read_pes};
+use crate::hoops::{Fit, Hoop};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::fs::{File, OpenOptions};
 use std::net::Ipv4Addr;
@@ -129,12 +130,42 @@ pub struct BatchResult {
     pub stopped: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RotationWarning {
+    id: i64,
+    machine_id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub area: Hoop,
+}
+
+#[derive(Debug)]
+pub struct Preflight {
+    pub ids: Vec<i64>,
+    pub rotations: Vec<RotationWarning>,
+}
+
+impl Preflight {
+    fn require_rotation_confirmation(&self, approved: &[RotationWarning]) -> Result<()> {
+        if let Some(warning) = self.rotations.iter().find(|r| !approved.contains(r)) {
+            return Err(format!(
+                "{} requer rotação. Confirme o envio na interface antes de continuar.",
+                warning.name
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+
 pub struct Queue {
     db: Connection,
     _lock: File,
 }
 
 struct Job {
+    id: i64,
     host: String,
     machine_id: String,
     name: String,
@@ -169,7 +200,7 @@ impl Queue {
         host: Ipv4Addr,
         machine_id: &str,
         paths: &[std::path::PathBuf],
-    ) -> Result<()> {
+    ) -> Result<Vec<RotationWarning>> {
         let designs = paths
             .iter()
             .map(|p| read_pes(p))
@@ -183,17 +214,7 @@ impl Queue {
             .iter()
             .find(|d| d.id == machine_id)
             .ok_or("Machine is no longer registered")?;
-        for (name, pes) in &designs {
-            crate::brother::checked_pes_dimensions(pes)
-                .and_then(|(w, h)| check_area(w, h, Some(device)))
-                .map_err(|e| format!("{name}: {e}"))?;
-        }
-        let tx = self.db.transaction()?;
-        for (name, pes) in designs {
-            insert(&tx, &host.to_string(), machine_id, &name, &pes)?;
-        }
-        tx.commit()?;
-        Ok(())
+        insert_batch(&mut self.db, host, device, designs)
     }
 
     pub fn remove_many(&mut self, ids: &[i64]) -> Result<()> {
@@ -311,7 +332,7 @@ impl Queue {
         ensure_clear(&self.db)
     }
 
-    pub fn preflight(&self, selection: Option<&[i64]>) -> Result<usize> {
+    pub fn preflight(&self, selection: Option<&[i64]>) -> Result<Preflight> {
         ensure_clear(&self.db)?;
         let devices = crate::devices::list()?;
         preflight(&self.db, selection, &devices)
@@ -319,23 +340,31 @@ impl Queue {
 
     pub fn run(&self, only: Option<i64>) -> Result<()> {
         let ids = only.map(|id| vec![id]);
-        self.run_batch(ids.as_deref(), &AtomicBool::new(false), |_| {})?;
+        self.run_batch(ids.as_deref(), &[], &AtomicBool::new(false), |_| {})?;
         Ok(())
     }
 
     pub fn run_batch(
         &self,
         selection: Option<&[i64]>,
+        approved_rotations: &[RotationWarning],
         stop: &AtomicBool,
         progress: impl FnMut(Progress),
     ) -> Result<BatchResult> {
         // Refresh only pending jobs, retaining identity and historical destinations.
         let devices = crate::devices::list()?;
         ensure_clear(&self.db)?;
-        preflight(&self.db, selection, &devices)?;
+        let checked = preflight(&self.db, selection, &devices)?;
+        checked.require_rotation_confirmation(approved_rotations)?;
         refresh_pending_addresses(&self.db, devices.iter().map(|d| (d.id.as_str(), d.host)))?;
-        run_batch(&self.db, selection, stop, progress, |job| {
-            Brother::new(job.host.parse()?)?.send(&job.machine_id, &job.name, &job.pes)
+        run_batch(&self.db, Some(&checked.ids), stop, progress, |job| {
+            let allow_rotation = checked.rotations.iter().any(|r| r.id == job.id);
+            Brother::new(job.host.parse()?)?.send(
+                &job.machine_id,
+                &job.name,
+                &job.pes,
+                allow_rotation,
+            )
         })
     }
 
@@ -372,52 +401,106 @@ fn initialize(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn check_area(width: u32, height: u32, device: Option<&crate::devices::Device>) -> Result<()> {
-    if let Some(d) = device
-        && d.width > 0
-        && d.height > 0
-        && (width > d.width || height > d.height)
-    {
+fn check_area(width: u32, height: u32, device: Option<&crate::devices::Device>) -> Result<Fit> {
+    let Some(d) = device.filter(|d| d.width > 0 && d.height > 0) else {
+        return Ok(Fit::Fits);
+    };
+    let area = Hoop {
+        width: d.width,
+        height: d.height,
+    };
+    let fit = area.fit(width, height);
+    if fit == Fit::TooLarge {
         return Err(format!(
-            "Matriz {:.1} × {:.1} mm excede a área {:.1} × {:.1} mm de {}",
+            "Matriz {:.1} × {:.1} mm excede a área {} de {}",
             width as f64 / 10.,
             height as f64 / 10.,
-            d.width as f64 / 10.,
-            d.height as f64 / 10.,
+            area.name(),
             d.name
         )
         .into());
     }
-    Ok(())
+    Ok(fit)
+}
+
+fn insert_batch(
+    db: &mut Connection,
+    host: Ipv4Addr,
+    device: &crate::devices::Device,
+    designs: Vec<(String, Vec<u8>)>,
+) -> Result<Vec<RotationWarning>> {
+    let tx = db.transaction()?;
+    let mut rotations = Vec::new();
+    for (name, pes) in designs {
+        let (width, height) =
+            crate::brother::checked_pes_dimensions(&pes).map_err(|e| format!("{name}: {e}"))?;
+        let fit = check_area(width, height, Some(device)).map_err(|e| format!("{name}: {e}"))?;
+        let id = insert(&tx, &host.to_string(), &device.id, &name, &pes)?;
+        if fit == Fit::Rotated {
+            rotations.push(RotationWarning {
+                id,
+                machine_id: device.id.clone(),
+                name,
+                width,
+                height,
+                area: Hoop {
+                    width: device.width,
+                    height: device.height,
+                },
+            });
+        }
+    }
+    tx.commit()?;
+    Ok(rotations)
 }
 
 fn preflight(
     db: &Connection,
     selection: Option<&[i64]>,
     devices: &[crate::devices::Device],
-) -> Result<usize> {
+) -> Result<Preflight> {
     let mut stmt = db.prepare(
         "SELECT id,name,machine_id,pes FROM jobs WHERE state='pending' ORDER BY position,id",
     )?;
     let mut rows = stmt.query([])?;
-    let mut found = 0usize;
+    let mut report = Preflight {
+        ids: Vec::new(),
+        rotations: Vec::new(),
+    };
     let mut errors = Vec::new();
     while let Some(row) = rows.next()? {
         let id: i64 = row.get(0)?;
         if selection.is_some_and(|ids| !ids.contains(&id)) {
             continue;
         }
-        found += 1;
+        report.ids.push(id);
         let name: String = row.get(1)?;
         let machine: String = row.get(2)?;
         let payload: Vec<u8> = row.get(3)?;
+        let device = devices.iter().find(|d| d.id == machine);
         let checked = crate::brother::checked_pes_dimensions(&payload)
-            .and_then(|(w, h)| check_area(w, h, devices.iter().find(|d| d.id == machine)));
-        if let Err(e) = checked {
-            errors.push(format!("{name}: {e}"));
+            .and_then(|(w, h)| Ok((w, h, check_area(w, h, device)?)));
+        match checked {
+            Ok((width, height, Fit::Rotated)) => {
+                if let Some(d) = device {
+                    report.rotations.push(RotationWarning {
+                        id,
+                        machine_id: machine,
+                        name,
+                        width,
+                        height,
+                        area: Hoop {
+                            width: d.width,
+                            height: d.height,
+                        },
+                    });
+                }
+            }
+            Ok(_) => {}
+            Err(e) => errors.push(format!("{name}: {e}")),
         }
     }
-    if found == 0 || selection.is_some_and(|ids| ids.len() != found) {
+    if report.ids.is_empty() || selection.is_some_and(|ids| ids.len() != report.ids.len()) {
         return Err("Selecione apenas matrizes pendentes.".into());
     }
     if !errors.is_empty() {
@@ -429,7 +512,7 @@ fn preflight(
         )
         .into());
     }
-    Ok(found)
+    Ok(report)
 }
 
 fn refresh_pending_addresses<'a>(
@@ -558,6 +641,7 @@ fn run_one(db: &Connection, id: i64, send: impl FnOnce(&Job) -> Result<Delivery>
             [id],
             |row| {
                 Ok(Job {
+                    id,
                     host: row.get(0)?,
                     machine_id: row.get(1)?,
                     name: row.get(2)?,
@@ -774,7 +858,7 @@ mod tests {
     }
 
     #[test]
-    fn preflight_uses_actual_destination_area_without_implicit_rotation() {
+    fn preflight_classifies_actual_destination_area() {
         let d = crate::devices::Device {
             id: "a".into(),
             name: "test".into(),
@@ -785,9 +869,95 @@ mod tests {
             model: 56,
             timing: None,
         };
-        assert!(check_area(1600, 2600, Some(&d)).is_ok());
-        assert!(check_area(2600, 1600, Some(&d)).is_err());
-        assert!(check_area(1601, 1000, Some(&d)).is_err());
+        assert_eq!(check_area(1600, 2600, Some(&d)).unwrap(), Fit::Fits);
+        assert_eq!(check_area(2600, 1600, Some(&d)).unwrap(), Fit::Rotated);
+        assert!(check_area(2601, 1600, Some(&d)).is_err());
+    }
+
+    #[test]
+    fn rotated_jobs_require_confirmation_for_the_checked_destination() {
+        fn pes(width: u16, height: u16) -> Vec<u8> {
+            let mut data = b"#PES0001".to_vec();
+            data.extend(12u32.to_le_bytes());
+            let mut pec = vec![0; 528];
+            pec[..3].copy_from_slice(b"LA:");
+            pec[49] = 5;
+            pec[514..517].copy_from_slice(&19u32.to_le_bytes()[..3]);
+            pec[520..522].copy_from_slice(&width.to_le_bytes());
+            pec[522..524].copy_from_slice(&height.to_le_bytes());
+            data.extend(pec);
+            data.extend([1, 2, 0xff]);
+            data
+        }
+        let mut db = database();
+        let mut device = crate::devices::Device {
+            id: "machine".into(),
+            name: "test".into(),
+            host: "10.42.1.10".parse().unwrap(),
+            firmware: "".into(),
+            width: 1600,
+            height: 2600,
+            model: 56,
+            timing: None,
+        };
+        let warnings = insert_batch(
+            &mut db,
+            device.host,
+            &device,
+            vec![
+                ("normal.pes".into(), pes(1000, 2000)),
+                ("rotated.pes".into(), pes(2200, 1500)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 1);
+        let rotated = warnings[0].id;
+        let normal: i64 = db
+            .query_row("SELECT id FROM jobs WHERE name='normal.pes'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(
+            insert_batch(
+                &mut db,
+                device.host,
+                &device,
+                vec![
+                    ("rollback.pes".into(), pes(1000, 2000)),
+                    ("too-large.pes".into(), pes(2601, 1600)),
+                ],
+            )
+            .is_err()
+        );
+        let count: i64 = db
+            .query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+        let oversized = insert(&db, "host", "machine", "oversized.pes", &pes(2601, 1600)).unwrap();
+        let devices = std::slice::from_ref(&device);
+        let direct = preflight(&db, Some(&[normal]), devices).unwrap();
+        assert!(direct.rotations.is_empty());
+        assert!(direct.require_rotation_confirmation(&[]).is_ok());
+        let report = preflight(&db, Some(&[normal, rotated]), devices).unwrap();
+        assert_eq!(report.ids, [normal, rotated]);
+        assert_eq!(report.rotations, warnings);
+        assert_eq!(report.rotations[0].id, rotated);
+        assert_eq!(report.rotations[0].width, 2200);
+        assert!(report.require_rotation_confirmation(&[]).is_err());
+        assert!(
+            report
+                .require_rotation_confirmation(&report.rotations)
+                .is_ok()
+        );
+        assert!(preflight(&db, Some(&[oversized]), devices).is_err());
+        device.width = 1550;
+        let changed = preflight(&db, Some(&[rotated]), &[device]).unwrap();
+        assert!(
+            changed
+                .require_rotation_confirmation(&report.rotations)
+                .is_err()
+        );
+        assert_eq!(state(&db, rotated), "pending");
     }
 
     #[test]

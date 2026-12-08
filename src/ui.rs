@@ -9,6 +9,7 @@ mod navigation;
 mod planning_settings;
 mod preferences;
 mod queue_drag;
+mod rotation_warning;
 mod rubberband;
 mod simulation;
 mod thumbnails;
@@ -182,6 +183,7 @@ struct Ui {
     search: gtk::SearchEntry,
     heading: gtk::Label,
     status: gtk::Label,
+    toasts: adw::ToastOverlay,
     machines: MachinePanel,
     inspector: hoop_preview::Inspector,
     inspector_toggle: gtk::ToggleButton,
@@ -217,6 +219,17 @@ struct Ui {
 impl Ui {
     fn report(&self, text: &str) {
         self.status.set_text(text);
+    }
+    fn transfer_toast(&self, message: &str, symbol: &str, class: &str, timeout: u32) {
+        let toast = adw::Toast::new(message);
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let indicator = gtk::Image::from_icon_name(symbol);
+        indicator.add_css_class(class);
+        content.append(&indicator);
+        content.append(&label(message, "heading"));
+        toast.set_custom_title(Some(&content));
+        toast.set_timeout(timeout);
+        self.toasts.add_toast(toast);
     }
     fn navigate(&self, source: Source) {
         {
@@ -1384,6 +1397,13 @@ impl Ui {
         });
     }
     fn queue_action(&self, task: impl FnOnce() -> Outcome<()> + Send + 'static) {
+        self.queue_action_with(task, |u, ()| u.report("Operação concluída"));
+    }
+    fn queue_action_with<T: Send + 'static>(
+        &self,
+        task: impl FnOnce() -> Outcome<T> + Send + 'static,
+        done: impl FnOnce(&Self, T) + 'static,
+    ) {
         if self.state.borrow().busy {
             return;
         }
@@ -1401,7 +1421,7 @@ impl Ui {
                     }
                     u.busy(false);
                     match out {
-                        Ok(()) => u.report("Operação concluída"),
+                        Ok(value) => done(&u, value),
                         Err(e) => {
                             u.report(&e);
                             let dialog =
@@ -1456,9 +1476,22 @@ impl Ui {
             self.report("Cadastre e selecione uma máquina de destino.");
             return;
         };
-        self.queue_action(move || {
-            result(Queue::open().and_then(|mut q| q.add_batch(device.host, &device.id, &paths)))
-        });
+        self.queue_action_with(
+            move || {
+                result(Queue::open().and_then(|mut q| q.add_batch(device.host, &device.id, &paths)))
+            },
+            |ui, rotations| {
+                ui.report("Matrizes adicionadas à fila");
+                if !rotations.is_empty() {
+                    let dialog = rotation_warning::dialog(&rotations, "Rotação necessária");
+                    dialog.add_response("close", "Entendi");
+                    dialog.set_response_appearance("close", adw::ResponseAppearance::Suggested);
+                    dialog.set_close_response("close");
+                    dialog.set_default_response(Some("close"));
+                    dialog.present(Some(&ui.window));
+                }
+            },
+        );
     }
     fn send(&self) {
         self.confirm_batch(None);
@@ -1475,16 +1508,18 @@ impl Ui {
         }
         self.busy(true);
         self.report("Validando matrizes antes do envio…");
-        let ids = selection.clone();
         let u = self.clone();
         work(
-            move || result(Queue::open().and_then(|q| q.preflight(ids.as_deref()))),
+            move || result(Queue::open().and_then(|q| q.preflight(selection.as_deref()))),
             move |out| {
                 u.busy(false);
                 match out {
-                    Ok(count) => {
-                        u.report(&format!("{count} matriz(es) passaram na validação local"));
-                        u.confirm_validated_batch(selection, count);
+                    Ok(report) => {
+                        u.report(&format!(
+                            "{} matriz(es) passaram na validação local",
+                            report.ids.len()
+                        ));
+                        u.confirm_validated_batch(report);
                     }
                     Err(e) => {
                         u.report("Validação de transferência falhou");
@@ -1500,22 +1535,45 @@ impl Ui {
         );
     }
 
-    fn confirm_validated_batch(&self, selection: Option<Vec<i64>>, count: usize) {
-        let title = format!("Enviar {count} matriz(es)?");
-        let dialog = adw::AlertDialog::new(
-            Some(&title),
-            Some(
-                "Arquivos validados localmente e dimensões comparadas com as áreas cadastradas, quando disponíveis. A identidade, área atual e espaço livre serão verificados na máquina antes de cada envio. A execução para se uma entrega exigir revisão.",
-            ),
-        );
+    fn confirm_validated_batch(&self, report: queue::Preflight) {
+        let title = format!("Enviar {} matriz(es)?", report.ids.len());
+        let requires_rotation = !report.rotations.is_empty();
+        let dialog = if requires_rotation {
+            rotation_warning::dialog(&report.rotations, &title)
+        } else {
+            adw::AlertDialog::new(
+                Some(&title),
+                Some("A máquina e o espaço disponível serão verificados antes do envio."),
+            )
+        };
         dialog.add_response("cancel", "Cancelar");
-        dialog.add_response("send", "Enviar");
-        dialog.set_response_appearance("send", adw::ResponseAppearance::Suggested);
+        dialog.add_response(
+            "send",
+            if requires_rotation {
+                "Enviar mesmo assim"
+            } else {
+                "Enviar"
+            },
+        );
+        dialog.set_close_response("cancel");
+        if requires_rotation {
+            dialog.set_default_response(Some("cancel"));
+        }
+        dialog.set_response_appearance(
+            "send",
+            if requires_rotation {
+                adw::ResponseAppearance::Destructive
+            } else {
+                adw::ResponseAppearance::Suggested
+            },
+        );
         let ui = self.clone();
-        dialog.connect_response(Some("send"), move |_, _| ui.start_batch(selection.clone()));
+        dialog.connect_response(Some("send"), move |_, _| {
+            ui.start_batch(report.ids.clone(), report.rotations.clone());
+        });
         dialog.present(Some(&self.window));
     }
-    fn start_batch(&self, selection: Option<Vec<i64>>) {
+    fn start_batch(&self, selection: Vec<i64>, approved_rotations: Vec<queue::RotationWarning>) {
         if self.state.borrow().busy {
             return;
         }
@@ -1561,7 +1619,7 @@ impl Ui {
         work(
             move || {
                 result(Queue::open().and_then(|q| {
-                    q.run_batch(selection.as_deref(), &stop, |p| {
+                    q.run_batch(Some(&selection), &approved_rotations, &stop, |p| {
                         let _ = tx.send(p);
                     })
                 }))
@@ -1581,17 +1639,48 @@ impl Ui {
                         }
                         u.busy(false);
                         match r {
-                            Ok(report) => u.report(&format!(
-                                "{}: {} de {} matrizes recebidas",
-                                if report.stopped {
-                                    "Envio pausado"
+                            Ok(report) => {
+                                let text = format!(
+                                    "{}: {} de {} matrizes recebidas",
+                                    if report.stopped {
+                                        "Envio pausado"
+                                    } else {
+                                        "Envio concluído"
+                                    },
+                                    report.completed,
+                                    report.total
+                                );
+                                u.report(&text);
+                                if !report.stopped
+                                    && report.total > 0
+                                    && report.completed == report.total
+                                {
+                                    let message = if report.total == 1 {
+                                        "Matriz recebida com sucesso".to_string()
+                                    } else {
+                                        format!("{} matrizes recebidas com sucesso", report.total)
+                                    };
+                                    u.transfer_toast(&message, "emblem-ok-symbolic", "success", 5);
+                                }
+                            }
+                            Err(e) => {
+                                u.report(&e);
+                                if u.state.borrow().blocked {
+                                    u.transfer_toast(
+                                        "Recebimento não confirmado. Confira a máquina.",
+                                        "dialog-warning-symbolic",
+                                        "warning",
+                                        8,
+                                    );
                                 } else {
-                                    "Envio concluído"
-                                },
-                                report.completed,
-                                report.total
-                            )),
-                            Err(e) => u.report(&e),
+                                    u.transfer_toast(
+                                        "Envio não concluído. Confira a fila.",
+                                        "dialog-error-symbolic",
+                                        "error",
+                                        8,
+                                    );
+                                }
+                            }
                         }
                     },
                 );
@@ -2071,7 +2160,9 @@ fn build(app: &adw::Application) {
     count.set_margin_end(12);
     footer.append(&count);
     root.append(&footer);
-    window.set_content(Some(&root));
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&root));
+    window.set_content(Some(&toasts));
     let start =
         glib::user_special_dir(glib::UserDirectory::Documents).unwrap_or_else(glib::home_dir);
     let ui = Ui {
@@ -2110,6 +2201,7 @@ fn build(app: &adw::Application) {
         search,
         heading,
         status,
+        toasts,
         machines,
         inspector,
         inspector_toggle: inspector_toggle.clone(),
