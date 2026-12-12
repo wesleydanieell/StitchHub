@@ -49,27 +49,32 @@ pub(super) struct Pixels {
 }
 
 pub(super) fn rasterize(svg: &str, size: i32) -> Option<Pixels> {
-    let loader = gdk_pixbuf::PixbufLoader::with_type("svg").ok()?;
-    loader.connect_size_prepared(move |loader, width, height| {
-        if width > 0 && height > 0 {
-            let scale = f64::from(size) / f64::from(width.max(height));
-            loader.set_size(
-                (f64::from(width) * scale).round().max(1.) as i32,
-                (f64::from(height) * scale).round().max(1.) as i32,
-            );
+    let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default()).ok()?;
+    let original = tree.size();
+    let scale = size as f32 / original.width().max(original.height());
+    let width = (original.width() * scale).round().max(1.) as u32;
+    let height = (original.height() * scale).round().max(1.) as u32;
+    let mut pixels = resvg::tiny_skia::Pixmap::new(width, height)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixels.as_mut(),
+    );
+    let mut bytes = pixels.take();
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        let alpha = u16::from(pixel[3]);
+        if alpha > 0 && alpha < 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha) as u8;
+            }
         }
-    });
-    let written = loader.write(svg.as_bytes()).is_ok();
-    if loader.close().is_err() || !written {
-        return None;
     }
-    let pixbuf = loader.pixbuf()?;
     Some(Pixels {
-        width: pixbuf.width(),
-        height: pixbuf.height(),
-        stride: pixbuf.rowstride() as usize,
-        alpha: pixbuf.has_alpha(),
-        bytes: pixbuf.read_pixel_bytes().as_ref().to_vec(),
+        width: width as i32,
+        height: height as i32,
+        stride: width as usize * 4,
+        alpha: true,
+        bytes,
     })
 }
 
@@ -209,7 +214,7 @@ pub(super) struct Thumbnails {
     generation: u64,
     working: bool,
     dirty: bool,
-    viewport: Option<(f64, f64, i32, i32)>,
+    viewport: Option<(f64, f64, i32, i32, i32)>,
 }
 
 impl Thumbnails {
@@ -225,15 +230,24 @@ impl Thumbnails {
         self.dirty = true;
     }
 
-    pub fn add(&mut self, e: &crate::library::Entry, size: i32) -> gtk::Picture {
+    pub fn add(&mut self, e: &crate::library::Entry, size: i32) -> gtk::Overlay {
+        // Keep the layout size in logical pixels, even when the texture uses
+        // more device pixels than the widget occupies on a scaled display.
+        let frame = gtk::Overlay::new();
+        let placeholder = gtk::Image::from_icon_name("text-x-generic-symbolic");
+        placeholder.set_pixel_size((size / 3).min(48));
+        placeholder.set_size_request(size, size);
+        frame.set_child(Some(&placeholder));
         let picture = super::picture(None, size);
+        frame.add_overlay(&picture);
+        frame.set_measure_overlay(&picture, false);
         self.dirty = true;
         self.slots.push(Slot {
             picture: picture.downgrade(),
             key: Key {
                 path: e.path.clone(),
                 revision: e.revision,
-                size,
+                size: size * picture.scale_factor().max(1),
             },
             wanted: false,
             loaded: false,
@@ -241,7 +255,7 @@ impl Thumbnails {
             fade: None,
             cancelled: None,
         });
-        picture
+        frame
     }
 
     fn update(&mut self, ui: &Ui, scroll: &gtk::ScrolledWindow) {
@@ -254,6 +268,7 @@ impl Thumbnails {
             adjustment.upper(),
             scroll.width(),
             scroll.height(),
+            scroll.scale_factor(),
         );
         if viewport.3 <= 0 || (!self.dirty && self.viewport == Some(viewport)) {
             return;
@@ -299,6 +314,13 @@ impl Thumbnails {
                 }
                 continue;
             };
+            let size = picture.width().min(picture.height()).max(1) * picture.scale_factor().max(1);
+            if slot.key.size != size {
+                slot.cancel();
+                slot.key.size = size;
+                slot.loaded = false;
+                slot.failed = false;
+            }
             if slot.loaded || slot.failed {
                 continue;
             }
@@ -344,7 +366,7 @@ impl Thumbnails {
                                     .then(|| rasterize_design(&design, key.size))
                                     .flatten()
                             });
-                        (!cancelled.load(Ordering::Relaxed)).then_some((index, pixels))
+                        (!cancelled.load(Ordering::Relaxed)).then_some((index, key, pixels))
                     })
                     .collect::<Vec<_>>())
             },
@@ -356,20 +378,20 @@ impl Thumbnails {
                     return;
                 }
                 if let Ok(rows) = out {
-                    for (index, pixels) in rows {
+                    for (index, key, pixels) in rows {
                         let Some(slot) = manager.slots.get_mut(index) else {
                             continue;
                         };
-                        if slot
-                            .cancelled
-                            .as_ref()
-                            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+                        if slot.key != key
+                            || slot
+                                .cancelled
+                                .as_ref()
+                                .is_some_and(|flag| flag.load(Ordering::Relaxed))
                         {
                             continue;
                         }
                         if let Some(pixels) = pixels {
                             let texture = pixels.texture();
-                            let key = slot.key.clone();
                             if !active.get()
                                 && slot.wanted
                                 && let Some(picture) = slot.picture.upgrade()
