@@ -198,14 +198,24 @@ fn build(body: &gtk::Box, editor: &Rc<Editor>, title: &str) {
     editor.status.set(Some(&status));
 
     let selection = list_blocks(&blocks);
-    let (preview, drawing) = preview(editor, blocks.clone(), selection.clone());
+    let highlight = gtk::CheckButton::with_label("Destacar cor selecionada");
+    highlight.set_active(true);
+    let (preview, drawing) = preview(editor, blocks.clone(), selection.clone(), highlight.clone());
+    let weak_drawing = drawing.downgrade();
+    highlight.connect_toggled(move |_| {
+        if let Some(drawing) = weak_drawing.upgrade() {
+            drawing.queue_draw();
+        }
+    });
     let split = gtk::Paned::new(gtk::Orientation::Horizontal);
     split.set_position(285);
     split.set_resize_start_child(false);
     split.set_shrink_start_child(false);
     split.set_wide_handle(false);
     split.set_vexpand(true);
-    split.set_start_child(Some(&sidebar(editor, blocks, selection, &drawing)));
+    split.set_start_child(Some(&sidebar(
+        editor, blocks, selection, &drawing, &highlight,
+    )));
     split.set_end_child(Some(&preview));
     body.append(&split);
     body.append(&status);
@@ -253,6 +263,7 @@ fn sidebar(
     blocks: Rc<Vec<ColorBlock>>,
     selection: gtk::SingleSelection,
     drawing: &gtk::DrawingArea,
+    highlight: &gtk::CheckButton,
 ) -> gtk::Box {
     let factory = gtk::SignalListItemFactory::new();
     let document = editor.document.clone();
@@ -342,6 +353,7 @@ fn sidebar(
     panel.append(&super::scroll(&list));
     panel.append(&controls);
     panel.append(&resets);
+    panel.append(highlight);
 
     let syncing = Rc::new(Cell::new(false));
     let refresh = {
@@ -523,6 +535,7 @@ fn preview(
     editor: &Editor,
     blocks: Rc<Vec<ColorBlock>>,
     selection: gtk::SingleSelection,
+    highlight: gtk::CheckButton,
 ) -> (gtk::Box, gtk::DrawingArea) {
     let (viewport, pane) = viewport::Viewport::new(false, true);
     pane.set_margin_top(12);
@@ -558,7 +571,9 @@ fn preview(
                 oy + (f64::from(y) - f64::from(t)) * scale,
             )
         };
-        if let Some(block) = blocks.get(selection.selected() as usize) {
+        if highlight.is_active()
+            && let Some(block) = blocks.get(selection.selected() as usize)
+        {
             let selected_color = effective_color(&colors, block.index, block.color);
             let draw_silhouette = |width, color| {
                 for block in blocks.iter().filter(|block| {
