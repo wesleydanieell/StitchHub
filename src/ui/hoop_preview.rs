@@ -254,6 +254,8 @@ pub(super) struct Inspector {
     state: Rc<PreviewState>,
 }
 
+type ColorTester = Rc<dyn Fn(&gtk::Window, super::color_test::Source)>;
+
 struct PreviewState {
     generation: Cell<u64>,
     current: RefCell<Rc<Vec<SelectionItem>>>,
@@ -261,6 +263,7 @@ struct PreviewState {
     preset: Rc<Cell<Option<Hoop>>>,
     compare: Rc<Cell<bool>>,
     expander: RefCell<Option<gtk::Expander>>,
+    color_tester: RefCell<Option<ColorTester>>,
 }
 
 impl Inspector {
@@ -284,10 +287,18 @@ impl Inspector {
                 preset: Rc::new(Cell::new(None)),
                 compare: Rc::new(Cell::new(false)),
                 expander: RefCell::new(None),
+                color_tester: RefCell::new(None),
             }),
         };
         panel.message("Selecione uma matriz para visualizar suas propriedades.");
         panel
+    }
+
+    pub(super) fn connect_color_tester(
+        &self,
+        open: impl Fn(&gtk::Window, super::color_test::Source) + 'static,
+    ) {
+        self.state.color_tester.replace(Some(Rc::new(open)));
     }
 
     fn reset(&self) {
@@ -620,6 +631,7 @@ fn viewer_modes(
     item: SelectionItem,
     picker: &gtk::DropDown,
     expanded: bool,
+    color_tester: Option<ColorTester>,
 ) -> (gtk::Box, gtk::Stack, Pause) {
     let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let stack = gtk::Stack::new();
@@ -636,6 +648,24 @@ fn viewer_modes(
     switcher.set_hexpand(true);
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     header.append(&switcher);
+    if let Some(open) = color_tester {
+        let test = super::icon("color-select-symbolic", "Testar cores…");
+        test.add_css_class("flat");
+        let source = if let Some((id, ..)) = item.job.as_ref() {
+            super::color_test::Source::Queue {
+                id: *id,
+                title: name(&item.path),
+            }
+        } else {
+            super::color_test::Source::File(item.path.clone())
+        };
+        test.connect_clicked(move |button| {
+            if let Some(window) = button.root().and_downcast::<gtk::Window>() {
+                open(&window, source.clone());
+            }
+        });
+        header.append(&test);
+    }
     body.append(&header);
     body.append(&stack);
     let pause: Pause = Rc::new(RefCell::new(None));
@@ -658,6 +688,7 @@ fn viewer_modes(
             pause_slot.clone(),
         );
         let hoops = item.planning.hoops.clone();
+        let title = name(&item.path);
         work(
             move || item.read_simulation(),
             move |out| {
@@ -668,7 +699,8 @@ fn viewer_modes(
                 clear(&simulator);
                 match out {
                     Ok(d) => {
-                        let (content, stop) = super::simulation::build(d, &picker, hoops, expanded);
+                        let (content, stop) =
+                            super::simulation::build(d, &picker, hoops, expanded, title);
                         *pause.borrow_mut() = Some(Box::new(stop));
                         simulator.append(&content);
                     }
@@ -790,8 +822,14 @@ impl PreviewState {
                         hoop_controls.append(&line);
                         let items = Rc::new(items);
                         let (canvas, draw, snapshot) = super::viewport::static_preview();
-                        let (viewer, views, pause) =
-                            viewer_modes(&canvas, simulation_item.clone(), &picker, false);
+                        let color_tester = panel.color_tester.borrow().clone();
+                        let (viewer, views, pause) = viewer_modes(
+                            &canvas,
+                            simulation_item.clone(),
+                            &picker,
+                            false,
+                            color_tester.clone(),
+                        );
                         // Keep the selected hoop shared across both modes.
                         viewer.insert_child_after(&hoop_controls, viewer.first_child().as_ref());
                         let info = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -825,8 +863,13 @@ impl PreviewState {
                             // Independent hoop choice is fixed to the snapshot, so the
                             // preview and simulator always use the same frame.
                             let canvas = super::viewport::expanded_preview(pixels);
-                            let (content, stack, _) =
-                                viewer_modes(&canvas, window_item.clone(), &window_picker, true);
+                            let (content, stack, _) = viewer_modes(
+                                &canvas,
+                                window_item.clone(),
+                                &window_picker,
+                                true,
+                                color_tester.clone(),
+                            );
                             content.set_vexpand(true);
                             content.set_margin_top(12);
                             content.set_margin_bottom(12);

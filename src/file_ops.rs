@@ -15,6 +15,7 @@ pub(crate) enum Operation {
 }
 pub(crate) struct FileResult {
     pub source: PathBuf,
+    pub moved: bool,
     pub outcome: std::result::Result<PathBuf, String>,
 }
 
@@ -133,6 +134,7 @@ pub(crate) fn batch(op: Operation, sources: &[PathBuf], folder: &Path) -> Result
             };
             FileResult {
                 source: source.clone(),
+                moved: matches!(op, Operation::Move),
                 outcome,
             }
         })

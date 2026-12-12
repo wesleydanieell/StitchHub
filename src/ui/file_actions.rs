@@ -1,7 +1,7 @@
 use super::{Source, Ui, label, result, work};
 use crate::{
     file_ops::{self, FileResult, Operation},
-    library::Library,
+    library::{FAVORITE_PATHS_LOCK, Library},
 };
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -121,6 +121,7 @@ pub(super) fn folder_drop(ui: &Ui, button: &gtk::Button, folder: PathBuf) {
                     })());
                     Ok(vec![FileResult {
                         source: path,
+                        moved: true,
                         outcome,
                     }])
                 });
@@ -179,40 +180,238 @@ fn paste(ui: &Ui, folder: PathBuf) {
     }
 }
 
+pub(super) fn menu_item(
+    menu: &gtk::Box,
+    pop: &gtk::Popover,
+    icon: &str,
+    title: &str,
+    action: impl Fn() + 'static,
+) {
+    let button = gtk::Button::new();
+    button.add_css_class("flat");
+    button.add_css_class("context-action");
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    row.append(&gtk::Image::from_icon_name(icon));
+    row.append(&label(title, ""));
+    button.set_child(Some(&row));
+    button.update_property(&[gtk::accessible::Property::Label(title)]);
+    let pop = pop.downgrade();
+    button.connect_clicked(move |_| {
+        if let Some(pop) = pop.upgrade() {
+            pop.popdown();
+            if pop.parent().is_some() {
+                pop.unparent();
+            }
+        }
+        action();
+    });
+    menu.append(&button);
+}
+
+pub(super) fn menu_separator(menu: &gtk::Box) {
+    let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+    separator.set_margin_top(3);
+    separator.set_margin_bottom(3);
+    menu.append(&separator);
+}
+
+pub(super) fn attach_menu(
+    ui: &Ui,
+    button: &impl IsA<gtk::Widget>,
+    populate: impl Fn(&Ui, &gtk::Box, &gtk::Popover) + 'static,
+) {
+    let gesture = gtk::GestureClick::new();
+    gesture.set_button(3);
+    gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+    gesture.connect_pressed(|g, _, _, _| {
+        g.set_state(gtk::EventSequenceState::Claimed);
+    });
+    let u = ui.clone();
+    let anchor = button.upcast_ref::<gtk::Widget>().downgrade();
+    gesture.connect_released(move |_, _, x, y| {
+        let Some(anchor) = anchor.upgrade() else {
+            return;
+        };
+        let pop = gtk::Popover::new();
+        pop.set_parent(&anchor);
+        pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        populate(&u, &menu, &pop);
+        pop.set_child(Some(&menu));
+        pop.connect_closed(|p| {
+            if p.parent().is_some() {
+                p.unparent();
+            }
+        });
+        pop.popup();
+    });
+    button.add_controller(gesture);
+}
+
+pub(super) fn location_actions(
+    ui: &Ui,
+    menu: &gtk::Box,
+    pop: &gtk::Popover,
+    path: &Path,
+    directory: bool,
+) {
+    let u = ui.clone();
+    let target = path.to_path_buf();
+    menu_item(
+        menu,
+        pop,
+        "folder-open-symbolic",
+        "Mostrar na pasta",
+        move || {
+            let u = u.clone();
+            let target = target.clone();
+            let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&target)));
+            launcher.open_containing_folder(Some(&u.window), gio::Cancellable::NONE, {
+                let u = u.clone();
+                move |out| {
+                    if out.is_err() {
+                        let folder = if directory {
+                            &target
+                        } else {
+                            target.parent().unwrap_or(&target)
+                        };
+                        launch(&u, folder);
+                    }
+                }
+            });
+        },
+    );
+    super::favorites::append(
+        ui,
+        menu,
+        pop,
+        crate::library::Favorite {
+            path: path.to_path_buf(),
+            directory,
+        },
+    );
+}
+
+pub(super) fn open_item(ui: &Ui, menu: &gtk::Box, pop: &gtk::Popover, path: &Path) {
+    let (u, path) = (ui.clone(), path.to_path_buf());
+    menu_item(
+        menu,
+        pop,
+        "document-open-symbolic",
+        "Abrir arquivo",
+        move || {
+            let preferred = u.state.borrow().preferences.open_app.clone();
+            if let Some(id) = preferred {
+                let outcome = gio::AppInfo::all()
+                    .into_iter()
+                    .find(|app| app.id().as_deref() == Some(id.as_str()))
+                    .ok_or_else(|| "O aplicativo configurado não está disponível.".to_string())
+                    .and_then(|app| {
+                        let context =
+                            gtk::prelude::WidgetExt::display(&u.window).app_launch_context();
+                        app.launch(&[gio::File::for_path(&path)], Some(&context))
+                            .map_err(|e| e.to_string())
+                    });
+                if let Err(e) = outcome {
+                    u.report(&format!("Não foi possível abrir o arquivo · {e}"));
+                }
+            } else {
+                launch(&u, &path);
+            }
+        },
+    );
+}
+
+pub(super) fn application_settings(ui: &Ui) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Abertura de matrizes")
+        .build();
+    let mut apps = gio::AppInfo::all()
+        .into_iter()
+        .filter_map(|app| {
+            let id = app.id()?.to_string();
+            (app.should_show()
+                && (app.supports_files() || app.supports_uris())
+                && id != "io.github.stitchhub.StitchHub.desktop")
+                .then(|| (id, app.display_name().to_string()))
+        })
+        .collect::<Vec<_>>();
+    apps.sort_by_cached_key(|(id, name)| (name.to_lowercase(), id.clone()));
+    apps.dedup_by(|a, b| a.0 == b.0);
+    let preferred = ui.state.borrow().preferences.open_app.clone();
+    if let Some(id) = preferred.as_ref()
+        && !apps.iter().any(|(candidate, _)| candidate == id)
+    {
+        apps.push((id.clone(), format!("{id} (indisponível)")));
+    }
+    let names = std::iter::once("Padrão do sistema")
+        .chain(apps.iter().map(|(_, name)| name.as_str()))
+        .collect::<Vec<_>>();
+    let model = gtk::StringList::new(&names);
+    let selected = preferred
+        .as_ref()
+        .and_then(|id| apps.iter().position(|(candidate, _)| candidate == id))
+        .map_or(0, |index| index as u32 + 1);
+    let row = adw::ComboRow::builder()
+        .title("Aplicativo para abrir matrizes")
+        .enable_search(true)
+        .model(&model)
+        .selected(selected)
+        .build();
+    let u = ui.clone();
+    row.connect_selected_notify(move |r| {
+        let mut pref = u.state.borrow().preferences.clone();
+        pref.open_app = r
+            .selected()
+            .checked_sub(1)
+            .and_then(|i| apps.get(i as usize))
+            .map(|(id, _)| id.clone());
+        match pref.save() {
+            Ok(()) => u.state.borrow_mut().preferences = pref,
+            Err(e) => u.report(&e.to_string()),
+        }
+    });
+    group.add(&row);
+    group
+}
+
+fn launch(ui: &Ui, path: &Path) {
+    let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
+    let u = ui.clone();
+    launcher.launch(Some(&ui.window), gio::Cancellable::NONE, move |out| {
+        if let Err(e) = out {
+            u.report(&format!("Não foi possível abrir o item · {e}"));
+        }
+    });
+}
+
 pub(super) fn append(ui: &Ui, menu: &gtk::Box, pop: &gtk::Popover, paths: Vec<PathBuf>) {
-    menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    for (title, op) in [("Recortar", Operation::Move), ("Copiar", Operation::Copy)] {
-        let b = gtk::Button::with_label(title);
-        b.add_css_class("flat");
-        let (u, p, paths) = (ui.clone(), pop.clone(), paths.clone());
-        b.connect_clicked(move |_| {
-            p.popdown();
-            stage(&u, op, paths.clone());
-        });
-        menu.append(&b);
-    }
-    if paths.len() == 1 {
-        let button = gtk::Button::with_label("Renomear…");
-        button.add_css_class("flat");
-        let (u, p, source) = (ui.clone(), pop.clone(), paths[0].clone());
-        button.connect_clicked(move |_| {
-            p.popdown();
-            rename(&u, source.clone());
-        });
-        menu.append(&button);
-    }
-    for (op, title) in [
-        (Operation::Copy, "Copiar para…"),
-        (Operation::Move, "Mover para…"),
+    menu_separator(menu);
+    for (icon, title, op) in [
+        ("edit-cut-symbolic", "Recortar", Operation::Move),
+        ("edit-copy-symbolic", "Copiar", Operation::Copy),
     ] {
-        let button = gtk::Button::with_label(title);
-        button.add_css_class("flat");
-        let (u, p, paths) = (ui.clone(), pop.clone(), paths.clone());
-        button.connect_clicked(move |_| {
-            p.popdown();
-            choose(&u, op, paths.clone());
+        let (u, paths) = (ui.clone(), paths.clone());
+        menu_item(menu, pop, icon, title, move || stage(&u, op, paths.clone()));
+    }
+    if let [path] = paths.as_slice() {
+        let (u, path) = (ui.clone(), path.clone());
+        menu_item(
+            menu,
+            pop,
+            "document-edit-symbolic",
+            "Renomear…",
+            move || rename(&u, path.clone()),
+        );
+    }
+    for (op, icon, title) in [
+        (Operation::Copy, "edit-copy-symbolic", "Copiar para…"),
+        (Operation::Move, "folder-move-symbolic", "Mover para…"),
+    ] {
+        let (u, paths) = (ui.clone(), paths.clone());
+        menu_item(menu, pop, icon, title, move || {
+            choose(&u, op, paths.clone())
         });
-        menu.append(&button);
     }
 }
 
@@ -239,6 +438,7 @@ fn rename(ui: &Ui, source: PathBuf) {
             Ok(vec![FileResult {
                 outcome: file_ops::rename(&source, &stem).map_err(|e| e.to_string()),
                 source,
+                moved: true,
             }])
         });
     });
@@ -315,25 +515,29 @@ enum FolderAction {
 fn append_clipboard(ui: &Ui, menu: &gtk::Box, pop: &gtk::Popover, path: &Path) {
     let count = ui.state.borrow().clipboard.as_ref().map(|c| c.paths.len());
     if let Some(count) = count {
-        let b = gtk::Button::with_label(&format!("Colar nesta pasta ({count})"));
-        b.add_css_class("flat");
-        let (u, p, path) = (ui.clone(), pop.clone(), path.to_path_buf());
-        b.connect_clicked(move |_| {
-            p.popdown();
-            paste(&u, path.clone());
-        });
-        menu.append(&b);
-        let clear = gtk::Button::with_label("Limpar área de transferência");
-        clear.add_css_class("flat");
-        let (u, p) = (ui.clone(), pop.clone());
-        clear.connect_clicked(move |_| {
-            p.popdown();
-            if !u.state.borrow().busy {
-                u.state.borrow_mut().clipboard = None;
-                u.report("Área de transferência limpa");
-            }
-        });
-        menu.append(&clear);
+        let (u, path) = (ui.clone(), path.to_path_buf());
+        menu_item(
+            menu,
+            pop,
+            "edit-paste-symbolic",
+            &format!("Colar nesta pasta ({count})"),
+            move || {
+                paste(&u, path.clone());
+            },
+        );
+        let u = ui.clone();
+        menu_item(
+            menu,
+            pop,
+            "edit-clear-symbolic",
+            "Limpar área de transferência",
+            move || {
+                if !u.state.borrow().busy {
+                    u.state.borrow_mut().clipboard = None;
+                    u.report("Área de transferência limpa");
+                }
+            },
+        );
     }
 }
 
@@ -367,16 +571,22 @@ pub(super) fn attach_background_menu(ui: &Ui, area: &gtk::Overlay) {
         pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
         append_clipboard(&u, &menu, &pop, &path);
-        let create = gtk::Button::with_label("Nova pasta…");
-        create.add_css_class("flat");
-        let (u, p) = (u.clone(), pop.clone());
-        create.connect_clicked(move |_| {
-            p.popdown();
-            folder_dialog(&u, path.clone(), FolderAction::Create);
-        });
-        menu.append(&create);
+        let u = u.clone();
+        menu_item(
+            &menu,
+            &pop,
+            "folder-new-symbolic",
+            "Nova pasta…",
+            move || {
+                folder_dialog(&u, path.clone(), FolderAction::Create);
+            },
+        );
         pop.set_child(Some(&menu));
-        pop.connect_closed(|p| p.unparent());
+        pop.connect_closed(|p| {
+            if p.parent().is_some() {
+                p.unparent();
+            }
+        });
         pop.popup();
     });
     area.add_controller(gesture);
@@ -389,25 +599,22 @@ pub(super) fn folder_menu(
     path: &Path,
     library_root: bool,
 ) {
+    menu_separator(menu);
     append_clipboard(ui, menu, pop, path);
-    for (title, action) in [
-        ("Nova pasta…", FolderAction::Create),
-        ("Renomear pasta…", FolderAction::Rename),
-        ("Mover pasta para…", FolderAction::Move),
+    for (icon, title, action) in [
+        ("folder-new-symbolic", "Nova pasta…", FolderAction::Create),
+        ("document-edit-symbolic", "Renomear…", FolderAction::Rename),
+        ("folder-move-symbolic", "Mover para…", FolderAction::Move),
     ] {
         if action != FolderAction::Create
             && (library_root || path == Path::new("/") || path == gtk::glib::home_dir())
         {
             continue;
         }
-        let button = gtk::Button::with_label(title);
-        button.add_css_class("flat");
-        let (u, p, path) = (ui.clone(), pop.clone(), path.to_path_buf());
-        button.connect_clicked(move |_| {
-            p.popdown();
-            folder_dialog(&u, path.clone(), action);
+        let (u, path) = (ui.clone(), path.to_path_buf());
+        menu_item(menu, pop, icon, title, move || {
+            folder_dialog(&u, path.clone(), action)
         });
-        menu.append(&button);
     }
 }
 
@@ -499,6 +706,7 @@ fn folder_dialog(ui: &Ui, path: PathBuf, action: FolderAction) {
                 })());
                 Ok(vec![FileResult {
                     source: path,
+                    moved: action != FolderAction::Create,
                     outcome,
                 }])
             },
@@ -563,12 +771,24 @@ fn execute_inner(
     let u = ui.clone();
     work(
         move || {
+            let favorites = FAVORITE_PATHS_LOCK
+                .lock()
+                .map_err(|_| "Operação de favoritos interrompida")?;
             let rows = task()?;
             let mut changed = vec![];
             let mut errors = vec![];
             // Update affected roots immediately, even when automatic monitoring is off.
             let scan = result((|| {
                 let mut db = Library::open()?;
+                for row in &rows {
+                    if row.moved
+                        && let Ok(target) = &row.outcome
+                        && let Err(e) = db.relocate_favorites(&row.source, target)
+                    {
+                        errors.push(format!("Favoritos: {e}"));
+                    }
+                }
+                drop(favorites);
                 for root in db.roots()? {
                     if !rows.iter().any(|r| {
                         r.outcome
@@ -634,6 +854,7 @@ fn execute_inner(
             let title = format!("{success} de {} arquivos processados", rows.len());
             let source = u.state.borrow().source.clone();
             if success > 0 {
+                super::favorites::refresh(&u, false);
                 let relocated =
                     if matches!(completion, Completion::Relocate | Completion::FolderDrop) {
                         rows.iter().find_map(|r| {
@@ -650,6 +871,7 @@ fn execute_inner(
                 } else {
                     match &source {
                         Source::Files(_) => u.navigate(source),
+                        Source::FavoriteFiles => u.open_source(source),
                         _ => super::catalog_monitor::refresh(&u, &changed),
                     }
                 }

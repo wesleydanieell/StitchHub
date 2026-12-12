@@ -1,7 +1,10 @@
 // Experimental stitch-only PES v6 writer. The editable object tree is absent;
 // the embedded PEC stitch stream and RGB thread chart are authoritative.
 // Layout cross-checked with EmbroidePy/pyembroidery (MIT).
-use crate::pec::{self, Command, Design};
+use crate::{
+    pec::{self, Command, Design},
+    stitch_steps::{ColorOverrides, effective_color},
+};
 use std::{io::Write, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -26,12 +29,19 @@ pub(crate) fn convert(source: &Path, destination: &Path) -> Result<()> {
     }
     let design = Design::read_simulation(source)?;
     let data = encode(&design)?;
+    write_new(destination, &data)
+}
+
+pub(crate) fn write_new(destination: &Path, data: &[u8]) -> Result<()> {
+    if !extension(destination, "pes") {
+        return Err("Escolha um arquivo de saída com extensão .pes.".into());
+    }
     // Never replace an existing file, including the source or a symlink.
     let mut output = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(destination)?;
-    if let Err(e) = output.write_all(&data).and_then(|_| output.sync_all()) {
+    if let Err(e) = output.write_all(data).and_then(|_| output.sync_all()) {
         drop(output);
         let _ = std::fs::remove_file(destination);
         return Err(e.into());
@@ -106,7 +116,7 @@ fn coordinate(data: &mut Vec<u8>, delta: i32, flag: u16) -> Result<()> {
 }
 
 type StitchStream = (Vec<u8>, Vec<u32>, (u16, u16));
-fn stitch_stream(design: &Design) -> Result<StitchStream> {
+fn stitch_stream(design: &Design, allow_repeated_rgb: bool) -> Result<StitchStream> {
     let first = design
         .sequence
         .first()
@@ -131,7 +141,7 @@ fn stitch_stream(design: &Design) -> Result<StitchStream> {
                     || dx != 0
                     || dy != 0
                     || step.block != colors.len()
-                    || colors.last() == Some(&step.color)
+                    || (!allow_repeated_rgb && colors.last() == Some(&step.color))
                 {
                     return Err("Empty color block, moving color change or adjacent identical RGB cannot be converted faithfully".into());
                 }
@@ -250,7 +260,20 @@ fn graphics(design: &Design, colors: usize) -> Vec<[u8; 228]> {
 }
 
 pub(crate) fn encode(design: &Design) -> Result<Vec<u8>> {
-    let (stream, colors, (width, height)) = stitch_stream(design)?;
+    encode_with_palette(design, None)
+}
+
+pub(crate) fn encode_recolored(design: &Design, overrides: &ColorOverrides) -> Result<Vec<u8>> {
+    encode_with_palette(design, Some(overrides))
+}
+
+fn encode_with_palette(design: &Design, overrides: Option<&ColorOverrides>) -> Result<Vec<u8>> {
+    let (stream, mut colors, (width, height)) = stitch_stream(design, overrides.is_some())?;
+    if let Some(overrides) = overrides {
+        for (index, color) in colors.iter_mut().enumerate() {
+            *color = effective_color(overrides, index, *color);
+        }
+    }
     let mut data = header(&colors, width, height);
     let mut pec_header = [b' '; 512];
     pec_header[..3].copy_from_slice(b"LA:");
@@ -293,7 +316,19 @@ pub(crate) fn encode(design: &Design) -> Result<Vec<u8>> {
     short(&mut data, 0);
 
     let decoded = pec::decode_simulation(&data)?;
-    if decoded.sequence != design.sequence
+    let exact_sequence = decoded.sequence.len() == design.sequence.len()
+        && decoded
+            .sequence
+            .iter()
+            .zip(&design.sequence)
+            .all(|(actual, original)| {
+                let mut expected = *original;
+                if let Some(overrides) = overrides {
+                    expected.color = effective_color(overrides, expected.block, expected.color);
+                }
+                *actual == expected
+            });
+    if !exact_sequence
         || decoded.colors != design.colors
         || decoded.custom_colors != colors.len()
         || decoded.stitches != design.stitches

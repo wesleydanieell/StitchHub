@@ -75,14 +75,34 @@ fn children(
             });
         }
     }
-    nodes.sort_by(|a, b| {
-        b.directory.cmp(&a.directory).then_with(|| {
-            name(&a.path)
-                .to_lowercase()
-                .cmp(&name(&b.path).to_lowercase())
-        })
-    });
+    nodes.sort_by_cached_key(|node| (!node.directory, name(&node.path).to_lowercase()));
     Ok(nodes)
+}
+
+fn indentation(depth: i32) -> i32 {
+    depth.min(8) * 12 + (depth - 8).max(0) * 6
+}
+
+fn guides(depth: i32) -> gtk::DrawingArea {
+    let gutter = gtk::DrawingArea::new();
+    gutter.set_content_width(indentation(depth));
+    gutter.set_draw_func(move |widget, cr, _, height| {
+        let color = widget.color();
+        cr.set_source_rgba(
+            color.red().into(),
+            color.green().into(),
+            color.blue().into(),
+            0.25,
+        );
+        cr.set_line_width(1.);
+        for level in 0..depth {
+            let x = f64::from(indentation(level)) + 3.5;
+            cr.move_to(x, 0.);
+            cr.line_to(x, f64::from(height));
+        }
+        let _ = cr.stroke();
+    });
+    gutter
 }
 
 impl Ui {
@@ -159,7 +179,9 @@ impl Ui {
     ) -> gtk::Box {
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        row.set_margin_start((depth * 12).min(72));
+        if depth > 0 {
+            row.append(&guides(depth));
+        }
         row.add_css_class("tree-row");
         let expander = gtk::ToggleButton::builder()
             .icon_name("pan-end-symbolic")
@@ -197,6 +219,8 @@ impl Ui {
         );
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.set_hexpand(true);
+        title.set_width_chars(12);
+        title.set_max_width_chars(30);
         text.append(&title);
         button.set_child(Some(&text));
         button.set_tooltip_text(Some(&node.path.to_string_lossy()));
@@ -249,55 +273,57 @@ impl Ui {
                 self.track_file_drag(&drag);
                 button.add_controller(drag);
             }
+            let internal = collection.is_none();
             let collection = collection.as_ref().filter(|c| c.path == node.path).cloned();
-            let gesture = gtk::GestureClick::new();
-            gesture.set_button(3);
-            gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
-            let u = self.clone();
             let path = node.path.clone();
-            let anchor = button.downgrade();
-            gesture.connect_pressed(|g, _, _, _| {
-                g.set_state(gtk::EventSequenceState::Claimed);
-            });
-            gesture.connect_released(move |_, _, x, y| {
-                let Some(anchor) = anchor.upgrade() else {
-                    return;
-                };
-                let pop = gtk::Popover::new();
-                pop.set_parent(&anchor);
-                pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-                let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
-                super::file_actions::folder_menu(&u, &menu, &pop, &path, collection.is_some());
-                if let Some(collection) = collection.as_ref() {
-                    menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-                    let rename = gtk::Button::with_label("Renomear biblioteca");
-                    rename.add_css_class("flat");
-                    let u_rename = u.clone();
-                    let c = collection.clone();
-                    let p_rename = pop.clone();
-                    rename.connect_clicked(move |_| {
-                        p_rename.popdown();
-                        u_rename.rename_library(c.clone());
-                    });
-                    menu.append(&rename);
-                    let remove = gtk::Button::with_label("Remover biblioteca");
-                    remove.add_css_class("flat");
+            super::file_actions::attach_menu(self, &button, move |u, menu, pop| {
+                super::file_actions::location_actions(u, menu, pop, &path, true);
+                if internal && path != Path::new("/") && path != gtk::glib::home_dir() {
                     let u = u.clone();
                     let path = path.clone();
-                    let p = pop.clone();
-                    remove.connect_clicked(move |_| {
-                        p.popdown();
-                        u.remove_library(path.clone());
-                    });
-                    menu.append(&remove);
+                    super::file_actions::menu_item(
+                        menu,
+                        pop,
+                        "list-add-symbolic",
+                        "Adicionar como biblioteca…",
+                        move || {
+                            u.register_library(path.clone());
+                        },
+                    );
                 }
-                pop.set_child(Some(&menu));
-                pop.connect_closed(|p| p.unparent());
-                pop.popup();
+                super::file_actions::folder_menu(u, menu, pop, &path, collection.is_some());
+                if let Some(collection) = collection.as_ref() {
+                    super::file_actions::menu_separator(menu);
+                    let (rename_ui, collection) = (u.clone(), collection.clone());
+                    super::file_actions::menu_item(
+                        menu,
+                        pop,
+                        "document-edit-symbolic",
+                        "Renomear…",
+                        move || {
+                            rename_ui.rename_library(collection.clone());
+                        },
+                    );
+                    let (u, path) = (u.clone(), path.clone());
+                    super::file_actions::menu_item(
+                        menu,
+                        pop,
+                        "list-remove-symbolic",
+                        "Remover da biblioteca",
+                        move || {
+                            u.remove_library(path.clone());
+                        },
+                    );
+                }
             });
-            button.add_controller(gesture);
         }
         if !node.directory {
+            let path = node.path.clone();
+            super::file_actions::attach_menu(self, &button, move |u, menu, pop| {
+                super::file_actions::open_item(u, menu, pop, &path);
+                super::file_actions::location_actions(u, menu, pop, &path, false);
+                super::file_actions::append(u, menu, pop, vec![path.clone()]);
+            });
             let drag = gtk::DragSource::builder()
                 .actions(gtk::gdk::DragAction::COPY)
                 .build();
@@ -405,7 +431,7 @@ impl Ui {
                             }
                             Err(e) => {
                                 let msg = label("Pasta inacessível", "dim-label");
-                                msg.set_margin_start(((depth + 1) * 12).min(72) + 24);
+                                msg.set_margin_start(indentation(depth + 1) + 24);
                                 msg.set_tooltip_text(Some(&e));
                                 nested.append(&msg);
                             }
@@ -433,6 +459,15 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deep_rows_keep_distinct_indentation_with_smaller_increments() {
+        assert_eq!(indentation(0), 0);
+        assert_eq!(indentation(8), 96);
+        assert_eq!(indentation(9), 102);
+        assert_eq!(indentation(40), 288);
+    }
+
     #[test]
     fn expansions_are_scoped_and_follow_folder_moves() {
         let mut tree = Expansions::default();

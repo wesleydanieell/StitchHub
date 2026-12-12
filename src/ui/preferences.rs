@@ -13,6 +13,7 @@ pub(super) struct Preferences {
     pub show_files: bool,
     pub show_hidden: bool,
     pub auto_monitor: bool,
+    pub open_app: Option<String>,
     pub planning: crate::planning::Settings,
 }
 
@@ -22,6 +23,7 @@ impl Default for Preferences {
             show_files: false,
             show_hidden: false,
             auto_monitor: true,
+            open_app: None,
             planning: Default::default(),
         }
     }
@@ -90,11 +92,13 @@ mod tests {
         symlink(&victim, path.with_extension("tmp")).unwrap();
         let pref = Preferences {
             show_hidden: true,
+            open_app: Some("zigzag-studio.desktop".into()),
             ..Default::default()
         };
         pref.save_at(&path).unwrap();
         let saved: Preferences = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert!(saved.show_hidden);
+        assert_eq!(saved.open_app.as_deref(), Some("zigzag-studio.desktop"));
         assert_eq!(fs::read(&victim).unwrap(), b"original");
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,

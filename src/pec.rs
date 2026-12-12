@@ -115,6 +115,11 @@ impl Design {
         }
     }
     fn read_mode(path: &Path, mode: DecodeMode) -> Result<Self> {
+        let data = Self::source_bytes(path)?;
+        Self::decode_source(path, &data, mode)
+    }
+
+    pub(crate) fn source_bytes(path: &Path) -> Result<Vec<u8>> {
         // Pipes and devices are not embroidery documents and may block reads.
         if !std::fs::metadata(path)?.is_file() {
             return Err("Design source must be a regular file".into());
@@ -126,17 +131,21 @@ impl Design {
         if data.len() as u64 > MAX_FILE {
             return Err("Design exceeds 32 MiB reader limit".into());
         }
+        Ok(data)
+    }
+
+    pub(crate) fn decode_source(path: &Path, data: &[u8], mode: DecodeMode) -> Result<Self> {
         match path
             .extension()
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase)
             .as_deref()
         {
-            Some("dst") => crate::dst::decode(&data, mode),
-            Some("jef") => crate::jef::decode(&data, mode),
-            Some("exp") => crate::exp::decode(&data, mode),
-            Some("vp3") => crate::vp3::decode(&data, mode),
-            _ => decode_mode(&data, mode),
+            Some("dst") => crate::dst::decode(data, mode),
+            Some("jef") => crate::jef::decode(data, mode),
+            Some("exp") => crate::exp::decode(data, mode),
+            Some("vp3") => crate::vp3::decode(data, mode),
+            _ => decode_mode(data, mode),
         }
     }
 
@@ -281,7 +290,7 @@ impl Design {
     }
 }
 
-fn pec_block(data: &[u8]) -> Result<&[u8]> {
+pub(crate) fn pec_block(data: &[u8]) -> Result<&[u8]> {
     let offset = if data.starts_with(b"#PEC0001") {
         8
     } else if data.starts_with(b"#PES")
