@@ -115,6 +115,10 @@ pub(crate) fn read_simulation(id: i64) -> Result<crate::pec::Design> {
     crate::pec::decode_simulation(&read_payload(id)?)
 }
 
+pub(crate) fn read_palette(id: i64) -> Result<crate::palette_edit::PaletteEdit> {
+    crate::palette_edit::PaletteEdit::queued(read_payload(id)?)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Progress {
     pub completed: usize,

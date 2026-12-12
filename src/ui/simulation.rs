@@ -2,12 +2,14 @@ use super::{icon, label};
 use crate::{
     hoops::{Fit, Hoop},
     pec::{Command, Design, Step},
+    stitch_steps::{ColorBlock, color_blocks, draw_sequence, rgb},
 };
 use adw::prelude::*;
 use gtk::{cairo, glib};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    sync::Arc,
 };
 
 #[derive(Clone, Copy)]
@@ -110,14 +112,6 @@ impl View {
     }
 }
 
-fn rgb(cr: &cairo::Context, color: u32) {
-    cr.set_source_rgb(
-        f64::from((color >> 16) & 255) / 255.,
-        f64::from((color >> 8) & 255) / 255.,
-        f64::from(color & 255) / 255.,
-    );
-}
-
 struct Raster {
     surface: cairo::ImageSurface,
     key: (i32, i32, u32, bool),
@@ -134,89 +128,19 @@ impl Raster {
         let Ok(cr) = cairo::Context::new(&self.surface) else {
             return;
         };
-        cr.set_line_cap(cairo::LineCap::Round);
-        cr.set_line_join(cairo::LineJoin::Round);
-        let mut previous = self
-            .rendered
-            .checked_sub(1)
-            .and_then(|i| sequence.get(i))
-            .map_or((0, 0), |s| (s.x, s.y));
-        // Stroke contiguous runs together rather than once per stitch.
-        let mut thread = None;
-        for (index, step) in sequence[self.rendered..end].iter().enumerate() {
-            let from = view.point(previous.0, previous.1);
-            let to = view.point(step.x, step.y);
-            if step.command == Command::Stitch {
-                if thread != Some(step.color) || index % 4096 == 0 {
-                    if thread.is_some() {
-                        let _ = cr.stroke();
-                    }
-                    rgb(&cr, step.color);
-                    cr.set_line_width(1.1);
-                    cr.move_to(from.0, from.1);
-                    thread = Some(step.color);
-                }
-                cr.line_to(to.0, to.1);
-            } else {
-                if thread.take().is_some() {
-                    let _ = cr.stroke();
-                }
-                if travel && matches!(step.command, Command::Jump | Command::Trim) {
-                    cr.set_source_rgba(0.35, 0.35, 0.35, 0.65);
-                    cr.set_line_width(0.8);
-                    cr.set_dash(&[3., 3.], 0.);
-                    cr.move_to(from.0, from.1);
-                    cr.line_to(to.0, to.1);
-                    let _ = cr.stroke();
-                    cr.set_dash(&[], 0.);
-                    if step.command == Command::Trim {
-                        cr.set_source_rgb(0.75, 0.11, 0.16);
-                        cr.set_line_width(1.5);
-                        cr.move_to(from.0 - 3., from.1 - 3.);
-                        cr.line_to(from.0 + 3., from.1 + 3.);
-                        cr.move_to(from.0 - 3., from.1 + 3.);
-                        cr.line_to(from.0 + 3., from.1 - 3.);
-                        let _ = cr.stroke();
-                    }
-                }
-            }
-            previous = (step.x, step.y);
-        }
-        if thread.is_some() {
-            let _ = cr.stroke();
-        }
+        draw_sequence(
+            &cr,
+            sequence,
+            self.rendered..end,
+            |x, y| view.point(x, y),
+            |step| step.color,
+            travel,
+            1.1,
+        );
         self.rendered = end;
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct ColorBlock {
-    start: usize,
-    color: u32,
-    stitches: usize,
-}
-fn color_blocks(sequence: &[Step]) -> Vec<ColorBlock> {
-    let mut blocks = Vec::<ColorBlock>::new();
-    let mut previous = None;
-    for (i, step) in sequence.iter().enumerate() {
-        if previous != Some(step.block) {
-            blocks.push(ColorBlock {
-                start: if step.command == Command::ColorChange {
-                    i + 1
-                } else {
-                    i
-                },
-                color: step.color,
-                stitches: 0,
-            });
-            previous = Some(step.block);
-        }
-        if step.command == Command::Stitch {
-            blocks.last_mut().unwrap().stitches += 1;
-        }
-    }
-    blocks
-}
 fn active_block(blocks: &[ColorBlock], position: usize) -> usize {
     blocks
         .partition_point(|b| b.start <= position)
@@ -248,10 +172,11 @@ pub(super) fn build(
     picker: &gtk::DropDown,
     hoops: Vec<Hoop>,
     expanded: bool,
+    title: String,
 ) -> (gtk::Box, impl Fn() + use<>) {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 7);
     let geometry = Geometry::new(&design);
-    let design = Rc::new(design);
+    let design = Arc::new(design);
     let total = design.sequence.len();
     // Camera changes rebuild the stitch raster; keep zoom direct here.
     let (viewport, canvas) = super::viewport::Viewport::new(false, expanded);
@@ -331,6 +256,14 @@ pub(super) fn build(
     block_row.append(&settings);
     panel.append(&block_row);
     let synchronizing = Rc::new(Cell::new(false));
+    let has_stitches = design.stitches > 0;
+    let tools = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    tools.set_halign(gtk::Align::End);
+    let export = icon("document-save-as-symbolic", "Exportar etapas de cor");
+    export.add_css_class("flat");
+    export.set_sensitive(has_stitches);
+    tools.append(&export);
+    panel.append(&tools);
     {
         let blocks = blocks.clone();
         let picker = color_picker.downgrade();
@@ -375,13 +308,14 @@ pub(super) fn build(
     {
         let design = design.clone();
         let position = position.clone();
+        let cache = cache.clone();
         area.set_draw_func(move |_, cr, w, h| {
             if w <= 0 || h <= 0 {
                 return;
             }
             let key = (w, h, preset.get(), show_travel.get());
             let camera = camera.get();
-            let end = position.get().min(design.sequence.len());
+            let end = position.get();
             let mut cache = cache.borrow_mut();
             if cache
                 .as_ref()
@@ -466,10 +400,11 @@ pub(super) fn build(
             if let Some(swatch) = swatch.upgrade() {
                 swatch.queue_draw();
             }
+            let block = blocks.get(p.selected() as usize);
             if syncing.get() {
                 return;
             }
-            if let Some(block) = blocks.get(p.selected() as usize) {
+            if let Some(block) = block {
                 playing.set(false);
                 if let Some(play) = play.upgrade() {
                     play.set_icon_name("media-playback-start-symbolic");
@@ -572,6 +507,15 @@ pub(super) fn build(
             });
         });
     }
+    export.connect_clicked(move |button| {
+        if let Some(window) = button.root().and_downcast::<gtk::Window>() {
+            super::step_export::choose(
+                &window,
+                super::step_export::Source::Snapshot(design.clone(), Default::default()),
+                &title,
+            );
+        }
+    });
     let play = play.downgrade();
     let pause = move || {
         playing.set(false);

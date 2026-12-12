@@ -1,11 +1,16 @@
 use crate::pec::Design;
 use rusqlite::{Connection, params};
 use std::fs::{self, Metadata};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::{
+    ffi::{OsStrExt, OsStringExt},
+    fs::MetadataExt,
+};
 use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const DECODER_VERSION: i64 = 7;
+// Keep deletion checks from observing a move before its favorite paths are remapped.
+pub(crate) static FAVORITE_PATHS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static SCAN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug, PartialEq, Eq)]
@@ -97,6 +102,28 @@ pub struct Collection {
     pub name: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Favorite {
+    pub path: PathBuf,
+    pub directory: bool,
+}
+
+fn favorite_missing(item: &Favorite) -> bool {
+    match fs::symlink_metadata(&item.path) {
+        Ok(meta) => {
+            if item.directory {
+                !meta.is_dir()
+            } else {
+                !meta.is_file()
+            }
+        }
+        Err(e) => matches!(
+            e.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ),
+    }
+}
+
 pub struct Library {
     db: Connection,
 }
@@ -110,13 +137,17 @@ impl Library {
     fn new(mut db: Connection) -> Result<Self> {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version >= 1 {
+        // Upstream used version 2 to mark SVG compaction. Its catalogs may
+        // have no favorites table, so the favorites migration owns version 3.
+        if version >= 3 {
             return Ok(Self { db });
         }
         let _: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS designs (
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version < 1 {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS designs (
             root TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
             modified INTEGER NOT NULL, nanos INTEGER NOT NULL, version INTEGER NOT NULL,
             width INTEGER, height INTEGER, stitches INTEGER, colors INTEGER,
@@ -125,18 +156,130 @@ impl Library {
         );
         CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY);
         INSERT OR IGNORE INTO roots(path) SELECT DISTINCT root FROM designs;",
-        )?;
-        let named: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('roots') WHERE name='name')",
-            [],
-            |r| r.get(0),
-        )?;
-        if !named {
-            tx.execute_batch("ALTER TABLE roots ADD COLUMN name TEXT NOT NULL DEFAULT '';")?;
+            )?;
+            let named: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('roots') WHERE name='name')",
+                [],
+                |r| r.get(0),
+            )?;
+            if !named {
+                tx.execute_batch("ALTER TABLE roots ADD COLUMN name TEXT NOT NULL DEFAULT '';")?;
+            }
         }
-        tx.pragma_update(None, "user_version", 1)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS favorites (
+                path BLOB PRIMARY KEY NOT NULL, directory INTEGER NOT NULL
+            );",
+        )?;
+        tx.pragma_update(None, "user_version", 3)?;
         tx.commit()?;
         Ok(Self { db })
+    }
+
+    pub(crate) fn favorites(&self) -> Result<Vec<Favorite>> {
+        let mut query = self
+            .db
+            .prepare("SELECT path, directory FROM favorites ORDER BY path")?;
+        Ok(query
+            .query_map([], |row| {
+                Ok(Favorite {
+                    path: std::ffi::OsString::from_vec(row.get(0)?).into(),
+                    directory: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn set_favorite(&self, item: &Favorite, active: bool) -> Result<()> {
+        let _guard = FAVORITE_PATHS_LOCK
+            .lock()
+            .map_err(|_| "Operação de favoritos interrompida")?;
+        let key = item.path.as_os_str().as_bytes();
+        if active {
+            let metadata = fs::symlink_metadata(&item.path)?;
+            if !item.path.is_absolute()
+                || if item.directory {
+                    !metadata.is_dir()
+                } else {
+                    !metadata.is_file() || !supported(&item.path)
+                }
+            {
+                return Err("Item indisponível para favoritar".into());
+            }
+            self.db.execute(
+                "INSERT OR IGNORE INTO favorites VALUES (?1, ?2)",
+                params![key, item.directory],
+            )?;
+        } else {
+            self.db
+                .execute("DELETE FROM favorites WHERE path = ?1", [key])?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn prune_favorites(&mut self) -> Result<Vec<Favorite>> {
+        let _guard = FAVORITE_PATHS_LOCK
+            .lock()
+            .map_err(|_| "Operação de favoritos interrompida")?;
+        let mut items = self.favorites()?;
+        let mut removed = Vec::new();
+        items.retain(|item| {
+            let absent = favorite_missing(item);
+            if absent {
+                removed.push(item.clone());
+            }
+            !absent
+        });
+        if !removed.is_empty() {
+            let tx = self.db.transaction()?;
+            for path in removed {
+                if favorite_missing(&path) {
+                    tx.execute(
+                        "DELETE FROM favorites WHERE path = ?1 AND directory = ?2",
+                        params![path.path.as_os_str().as_bytes(), path.directory],
+                    )?;
+                }
+            }
+            tx.commit()?;
+            return self.favorites();
+        }
+        Ok(items)
+    }
+
+    pub(crate) fn relocate_favorites(&mut self, from: &Path, to: &Path) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let items = {
+            let mut query = tx.prepare("SELECT path, directory FROM favorites")?;
+            query
+                .query_map([], |row| {
+                    Ok((
+                        PathBuf::from(std::ffi::OsString::from_vec(row.get(0)?)),
+                        row.get::<_, bool>(1)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (path, directory) in items {
+            if let Ok(suffix) = path.strip_prefix(from) {
+                let target = if suffix.as_os_str().is_empty() {
+                    to.to_path_buf()
+                } else {
+                    to.join(suffix)
+                };
+                tx.execute(
+                    "INSERT OR REPLACE INTO favorites VALUES (?1, ?2)",
+                    params![target.as_os_str().as_bytes(), directory],
+                )?;
+                tx.execute(
+                    "DELETE FROM favorites WHERE path = ?1",
+                    [path.as_os_str().as_bytes()],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     // Older catalogs stored generated SVGs inline. They are no longer read;
@@ -148,7 +291,8 @@ impl Library {
         let version: i64 = self
             .db
             .pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version >= 2 {
+        // Version 3 introduces favorites; version 4 records completed compaction.
+        if version >= 4 {
             return Ok(());
         }
         self.db.execute(
@@ -161,8 +305,7 @@ impl Library {
         if free > 0 {
             self.db.execute_batch("VACUUM")?;
         }
-        // Only mark maintenance complete after a successful compaction.
-        self.db.pragma_update(None, "user_version", 2)?;
+        self.db.pragma_update(None, "user_version", 4)?;
         Ok(())
     }
 
@@ -544,6 +687,83 @@ fn index(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn opens_upstream_catalog_with_metadata_only_and_no_favorites_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("sample.exp");
+        fs::write(&path, [10, 20]).unwrap();
+        let db_path = root.join("library.sqlite3");
+        let mut lib = Library::new(Connection::open(&db_path).unwrap()).unwrap();
+        lib.scan(root).unwrap();
+        lib.db
+            .execute_batch(
+                "UPDATE designs SET preview=NULL; DROP TABLE favorites; PRAGMA user_version=2;",
+            )
+            .unwrap();
+        drop(lib);
+
+        let lib = Library::new(Connection::open(&db_path).unwrap()).unwrap();
+        let entries = lib.entries_at(Some(root), Some(root)).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].has_preview);
+        assert!(lib.favorites().unwrap().is_empty());
+        let item = Favorite {
+            path,
+            directory: false,
+        };
+        lib.set_favorite(&item, true).unwrap();
+        assert_eq!(lib.favorites().unwrap(), [item]);
+    }
+
+    #[test]
+    fn favorites_persist_follow_relocations_and_prune_missing_items() {
+        let root = std::env::temp_dir().join(format!("stitchhub-favorites-{}", std::process::id()));
+        let from = root.join("from");
+        let to = root.join("to");
+        fs::create_dir_all(&from).unwrap();
+        let db = root.join("library.sqlite3");
+        {
+            let mut legacy = Library::new(Connection::open(&db).unwrap()).unwrap();
+            legacy.register(&root, "Coleção existente").unwrap();
+            legacy
+                .db
+                .execute_batch("DROP TABLE favorites; PRAGMA user_version = 1;")
+                .unwrap();
+        }
+        let folder = Favorite {
+            path: from.clone(),
+            directory: true,
+        };
+        let file = Favorite {
+            path: from.join("design.dst"),
+            directory: false,
+        };
+        fs::write(&file.path, []).unwrap();
+        {
+            let lib = Library::new(Connection::open(&db).unwrap()).unwrap();
+            assert_eq!(lib.collections().unwrap()[0].name, "Coleção existente");
+            lib.set_favorite(&folder, true).unwrap();
+            lib.set_favorite(&file, true).unwrap();
+            lib.set_favorite(&file, true).unwrap();
+            assert_eq!(lib.favorites().unwrap(), [folder, file]);
+        }
+
+        let mut lib = Library::new(Connection::open(&db).unwrap()).unwrap();
+        fs::rename(&from, &to).unwrap();
+        lib.relocate_favorites(&from, &to).unwrap();
+        let mut items = lib.favorites().unwrap();
+        assert_eq!(items[0].path, to);
+        assert_eq!(items[1].path, to.join("design.dst"));
+        fs::remove_file(&items[1].path).unwrap();
+        items.pop();
+        assert_eq!(lib.prune_favorites().unwrap(), items);
+        lib.set_favorite(&items[0], false).unwrap();
+        assert!(lib.favorites().unwrap().is_empty());
+        drop(lib);
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn only_catalog_changes_trigger_refresh() {

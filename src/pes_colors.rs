@@ -11,17 +11,25 @@ impl<'a> Header<'a> {
         self.0 = rest;
         Some(value)
     }
-    fn string(&mut self) -> Option<()> {
+    fn string(&mut self) -> Option<&'a [u8]> {
         let len = usize::from(self.take(1)?[0]);
-        self.take(len)?;
-        Some(())
+        self.take(len)
     }
     fn short(&mut self) -> Option<u16> {
         Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
     }
 }
 
-pub(crate) fn chart(data: &[u8]) -> Option<Vec<u32>> {
+pub(crate) struct Thread<'a> {
+    pub rgb_offset: usize,
+    pub color: u32,
+    pub catalogue: &'a [u8],
+    pub description: &'a [u8],
+    pub brand: &'a [u8],
+    pub chart: &'a [u8],
+}
+
+pub(crate) fn threads(data: &[u8]) -> Option<Vec<Thread<'_>>> {
     let version = data.get(..8)?;
     let (before_image, after_image, hoop_name) = match version {
         b"#PES0050" | b"#PES0055" | b"#PES0056" => (24, 24, false),
@@ -55,17 +63,35 @@ pub(crate) fn chart(data: &[u8]) -> Option<Vec<u32>> {
     if count == 0 || count > 256 {
         return None;
     }
-    let mut colors = Vec::with_capacity(count);
+    let mut threads = Vec::with_capacity(count);
     for _ in 0..count {
-        h.string()?; // catalogue number
+        let catalogue = h.string()?;
+        let rgb_offset = offset - h.0.len();
         let rgb = h.take(3)?;
-        colors.push(u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]]));
+        let color = u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]]);
         h.take(5)?;
-        for _ in 0..3 {
-            h.string()?; // description, brand, chart
-        }
+        let description = h.string()?;
+        let brand = h.string()?;
+        let chart = h.string()?;
+        threads.push(Thread {
+            rgb_offset,
+            color,
+            catalogue,
+            description,
+            brand,
+            chart,
+        });
     }
-    Some(colors)
+    Some(threads)
+}
+
+pub(crate) fn chart(data: &[u8]) -> Option<Vec<u32>> {
+    Some(
+        threads(data)?
+            .into_iter()
+            .map(|thread| thread.color)
+            .collect(),
+    )
 }
 
 // A full chart follows sewing order. A shorter chart assigns entries to

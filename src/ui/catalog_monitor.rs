@@ -141,7 +141,8 @@ pub(super) fn refresh(ui: &Ui, changed: &[PathBuf]) {
                     }
                     // New/removed subfolders are reflected in the visible tree.
                     clear(&u.folders);
-                    u.folder_button("Todas as bibliotecas", Source::Fixed(None));
+                    u.library_navigation();
+                    u.collections_heading(!collections.is_empty());
                     for collection in collections {
                         u.library_tree(collection, source.collection());
                     }
