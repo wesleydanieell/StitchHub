@@ -197,14 +197,15 @@ fn build(body: &gtk::Box, editor: &Rc<Editor>, title: &str) {
     status.set_margin_bottom(10);
     editor.status.set(Some(&status));
 
-    let (preview, drawing) = preview(editor);
+    let selection = list_blocks(&blocks);
+    let (preview, drawing) = preview(editor, blocks.clone(), selection.clone());
     let split = gtk::Paned::new(gtk::Orientation::Horizontal);
     split.set_position(285);
     split.set_resize_start_child(false);
     split.set_shrink_start_child(false);
     split.set_wide_handle(false);
     split.set_vexpand(true);
-    split.set_start_child(Some(&sidebar(editor, blocks, &drawing)));
+    split.set_start_child(Some(&sidebar(editor, blocks, selection, &drawing)));
     split.set_end_child(Some(&preview));
     body.append(&split);
     body.append(&status);
@@ -250,9 +251,9 @@ fn list_blocks(blocks: &[ColorBlock]) -> gtk::SingleSelection {
 fn sidebar(
     editor: &Rc<Editor>,
     blocks: Rc<Vec<ColorBlock>>,
+    selection: gtk::SingleSelection,
     drawing: &gtk::DrawingArea,
 ) -> gtk::Box {
-    let selection = list_blocks(&blocks);
     let factory = gtk::SignalListItemFactory::new();
     let document = editor.document.clone();
     let rows = blocks.clone();
@@ -427,9 +428,13 @@ fn sidebar(
     {
         let refresh = refresh.clone();
         let syncing = syncing.clone();
+        let drawing = drawing.downgrade();
         selection.connect_selected_notify(move |_| {
             if !syncing.get() {
                 refresh(true);
+                if let Some(drawing) = drawing.upgrade() {
+                    drawing.queue_draw();
+                }
             }
         });
     }
@@ -514,7 +519,11 @@ fn parse_color(text: &str) -> Option<u32> {
         .flatten()
 }
 
-fn preview(editor: &Editor) -> (gtk::Box, gtk::DrawingArea) {
+fn preview(
+    editor: &Editor,
+    blocks: Rc<Vec<ColorBlock>>,
+    selection: gtk::SingleSelection,
+) -> (gtk::Box, gtk::DrawingArea) {
     let (viewport, pane) = viewport::Viewport::new(false, true);
     pane.set_margin_top(12);
     pane.set_margin_start(10);
@@ -542,20 +551,43 @@ fn preview(editor: &Editor) -> (gtk::Box, gtk::DrawingArea) {
             (h - dh * scale) / 2. + h * cam.y,
         );
         let colors = colors.borrow();
+        let sequence = &document.design.sequence;
+        let project = |x, y| {
+            (
+                ox + (f64::from(x) - f64::from(l)) * scale,
+                oy + (f64::from(y) - f64::from(t)) * scale,
+            )
+        };
         draw_sequence(
             cr,
-            &document.design.sequence,
-            0..document.design.sequence.len(),
-            |x, y| {
-                (
-                    ox + (f64::from(x) - f64::from(l)) * scale,
-                    oy + (f64::from(y) - f64::from(t)) * scale,
-                )
-            },
+            sequence,
+            0..sequence.len(),
+            project,
             |step| effective_color(&colors, step.block, step.color),
             false,
             1.3,
         );
+        if let Some(block) = blocks.get(selection.selected() as usize) {
+            let selected_color = effective_color(&colors, block.index, block.color);
+            let matching_blocks = || {
+                blocks.iter().filter(|block| {
+                    effective_color(&colors, block.index, block.color) == selected_color
+                })
+            };
+            for (color, width) in [(0x2459B3, 4.5), (selected_color, 1.3)] {
+                for block in matching_blocks() {
+                    draw_sequence(
+                        cr,
+                        sequence,
+                        block.start..block.end,
+                        project,
+                        |_| color,
+                        false,
+                        width,
+                    );
+                }
+            }
+        }
     });
     (pane, area)
 }
