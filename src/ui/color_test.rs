@@ -560,7 +560,7 @@ fn preview(
         };
         if let Some(block) = blocks.get(selection.selected() as usize) {
             let selected_color = effective_color(&colors, block.index, block.color);
-            let draw_silhouette = |width| {
+            let draw_silhouette = |width, color| {
                 for block in blocks.iter().filter(|block| {
                     effective_color(&colors, block.index, block.color) == selected_color
                 }) {
@@ -569,24 +569,30 @@ fn preview(
                         sequence,
                         block.start..block.end,
                         project,
-                        |_| 0x367AF5,
+                        |_| color,
                         false,
                         width,
                     );
                 }
             };
 
-            // Widen the stitches into a shared silhouette before fading its outer edge.
+            // Keep a bright rim where the silhouette meets the softer outer glow.
+            let silhouette_width = 8.;
             cr.push_group();
-            for (width, opacity) in [(18., 0.08), (16., 0.12), (14., 0.17), (12., 0.23)] {
+            for (extra_width, color, opacity) in [
+                (8., 0x367AF5, 0.08),
+                (6., 0x367AF5, 0.14),
+                (4., 0x367AF5, 0.24),
+                (2., 0x1688FF, 0.90),
+            ] {
                 cr.push_group();
-                draw_silhouette(width);
+                draw_silhouette(silhouette_width + extra_width, color);
                 if cr.pop_group_to_source().is_ok() {
                     let _ = cr.paint_with_alpha(opacity);
                 }
             }
             cr.set_operator(cairo::Operator::DestOut);
-            draw_silhouette(10.);
+            draw_silhouette(silhouette_width, 0);
             if cr.pop_group_to_source().is_ok() {
                 let _ = cr.paint();
             }
