@@ -558,6 +558,45 @@ fn preview(
                 oy + (f64::from(y) - f64::from(t)) * scale,
             )
         };
+        if let Some(block) = blocks.get(selection.selected() as usize) {
+            let selected_color = effective_color(&colors, block.index, block.color);
+            let draw_silhouette = |width| {
+                for block in blocks.iter().filter(|block| {
+                    effective_color(&colors, block.index, block.color) == selected_color
+                }) {
+                    draw_sequence(
+                        cr,
+                        sequence,
+                        block.start..block.end,
+                        project,
+                        |_| 0x367AF5,
+                        false,
+                        width,
+                    );
+                }
+            };
+
+            // Widen the stitches into a shared silhouette before fading its outer edge.
+            cr.push_group();
+            for (width, opacity) in [
+                (26., 0.06),
+                (23., 0.09),
+                (20., 0.13),
+                (17., 0.20),
+                (14., 0.30),
+            ] {
+                cr.push_group();
+                draw_silhouette(width);
+                if cr.pop_group_to_source().is_ok() {
+                    let _ = cr.paint_with_alpha(opacity);
+                }
+            }
+            cr.set_operator(cairo::Operator::DestOut);
+            draw_silhouette(14.);
+            if cr.pop_group_to_source().is_ok() {
+                let _ = cr.paint();
+            }
+        }
         draw_sequence(
             cr,
             sequence,
@@ -567,27 +606,6 @@ fn preview(
             false,
             1.3,
         );
-        if let Some(block) = blocks.get(selection.selected() as usize) {
-            let selected_color = effective_color(&colors, block.index, block.color);
-            let matching_blocks = || {
-                blocks.iter().filter(|block| {
-                    effective_color(&colors, block.index, block.color) == selected_color
-                })
-            };
-            for (color, width) in [(0x2459B3, 4.5), (selected_color, 1.3)] {
-                for block in matching_blocks() {
-                    draw_sequence(
-                        cr,
-                        sequence,
-                        block.start..block.end,
-                        project,
-                        |_| color,
-                        false,
-                        width,
-                    );
-                }
-            }
-        }
     });
     (pane, area)
 }
