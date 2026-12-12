@@ -578,13 +578,7 @@ fn preview(
 
             // Widen the stitches into a shared silhouette before fading its outer edge.
             cr.push_group();
-            for (width, opacity) in [
-                (26., 0.06),
-                (23., 0.09),
-                (20., 0.13),
-                (17., 0.20),
-                (14., 0.30),
-            ] {
+            for (width, opacity) in [(18., 0.08), (16., 0.12), (14., 0.17), (12., 0.23)] {
                 cr.push_group();
                 draw_silhouette(width);
                 if cr.pop_group_to_source().is_ok() {
@@ -592,7 +586,7 @@ fn preview(
                 }
             }
             cr.set_operator(cairo::Operator::DestOut);
-            draw_silhouette(14.);
+            draw_silhouette(10.);
             if cr.pop_group_to_source().is_ok() {
                 let _ = cr.paint();
             }
