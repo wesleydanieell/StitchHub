@@ -6,6 +6,10 @@ appdir=build/StitchHub.AppDir
 desktop=data/io.github.stitchhub.StitchHub.desktop
 icon=data/icons/hicolor/scalable/apps/io.github.stitchhub.StitchHub.svg
 mkdir -p "$appdir/usr/share" dist
+loader=$(find /usr/lib -name libpixbufloader-svg.so -print -quit)
+query_loaders=$(find /usr/lib -name gdk-pixbuf-query-loaders -print -quit)
+test -f "$loader"
+test -x "$query_loaders"
 
 tool_dir=$(mktemp -d)
 trap 'rm -rf "$tool_dir"' EXIT
@@ -24,11 +28,13 @@ download_tool AppImage/appimagetool 1.9.1 appimagetool-x86_64.AppImage \
 
 "$tool_dir/linuxdeploy-x86_64.AppImage" --appimage-extract-and-run \
     --appdir "$appdir" --executable target/release/stitchhub \
-    --desktop-file "$desktop" --icon-file "$icon" --custom-apprun packaging/AppRun
+    --library "$loader" --desktop-file "$desktop" --icon-file "$icon" --custom-apprun packaging/AppRun
 
 mkdir -p "$appdir/usr/share/icons" "$appdir/usr/share/glib-2.0/schemas" "$appdir/usr/share/doc/stitchhub"
 cp -a /usr/share/icons/{Adwaita,hicolor} "$appdir/usr/share/icons/"
 install -Dm644 "$icon" "$appdir/usr/share/icons/hicolor/scalable/apps/${icon##*/}"
+"$query_loaders" "$loader" | sed 's|^".*/libpixbufloader-svg\.so"$|"@APPDIR@/usr/lib/libpixbufloader-svg.so"|' > "$appdir/usr/share/svg-loader.cache"
+grep -q '"svg"' "$appdir/usr/share/svg-loader.cache"
 cp /usr/share/glib-2.0/schemas/gschemas.compiled "$appdir/usr/share/glib-2.0/schemas/"
 cp LICENSE licenses/pyembroidery-MIT.txt "$appdir/usr/share/doc/stitchhub/"
 for copyright in /usr/share/doc/*/copyright; do

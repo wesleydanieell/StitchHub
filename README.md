@@ -156,7 +156,7 @@ cargo clippy --locked --all-targets -- -D warnings
 - [ ] Verify physical-machine batch delivery, reconnect and address recovery.
 - [ ] Expand verified model compatibility and validate converted PES on hardware.
 - [ ] Improve accessibility, reduced-motion behavior and interaction reliability.
-- [ ] Automate builds and tests, package the application and publish Linux releases.
+- [x] Build, test and publish Linux AppImage and portable Windows releases.
 
 See the [development notes](docs/development.md) for the detailed implementation
 history, validation records and known limitations.
