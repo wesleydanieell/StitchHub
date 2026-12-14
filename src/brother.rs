@@ -3,7 +3,7 @@ use std::fmt;
 use std::io::{Read, Write};
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -139,13 +139,11 @@ pub struct Files {
 // Serialize PEDXML sessions across the desktop and CLI. Diagnostic /info
 // requests do not open a PEDXML session and can run independently.
 fn session_lock() -> Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    Ok(std::fs::OpenOptions::new()
+    Ok(crate::platform::private_file()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .mode(0o600)
         .open(crate::data_dir()?.join("machine-session.lock"))?)
 }
 
@@ -271,7 +269,7 @@ impl Brother {
     ) -> Result<Response> {
         // The machine has a self-signed certificate and legacy RSA TLS.
         // Restrict the exception to this explicit LAN address; do not use proxies.
-        let mut cmd = Command::new("curl");
+        let mut cmd = crate::platform::curl_command()?;
         // Prevent accidental TLS session key logging through inherited settings.
         cmd.env_remove("SSLKEYLOGFILE");
         cmd.args([

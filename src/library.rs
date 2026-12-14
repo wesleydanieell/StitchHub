@@ -1,6 +1,7 @@
 use crate::pec::Design;
 use rusqlite::{Connection, params};
 use std::fs::{self, Metadata};
+#[cfg(unix)]
 use std::os::unix::{
     ffi::{OsStrExt, OsStringExt},
     fs::MetadataExt,
@@ -183,7 +184,7 @@ impl Library {
         Ok(query
             .query_map([], |row| {
                 Ok(Favorite {
-                    path: std::ffi::OsString::from_vec(row.get(0)?).into(),
+                    path: favorite_path(row.get(0)?)?,
                     directory: row.get(1)?,
                 })
             })?
@@ -194,7 +195,7 @@ impl Library {
         let _guard = FAVORITE_PATHS_LOCK
             .lock()
             .map_err(|_| "Operação de favoritos interrompida")?;
-        let key = item.path.as_os_str().as_bytes();
+        let key = favorite_key(&item.path);
         if active {
             let metadata = fs::symlink_metadata(&item.path)?;
             if !item.path.is_absolute()
@@ -236,7 +237,7 @@ impl Library {
                 if favorite_missing(&path) {
                     tx.execute(
                         "DELETE FROM favorites WHERE path = ?1 AND directory = ?2",
-                        params![path.path.as_os_str().as_bytes(), path.directory],
+                        params![favorite_key(&path.path), path.directory],
                     )?;
                 }
             }
@@ -254,10 +255,7 @@ impl Library {
             let mut query = tx.prepare("SELECT path, directory FROM favorites")?;
             query
                 .query_map([], |row| {
-                    Ok((
-                        PathBuf::from(std::ffi::OsString::from_vec(row.get(0)?)),
-                        row.get::<_, bool>(1)?,
-                    ))
+                    Ok((favorite_path(row.get(0)?)?, row.get::<_, bool>(1)?))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
@@ -270,11 +268,11 @@ impl Library {
                 };
                 tx.execute(
                     "INSERT OR REPLACE INTO favorites VALUES (?1, ?2)",
-                    params![target.as_os_str().as_bytes(), directory],
+                    params![favorite_key(&target), directory],
                 )?;
                 tx.execute(
                     "DELETE FROM favorites WHERE path = ?1",
-                    [path.as_os_str().as_bytes()],
+                    [favorite_key(&path)],
                 )?;
             }
         }
@@ -616,6 +614,49 @@ pub(crate) fn preview_supported(path: &Path) -> bool {
     })
 }
 
+fn favorite_key(path: &Path) -> std::borrow::Cow<'_, [u8]> {
+    #[cfg(unix)]
+    return path.as_os_str().as_bytes().into();
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        path.as_os_str()
+            .encode_wide()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>()
+            .into()
+    }
+}
+
+fn favorite_path(key: Vec<u8>) -> rusqlite::Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        if key.contains(&0) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(std::ffi::OsString::from_vec(key).into())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        let units = key.chunks_exact(2);
+        if !units.remainder().is_empty() {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let wide: Vec<_> = units
+            .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+            .collect();
+        Ok(std::ffi::OsString::from_wide(&wide).into())
+    }
+}
+
+#[cfg(windows)]
+fn signature(m: &Metadata) -> (i64, i64, i64) {
+    use std::os::windows::fs::MetadataExt;
+    (m.len() as i64, m.last_write_time() as i64, 0)
+}
+
+#[cfg(unix)]
 fn signature(m: &Metadata) -> (i64, i64, i64) {
     (m.len() as i64, m.mtime(), m.mtime_nsec())
 }
@@ -961,6 +1002,7 @@ mod tests {
         fs::create_dir(temp.join("sub")).unwrap();
         fs::write(temp.join("sub/a.PES"), b"broken").unwrap();
         fs::write(temp.join("ignored.txt"), b"ignored").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&temp, temp.join("loop")).unwrap();
         let mut lib = Library::new(Connection::open_in_memory().unwrap()).unwrap();
         assert_eq!(

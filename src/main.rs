@@ -13,6 +13,7 @@ mod pec;
 mod pes_colors;
 mod pes_writer;
 mod planning;
+mod platform;
 mod queue;
 mod step_export;
 mod stitch_steps;
@@ -22,15 +23,20 @@ mod vp3;
 
 use brother::Brother;
 use queue::Queue;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn data_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    #[cfg(unix)]
     let root = std::env::var_os("XDG_DATA_HOME")
         .filter(|path| Path::new(path).is_absolute())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
+    #[cfg(windows)]
+    let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let root = root
         .ok_or("No application data directory")?
         .join("stitchhub");
     ensure_private_data_dir(&root)?;
@@ -38,15 +44,23 @@ fn data_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
 }
 
 fn ensure_private_data_dir(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(root)?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(root)?;
     let metadata = std::fs::symlink_metadata(root)?;
-    if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+    #[cfg(unix)]
+    let restricted = metadata.permissions().mode() & 0o077 == 0;
+    #[cfg(windows)]
+    let restricted = {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    };
+    if !metadata.is_dir() || !restricted {
         return Err(
-            "StitchHub data directory must be a private directory (mode 0700), not a symbolic link"
-                .into(),
+            "StitchHub requires a private application data directory without symbolic links".into(),
         );
     }
     Ok(())
@@ -240,7 +254,7 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod privacy_tests {
     use super::*;
     use std::os::unix::fs::symlink;

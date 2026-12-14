@@ -262,6 +262,7 @@ mod tests {
     use super::*;
     use crate::{design_builder::Builder, pec::Command};
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn source() -> Design {
@@ -279,6 +280,7 @@ mod tests {
         let copy = dir.path().join("variante.pes");
         let old = pes_writer::encode(&source()).unwrap();
         fs::write(&file, &old).unwrap();
+        #[cfg(unix)]
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         let session = PaletteEdit::open(&file).unwrap();
         assert_eq!(session.replacement_path(), Some(file.as_path()));
@@ -299,6 +301,7 @@ mod tests {
         }));
         session.replace(&colors).unwrap();
         assert_eq!(fs::read(&file).unwrap(), updated);
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
@@ -313,15 +316,18 @@ mod tests {
     fn changed_original_and_symlink_are_not_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("original.pes");
-        let link = dir.path().join("atalho.pes");
         fs::write(&file, pes_writer::encode(&source()).unwrap()).unwrap();
-        std::os::unix::fs::symlink(&file, &link).unwrap();
-        assert!(
-            PaletteEdit::open(&link)
-                .unwrap()
-                .replacement_path()
-                .is_none()
-        );
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("atalho.pes");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(
+                PaletteEdit::open(&link)
+                    .unwrap()
+                    .replacement_path()
+                    .is_none()
+            );
+        }
         let session = PaletteEdit::open(&file).unwrap();
         let newer = b"arquivo alterado externamente";
         fs::write(&file, newer).unwrap();

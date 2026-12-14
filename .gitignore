@@ -24,3 +24,6 @@
 /local/
 /private/
 /diagnostics/
+
+/build/
+/dist/

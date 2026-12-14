@@ -42,6 +42,7 @@ pub(crate) fn sweep<T: Send>(
     found
 }
 
+#[cfg(any(unix, test))]
 pub(crate) fn neighbours(networks: &[String], json: &str) -> Vec<Ipv4Addr> {
     let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(json) else {
         return vec![];
@@ -71,6 +72,7 @@ pub(crate) fn neighbours(networks: &[String], json: &str) -> Vec<Ipv4Addr> {
     ips
 }
 
+#[cfg(unix)]
 pub(crate) fn nearby_hosts(networks: &[String]) -> Vec<Ipv4Addr> {
     std::process::Command::new("ip")
         .args(["-j", "-4", "neigh", "show"])
@@ -80,6 +82,11 @@ pub(crate) fn nearby_hosts(networks: &[String]) -> Vec<Ipv4Addr> {
         .map_or_else(Vec::new, |o| {
             neighbours(networks, &String::from_utf8_lossy(&o.stdout))
         })
+}
+
+#[cfg(windows)]
+pub(crate) fn nearby_hosts(_networks: &[String]) -> Vec<Ipv4Addr> {
+    Vec::new()
 }
 
 pub fn discover(network: &str) -> Result<Vec<(Ipv4Addr, Info)>, Box<dyn std::error::Error>> {

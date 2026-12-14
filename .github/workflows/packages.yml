@@ -1,0 +1,99 @@
+name: Desktop packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'packaging/**'
+      - '.github/workflows/packages.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libsqlite3-dev librsvg2-common pkg-config curl xvfb xauth
+          rustup toolchain install stable --profile minimal
+      - name: Build, package and smoke test
+        run: |
+          cargo +stable test --locked
+          cargo +stable build --release --locked
+          version=$(cargo +stable pkgid --locked | sed 's/.*@//')
+          bash packaging/linux.sh "$version"
+          appimage="dist/StitchHub-$version-linux-x86_64.AppImage"
+          export XDG_DATA_HOME=$(mktemp -d)
+          "$appimage" --appimage-extract-and-run queue list
+          set +e
+          xvfb-run -a timeout 10s env GSK_RENDERER=cairo "$appimage" --appimage-extract-and-run > gui.log 2>&1
+          status=$?
+          set -e
+          cat gui.log
+          test "$status" -eq 124
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: dist/*.AppImage
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            zip
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+            mingw-w64-ucrt-x86_64-hicolor-icon-theme
+      - name: Build and package
+        shell: msys2 {0}
+        run: |
+          cargo test --locked
+          cargo build --release --locked
+          version=$(cargo pkgid --locked | sed 's/.*@//')
+          bash packaging/windows.sh "$version"
+      - name: Smoke test extracted ZIP
+        shell: pwsh
+        run: |
+          Expand-Archive (Get-ChildItem dist/*.zip).FullName -DestinationPath smoke
+          $bin = (Get-ChildItem smoke/*/bin -Directory).FullName
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'stitchhub-smoke'
+          $env:GSK_RENDERER = 'cairo'
+          & "$bin\stitchhub.exe" queue list
+          if ($LASTEXITCODE -ne 0) { throw "Queue smoke test failed ($LASTEXITCODE)" }
+          $curl = & "$bin\curl.exe" --version
+          if ($LASTEXITCODE -ne 0 -or $curl[0] -notmatch 'OpenSSL') { throw "Bundled curl requires OpenSSL" }
+          $gui = Start-Process "$bin\stitchhub.exe" -PassThru
+          try {
+            for ($i = 0; $i -lt 30; $i++) {
+              if ($gui.HasExited) { throw "GUI exited with code $($gui.ExitCode)" }
+              if ((Get-Process -Id $gui.Id).MainWindowTitle -match 'StitchHub') { return }
+              Start-Sleep -Seconds 1
+            }
+            throw 'StitchHub window did not open'
+          } finally {
+            if (!$gui.HasExited) { Stop-Process -Id $gui.Id }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: dist/*.zip
+          if-no-files-found: error

@@ -1,9 +1,8 @@
 use crate::brother::{Brother, Delivery, read_pes};
 use crate::hoops::{Fit, Hoop};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::net::Ipv4Addr;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -179,12 +178,11 @@ struct Job {
 impl Queue {
     pub fn open() -> Result<Self> {
         let root = crate::data_dir()?;
-        let lock = OpenOptions::new()
+        let lock = crate::platform::private_file()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .mode(0o600)
             .open(root.join("queue.lock"))?;
         lock.try_lock()
             .map_err(|_| "Another StitchHub queue operation is running")?;

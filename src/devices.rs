@@ -5,7 +5,6 @@ use crate::{
 use rusqlite::{Connection, params};
 use std::{
     net::Ipv4Addr,
-    process::Command,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -313,18 +312,33 @@ pub fn forget(id: &str) -> Result<()> {
 }
 
 fn local_networks() -> Result<Vec<String>> {
-    let output = Command::new("ip")
+    #[cfg(unix)]
+    let output = std::process::Command::new("ip")
         .args(["-j", "-4", "route", "show", "scope", "link"])
+        .output()?;
+    #[cfg(windows)]
+    let output = crate::platform::powershell_command()?
+        .args([
+            "-NoProfile", "-NonInteractive", "-Command",
+            "Get-NetRoute -AddressFamily IPv4 -NextHop 0.0.0.0 -ErrorAction Stop | Select-Object -ExpandProperty DestinationPrefix",
+        ])
         .output()?;
     if !output.status.success() {
         return Err("Unable to read local IPv4 routes".into());
     }
-    let routes: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout)?;
+    #[cfg(unix)]
+    let routes = serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout)?
+        .into_iter()
+        .filter_map(|route| route["dst"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    #[cfg(windows)]
+    let routes = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| line.trim().to_owned())
+        .collect::<Vec<_>>();
     let mut nets = vec![];
-    for r in routes {
-        let Some(dst) = r["dst"].as_str() else {
-            continue;
-        };
+    for dst in routes {
+        let dst = dst.as_str();
         if let Some((addr, "24")) = dst.split_once('/')
             && addr.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_private())
             && !nets.iter().any(|n| n == dst)
