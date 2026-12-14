@@ -607,7 +607,7 @@ pub(super) fn folder_menu(
         ("folder-move-symbolic", "Mover para…", FolderAction::Move),
     ] {
         if action != FolderAction::Create
-            && (library_root || path == Path::new("/") || path == gtk::glib::home_dir())
+            && (library_root || path.parent().is_none() || path == gtk::glib::home_dir())
         {
             continue;
         }
@@ -661,7 +661,7 @@ fn folder_dialog(ui: &Ui, path: PathBuf, action: FolderAction) {
         entry.set_text(&super::name(&path));
     }
     if action == FolderAction::Move {
-        entry.set_text(&path.parent().unwrap_or(Path::new("/")).to_string_lossy());
+        entry.set_text(&path.parent().unwrap_or(&path).to_string_lossy());
     }
     entry.set_placeholder_text(Some(if action == FolderAction::Move {
         "Caminho absoluto do destino"

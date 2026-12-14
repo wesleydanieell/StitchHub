@@ -11,7 +11,7 @@
 ![GTK 4](https://img.shields.io/badge/GTK-4-46a05e?logo=gtk&logoColor=white)
 ![Status: Development preview](https://img.shields.io/badge/status-development%20preview-orange)
 
-**A native Linux workspace for managing, previewing and transferring machine embroidery designs.**
+**A desktop workspace for managing, previewing and transferring machine embroidery designs.**
 
 StitchHub brings design libraries, stitch inspection, hoop planning and a
 persistent transfer queue into one desktop application built with Rust, GTK 4,
@@ -63,8 +63,17 @@ PES only; check hoop fit, colors and commands before using any converted file.
 
 ## Getting started
 
-StitchHub is currently a development preview. Build from source on Linux;
-packaged releases are planned.
+Download a package from [GitHub Releases](https://github.com/wesleydanieell/StitchHub/releases/latest).
+
+- **Linux x86-64:** download the AppImage, make it executable with
+  `chmod +x StitchHub-*-linux-x86_64.AppImage`, and launch it. The build
+  uses Ubuntu 24.04 as its runtime baseline. FUSE is needed for normal
+  AppImage launch. On systems without FUSE, pass
+  `--appimage-extract-and-run` to the AppImage.
+- **Windows x86-64:** extract the entire ZIP and open `bin\stitchhub.exe`.
+  The portable package includes the GTK and Libadwaita runtime.
+
+You can also build StitchHub from source on Linux using the instructions below.
 
 ### Requirements
 
@@ -147,7 +156,7 @@ cargo clippy --locked --all-targets -- -D warnings
 - [ ] Verify physical-machine batch delivery, reconnect and address recovery.
 - [ ] Expand verified model compatibility and validate converted PES on hardware.
 - [ ] Improve accessibility, reduced-motion behavior and interaction reliability.
-- [ ] Automate builds and tests, package the application and publish Linux releases.
+- [x] Build, test and publish Linux AppImage and portable Windows releases.
 
 See the [development notes](docs/development.md) for the detailed implementation
 history, validation records and known limitations.

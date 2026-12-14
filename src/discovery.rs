@@ -42,11 +42,12 @@ pub(crate) fn sweep<T: Send>(
     found
 }
 
+#[cfg(any(unix, test))]
 pub(crate) fn neighbours(networks: &[String], json: &str) -> Vec<Ipv4Addr> {
     let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(json) else {
         return vec![];
     };
-    let mut ips = rows
+    let ips = rows
         .iter()
         .filter(|r| r["lladdr"].as_str().is_some())
         .filter(|r| {
@@ -57,6 +58,16 @@ pub(crate) fn neighbours(networks: &[String], json: &str) -> Vec<Ipv4Addr> {
             })
         })
         .filter_map(|r| r["dst"].as_str()?.parse::<Ipv4Addr>().ok())
+        .collect::<Vec<_>>();
+    private_neighbours(networks, ips)
+}
+
+fn private_neighbours(
+    networks: &[String],
+    candidates: impl IntoIterator<Item = Ipv4Addr>,
+) -> Vec<Ipv4Addr> {
+    let mut ips = candidates
+        .into_iter()
         .filter(|ip| {
             ip.is_private()
                 && networks.iter().any(|n| {
@@ -71,6 +82,7 @@ pub(crate) fn neighbours(networks: &[String], json: &str) -> Vec<Ipv4Addr> {
     ips
 }
 
+#[cfg(unix)]
 pub(crate) fn nearby_hosts(networks: &[String]) -> Vec<Ipv4Addr> {
     std::process::Command::new("ip")
         .args(["-j", "-4", "neigh", "show"])
@@ -80,6 +92,30 @@ pub(crate) fn nearby_hosts(networks: &[String]) -> Vec<Ipv4Addr> {
         .map_or_else(Vec::new, |o| {
             neighbours(networks, &String::from_utf8_lossy(&o.stdout))
         })
+}
+
+#[cfg(windows)]
+pub(crate) fn nearby_hosts(networks: &[String]) -> Vec<Ipv4Addr> {
+    if networks.is_empty() {
+        return Vec::new();
+    }
+    let output = crate::platform::powershell_command().and_then(|mut command| {
+        command.args([
+            "-NoProfile", "-NonInteractive", "-Command",
+            "Get-NetNeighbor -AddressFamily IPv4 -ErrorAction Stop | Where-Object { $_.State -in 'Reachable','Stale','Delay','Probe' } | Select-Object -ExpandProperty IPAddress",
+        ]).output()
+    });
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    private_neighbours(
+        networks,
+        text.lines().filter_map(|line| line.trim().parse().ok()),
+    )
 }
 
 pub fn discover(network: &str) -> Result<Vec<(Ipv4Addr, Info)>, Box<dyn std::error::Error>> {

@@ -507,7 +507,7 @@ impl Ui {
         let root = if path.starts_with(&home) {
             home.clone()
         } else {
-            PathBuf::from("/")
+            path.ancestors().last().unwrap_or(path).to_path_buf()
         };
         let mut parts = path
             .ancestors()
@@ -524,8 +524,8 @@ impl Ui {
             let part_name = name(&p);
             let button = gtk::Button::with_label(if p == home {
                 "Pasta pessoal"
-            } else if p == Path::new("/") {
-                "/"
+            } else if p.parent().is_none() {
+                p.to_str().unwrap_or(&part_name)
             } else {
                 &part_name
             });

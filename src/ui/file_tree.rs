@@ -110,13 +110,14 @@ impl Ui {
         // One coherent hierarchy; the current directory is expanded along its full path.
         // Home is the natural root for user files, with filesystem root as an alternative.
         let home = gtk::glib::home_dir();
+        let volume = current.ancestors().last().unwrap_or(current);
         let root = if current.starts_with(&home) {
             home.clone()
         } else {
-            PathBuf::from("/")
+            volume.to_path_buf()
         };
         let other = if root == home {
-            PathBuf::from("/")
+            volume.to_path_buf()
         } else {
             home.clone()
         };
@@ -210,7 +211,7 @@ impl Ui {
                 &c.name
             } else if node.path == home {
                 "Pasta pessoal"
-            } else if node.path == Path::new("/") {
+            } else if node.path.parent().is_none() {
                 "Sistema de arquivos"
             } else {
                 &node_name
@@ -257,7 +258,7 @@ impl Ui {
         if node.directory {
             super::file_actions::folder_drop(self, &button, node.path.clone());
             if !collection.as_ref().is_some_and(|c| c.path == node.path)
-                && node.path != Path::new("/")
+                && node.path.parent().is_some()
                 && node.path != home
             {
                 let drag = gtk::DragSource::builder()
@@ -278,7 +279,7 @@ impl Ui {
             let path = node.path.clone();
             super::file_actions::attach_menu(self, &button, move |u, menu, pop| {
                 super::file_actions::location_actions(u, menu, pop, &path, true);
-                if internal && path != Path::new("/") && path != gtk::glib::home_dir() {
+                if internal && path.parent().is_some() && path != gtk::glib::home_dir() {
                     let u = u.clone();
                     let path = path.clone();
                     super::file_actions::menu_item(

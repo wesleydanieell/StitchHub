@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{self, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -55,10 +54,9 @@ impl Preferences {
                 std::process::id(),
                 SERIAL.fetch_add(1, Ordering::Relaxed)
             ));
-            let mut file = match fs::OpenOptions::new()
+            let mut file = match crate::platform::private_file()
                 .write(true)
                 .create_new(true)
-                .mode(0o600)
                 .open(&temp)
             {
                 Ok(file) => file,
@@ -80,6 +78,7 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     #[test]
     fn preference_save_does_not_follow_legacy_temporary_symlink() {
         use std::os::unix::fs::{PermissionsExt, symlink};

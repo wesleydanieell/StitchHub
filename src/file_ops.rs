@@ -72,7 +72,7 @@ pub(crate) fn relocate_folder(
     validate_name(name)?;
     let source = directory(source)?;
     let parent = directory(parent)?;
-    if source == Path::new("/")
+    if source.parent().is_none()
         || source == gtk::glib::home_dir()
         || roots.iter().any(|r| r.starts_with(&source))
     {
@@ -193,21 +193,24 @@ mod tests {
         fs::write(&a, b"original").unwrap();
         let b = root.join("b.dst");
         fs::write(&b, b"second").unwrap();
-        let link = root.join("link.pes");
-        std::os::unix::fs::symlink(&a, &link).unwrap();
         fs::write(folder.join("b.dst"), b"existing").unwrap();
-        let folder_link = root.join("linked-destination");
-        std::os::unix::fs::symlink(&folder, &folder_link).unwrap();
-        assert!(batch(Operation::Copy, std::slice::from_ref(&a), &folder_link).is_err());
+        #[cfg(unix)]
+        {
+            let link = root.join("link.pes");
+            std::os::unix::fs::symlink(&a, &link).unwrap();
+            let folder_link = root.join("linked-destination");
+            std::os::unix::fs::symlink(&folder, &folder_link).unwrap();
+            assert!(batch(Operation::Copy, std::slice::from_ref(&a), &folder_link).is_err());
+            assert!(
+                batch(Operation::Copy, &[link], &folder).unwrap()[0]
+                    .outcome
+                    .is_err()
+            );
+        }
         assert!(!folder.join("a.PES").exists());
-        let rows = batch(
-            Operation::Copy,
-            &[a.clone(), b.clone(), link.clone()],
-            &folder,
-        )
-        .unwrap();
+        let rows = batch(Operation::Copy, &[a.clone(), b.clone()], &folder).unwrap();
         assert!(rows[0].outcome.is_ok());
-        assert!(rows[1].outcome.is_err() && rows[2].outcome.is_err());
+        assert!(rows[1].outcome.is_err());
         assert_eq!(fs::read(&a).unwrap(), b"original");
         assert_eq!(fs::read(folder.join("a.PES")).unwrap(), b"original");
         assert_eq!(fs::read(folder.join("b.dst")).unwrap(), b"existing");
