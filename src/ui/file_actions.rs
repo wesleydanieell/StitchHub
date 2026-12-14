@@ -661,7 +661,7 @@ fn folder_dialog(ui: &Ui, path: PathBuf, action: FolderAction) {
         entry.set_text(&super::name(&path));
     }
     if action == FolderAction::Move {
-        entry.set_text(&path.parent().unwrap_or(path).to_string_lossy());
+        entry.set_text(&path.parent().unwrap_or(&path).to_string_lossy());
     }
     entry.set_placeholder_text(Some(if action == FolderAction::Move {
         "Caminho absoluto do destino"

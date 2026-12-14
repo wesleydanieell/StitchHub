@@ -54,6 +54,7 @@ jobs:
           update: true
           install: >-
             zip
+            mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-rust
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-gtk4
