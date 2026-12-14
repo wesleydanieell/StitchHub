@@ -3,7 +3,7 @@ name: Desktop packages
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, release/desktop-packages]
     paths:
       - 'packaging/**'
       - '.github/workflows/packages.yml'
