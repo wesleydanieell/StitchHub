@@ -63,8 +63,20 @@ PES only; check hoop fit, colors and commands before using any converted file.
 
 ## Getting started
 
-StitchHub is currently a development preview. Build from source on Linux;
-packaged releases are planned.
+StitchHub is a development preview. Download the Linux x86-64 AppImage from
+[GitHub Releases](https://github.com/wesleydanieell/StitchHub/releases/latest),
+make it executable, and launch it:
+
+```sh
+chmod +x StitchHub-*-linux-x86_64.AppImage
+./StitchHub-*-linux-x86_64.AppImage
+```
+
+The AppImage is built on Ubuntu 24.04. On systems without FUSE, pass
+`--appimage-extract-and-run` to the AppImage. Local machine discovery and
+communication use the system's iproute2 and OpenSSL-compatible curl.
+
+To build from source, follow the instructions below.
 
 ### Requirements
 
@@ -147,7 +159,7 @@ cargo clippy --locked --all-targets -- -D warnings
 - [ ] Verify physical-machine batch delivery, reconnect and address recovery.
 - [ ] Expand verified model compatibility and validate converted PES on hardware.
 - [ ] Improve accessibility, reduced-motion behavior and interaction reliability.
-- [ ] Automate builds and tests, package the application and publish Linux releases.
+- [x] Build, test and publish Linux AppImage releases.
 
 See the [development notes](docs/development.md) for the detailed implementation
 history, validation records and known limitations.

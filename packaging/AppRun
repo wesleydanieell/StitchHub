@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+appdir=$(dirname "$(readlink -f "$0")")
+export XDG_DATA_DIRS="$appdir/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export GSETTINGS_SCHEMA_DIR="$appdir/usr/share/glib-2.0/schemas"
+cache=$(mktemp)
+trap 'rm -f "$cache"' EXIT
+# The cache needs the absolute path to the loader inside this mount.
+escaped_appdir=$(printf '%s' "$appdir" | sed 's/[\&|]/\\&/g')
+sed "s|@APPDIR@|$escaped_appdir|" "$appdir/usr/share/svg-loader.cache" > "$cache"
+export GDK_PIXBUF_MODULE_FILE="$cache"
+"$appdir/usr/bin/stitchhub" "$@"
