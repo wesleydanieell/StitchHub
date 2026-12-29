@@ -607,7 +607,7 @@ pub(super) fn folder_menu(
         ("folder-move-symbolic", "Mover para…", FolderAction::Move),
     ] {
         if action != FolderAction::Create
-            && (library_root || path == Path::new("/") || path == gtk::glib::home_dir())
+            && (library_root || path.parent().is_none() || path == gtk::glib::home_dir())
         {
             continue;
         }

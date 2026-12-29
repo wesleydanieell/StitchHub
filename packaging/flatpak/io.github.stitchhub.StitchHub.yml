@@ -1,0 +1,43 @@
+app-id: io.github.stitchhub.StitchHub
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable//25.08
+command: stitchhub
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --filesystem=home
+modules:
+  - name: stitchhub
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/stitchhub/cargo
+        CARGO_NET_OFFLINE: 'true'
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml --verbose
+      - cargo build --offline --release --locked
+      - install -Dm0755 target/release/stitchhub ${FLATPAK_DEST}/bin/stitchhub
+      - install -Dm0644 data/io.github.stitchhub.StitchHub.desktop ${FLATPAK_DEST}/share/applications/${FLATPAK_ID}.desktop
+      - install -Dm0644 data/icons/hicolor/scalable/apps/io.github.stitchhub.StitchHub.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/${FLATPAK_ID}.svg
+      - install -Dm0644 data/io.github.stitchhub.StitchHub.metainfo.xml ${FLATPAK_DEST}/share/metainfo/${FLATPAK_ID}.metainfo.xml
+      - install -Dm0644 LICENSE ${FLATPAK_DEST}/share/doc/stitchhub/LICENSE
+      - install -Dm0644 licenses/pyembroidery-MIT.txt ${FLATPAK_DEST}/share/doc/stitchhub/pyembroidery-MIT.txt
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - target
+          - build
+          - dist
+          - local
+          - private
+          - diagnostics
+      - cargo-sources.json

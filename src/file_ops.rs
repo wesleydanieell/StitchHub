@@ -72,7 +72,7 @@ pub(crate) fn relocate_folder(
     validate_name(name)?;
     let source = directory(source)?;
     let parent = directory(parent)?;
-    if source == Path::new("/")
+    if source.parent().is_none()
         || source == gtk::glib::home_dir()
         || roots.iter().any(|r| r.starts_with(&source))
     {
@@ -177,6 +177,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn operations_preserve_bytes_and_reject_conflicts() {
         let root = std::env::temp_dir().join(format!("stitchhub-file-ops-{}", std::process::id()));
         fs::create_dir(&root).unwrap();

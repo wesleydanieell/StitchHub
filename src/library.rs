@@ -1,14 +1,16 @@
 use crate::pec::Design;
 use rusqlite::{Connection, params};
 use std::fs::{self, Metadata};
-use std::os::unix::{
-    ffi::{OsStrExt, OsStringExt},
-    fs::MetadataExt,
-};
 use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const DECODER_VERSION: i64 = 7;
+
+fn path_from_db_bytes(bytes: Vec<u8>) -> PathBuf {
+    // SAFETY: stored bytes come only from OsStr::as_encoded_bytes on this platform.
+    let path = unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(&bytes) };
+    PathBuf::from(path.to_owned())
+}
 // Keep deletion checks from observing a move before its favorite paths are remapped.
 pub(crate) static FAVORITE_PATHS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static SCAN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -183,7 +185,7 @@ impl Library {
         Ok(query
             .query_map([], |row| {
                 Ok(Favorite {
-                    path: std::ffi::OsString::from_vec(row.get(0)?).into(),
+                    path: path_from_db_bytes(row.get(0)?),
                     directory: row.get(1)?,
                 })
             })?
@@ -194,7 +196,7 @@ impl Library {
         let _guard = FAVORITE_PATHS_LOCK
             .lock()
             .map_err(|_| "Operação de favoritos interrompida")?;
-        let key = item.path.as_os_str().as_bytes();
+        let key = item.path.as_os_str().as_encoded_bytes();
         if active {
             let metadata = fs::symlink_metadata(&item.path)?;
             if !item.path.is_absolute()
@@ -236,7 +238,7 @@ impl Library {
                 if favorite_missing(&path) {
                     tx.execute(
                         "DELETE FROM favorites WHERE path = ?1 AND directory = ?2",
-                        params![path.path.as_os_str().as_bytes(), path.directory],
+                        params![path.path.as_os_str().as_encoded_bytes(), path.directory],
                     )?;
                 }
             }
@@ -254,10 +256,7 @@ impl Library {
             let mut query = tx.prepare("SELECT path, directory FROM favorites")?;
             query
                 .query_map([], |row| {
-                    Ok((
-                        PathBuf::from(std::ffi::OsString::from_vec(row.get(0)?)),
-                        row.get::<_, bool>(1)?,
-                    ))
+                    Ok((path_from_db_bytes(row.get(0)?), row.get::<_, bool>(1)?))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
@@ -270,11 +269,11 @@ impl Library {
                 };
                 tx.execute(
                     "INSERT OR REPLACE INTO favorites VALUES (?1, ?2)",
-                    params![target.as_os_str().as_bytes(), directory],
+                    params![target.as_os_str().as_encoded_bytes(), directory],
                 )?;
                 tx.execute(
                     "DELETE FROM favorites WHERE path = ?1",
-                    [path.as_os_str().as_bytes()],
+                    [path.as_os_str().as_encoded_bytes()],
                 )?;
             }
         }
@@ -616,8 +615,22 @@ pub(crate) fn preview_supported(path: &Path) -> bool {
     })
 }
 
+#[cfg(unix)]
 fn signature(m: &Metadata) -> (i64, i64, i64) {
+    use std::os::unix::fs::MetadataExt;
     (m.len() as i64, m.mtime(), m.mtime_nsec())
+}
+
+#[cfg(not(unix))]
+fn signature(m: &Metadata) -> (i64, i64, i64) {
+    let modified = m
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+    let (seconds, nanos) = modified.map_or((0, 0), |d| {
+        (d.as_secs() as i64, i64::from(d.subsec_nanos()))
+    });
+    (m.len() as i64, seconds, nanos)
 }
 
 // Thumbnail workers only decode the visible files. A stale revision must not
@@ -961,6 +974,7 @@ mod tests {
         fs::create_dir(temp.join("sub")).unwrap();
         fs::write(temp.join("sub/a.PES"), b"broken").unwrap();
         fs::write(temp.join("ignored.txt"), b"ignored").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&temp, temp.join("loop")).unwrap();
         let mut lib = Library::new(Connection::open_in_memory().unwrap()).unwrap();
         assert_eq!(

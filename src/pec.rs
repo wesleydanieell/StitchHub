@@ -561,6 +561,7 @@ mod tests {
     fn rejects_non_regular_design_sources() {
         let directory = std::env::temp_dir();
         assert!(Design::read(&directory).is_err());
+        #[cfg(unix)]
         assert!(Design::read(Path::new("/dev/zero")).is_err());
     }
 

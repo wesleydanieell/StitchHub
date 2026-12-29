@@ -5,7 +5,6 @@ use crate::{
 use rusqlite::{Connection, params};
 use std::{
     net::Ipv4Addr,
-    process::Command,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -313,26 +312,30 @@ pub fn forget(id: &str) -> Result<()> {
 }
 
 fn local_networks() -> Result<Vec<String>> {
-    let output = Command::new("ip")
+    #[cfg(target_os = "linux")]
+    if let Ok(output) = std::process::Command::new("ip")
         .args(["-j", "-4", "route", "show", "scope", "link"])
-        .output()?;
-    if !output.status.success() {
-        return Err("Unable to read local IPv4 routes".into());
-    }
-    let routes: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout)?;
-    let mut nets = vec![];
-    for r in routes {
-        let Some(dst) = r["dst"].as_str() else {
-            continue;
-        };
-        if let Some((addr, "24")) = dst.split_once('/')
-            && addr.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_private())
-            && !nets.iter().any(|n| n == dst)
-        {
-            nets.push(dst.to_owned());
+        .output()
+        && output.status.success()
+        && let Ok(routes) = serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout)
+    {
+        let mut nets = vec![];
+        for r in routes {
+            let Some(dst) = r["dst"].as_str() else {
+                continue;
+            };
+            if let Some((addr, "24")) = dst.split_once('/')
+                && addr.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_private())
+                && !nets.iter().any(|n| n == dst)
+            {
+                nets.push(dst.to_owned());
+            }
+        }
+        if !nets.is_empty() {
+            return Ok(nets);
         }
     }
-    Ok(nets)
+    discovery::fallback_local_networks()
 }
 
 pub(crate) struct ScanResult {

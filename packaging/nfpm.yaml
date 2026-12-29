@@ -1,0 +1,60 @@
+name: stitchhub
+arch: amd64
+platform: linux
+version: "@VERSION@"
+release: "1"
+section: graphics
+priority: optional
+maintainer: "wesleydanieell <wesleydanieell@users.noreply.github.com>"
+vendor: StitchHub
+homepage: https://github.com/wesleydanieell/StitchHub
+license: MIT
+description: |
+  Native embroidery design library, catalog studio and Brother transfer client.
+  StitchHub manages local design libraries, previews PES/PEC/DST/JEF/EXP/VP3
+  files, plans hoops, exports catalogs and transfers PES designs to compatible
+  Brother machines on a trusted local network.
+contents:
+  - src: "@ROOT@/target/release/stitchhub"
+    dst: /usr/bin/stitchhub
+    file_info:
+      mode: 0755
+  - src: "@ROOT@/data/io.github.stitchhub.StitchHub.desktop"
+    dst: /usr/share/applications/io.github.stitchhub.StitchHub.desktop
+    file_info:
+      mode: 0644
+  - src: "@ROOT@/data/icons/hicolor/scalable/apps/io.github.stitchhub.StitchHub.svg"
+    dst: /usr/share/icons/hicolor/scalable/apps/io.github.stitchhub.StitchHub.svg
+    file_info:
+      mode: 0644
+  - src: "@ROOT@/data/io.github.stitchhub.StitchHub.metainfo.xml"
+    dst: /usr/share/metainfo/io.github.stitchhub.StitchHub.metainfo.xml
+    file_info:
+      mode: 0644
+  - src: "@ROOT@/LICENSE"
+    dst: /usr/share/doc/stitchhub/LICENSE
+    file_info:
+      mode: 0644
+  - src: "@ROOT@/licenses/pyembroidery-MIT.txt"
+    dst: /usr/share/doc/stitchhub/pyembroidery-MIT.txt
+    file_info:
+      mode: 0644
+scripts:
+  postinstall: "@ROOT@/packaging/linux/postinstall.sh"
+overrides:
+  deb:
+    depends:
+      - libgtk-4-1
+      - libadwaita-1-0
+      - libsqlite3-0
+      - librsvg2-2
+      - curl
+      - iproute2
+  rpm:
+    depends:
+      - gtk4
+      - libadwaita
+      - sqlite-libs
+      - librsvg2
+      - curl
+      - iproute2

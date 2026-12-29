@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.stitchhub.StitchHub</id>
+  <name>StitchHub</name>
+  <summary>Manage, preview and transfer machine embroidery designs</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      StitchHub is a native desktop workspace for organizing embroidery design
+      libraries, inspecting stitches and thread colors, planning hoops and
+      transferring PES files to compatible Brother machines on a local network.
+    </p>
+    <p>
+      It supports PES, PEC, DST, JEF, EXP and VP3 previews, a persistent transfer
+      queue, catalog studio exports to PDF and images, and offline command-line
+      inspection and conversion tools.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.stitchhub.StitchHub.desktop</launchable>
+  <url type="homepage">https://github.com/wesleydanieell/StitchHub</url>
+  <url type="bugtracker">https://github.com/wesleydanieell/StitchHub/issues</url>
+  <developer>
+    <name>StitchHub contributors</name>
+  </developer>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/wesleydanieell/StitchHub/main/docs/screenshots/library.png</image>
+      <caption>Design library with thumbnails and hoop compatibility</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/wesleydanieell/StitchHub/main/docs/screenshots/simulation.png</image>
+      <caption>Stitch simulation in the inspector</caption>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="0.1.2" date="2026-12-29"/>
+    <release version="0.1.1" date="2026-12-14"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>StitchHub</string>
+  <key>CFBundleDisplayName</key>
+  <string>StitchHub</string>
+  <key>CFBundleIdentifier</key>
+  <string>io.github.stitchhub.StitchHub</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleExecutable</key>
+  <string>stitchhub</string>
+  <key>CFBundleIconFile</key>
+  <string>StitchHub</string>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.graphics-design</string>
+  <key>NSHumanReadableCopyright</key>
+  <string>StitchHub contributors. MIT License.</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Embroidery design</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>pes</string>
+        <string>pec</string>
+        <string>dst</string>
+        <string>jef</string>
+        <string>exp</string>
+        <string>vp3</string>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>

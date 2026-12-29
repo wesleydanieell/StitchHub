@@ -5,13 +5,14 @@
 # StitchHub
 
 [![Linux CI](https://github.com/wesleydanieell/StitchHub/actions/workflows/ci.yml/badge.svg)](https://github.com/wesleydanieell/StitchHub/actions/workflows/ci.yml)
+[![Release packages](https://github.com/wesleydanieell/StitchHub/actions/workflows/release.yml/badge.svg)](https://github.com/wesleydanieell/StitchHub/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Platform: Linux](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)
+![Platform: Linux, Windows, macOS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb)
 ![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust)
 ![GTK 4](https://img.shields.io/badge/GTK-4-46a05e?logo=gtk&logoColor=white)
 ![Status: Development preview](https://img.shields.io/badge/status-development%20preview-orange)
 
-**A native Linux workspace for managing, previewing and transferring machine embroidery designs.**
+**A native desktop workspace for managing, previewing and transferring machine embroidery designs.**
 
 StitchHub brings design libraries, stitch inspection, hoop planning and a
 persistent transfer queue into one desktop application built with Rust, GTK 4,
@@ -79,18 +80,40 @@ PES only; check hoop fit, colors and commands before using any converted file.
 
 ## Getting started
 
-StitchHub is a development preview. Download the Linux x86-64 AppImage from
-[GitHub Releases](https://github.com/wesleydanieell/StitchHub/releases/latest),
-make it executable, and launch it:
+StitchHub is a development preview. Download a package for your desktop from
+[GitHub Releases](https://github.com/wesleydanieell/StitchHub/releases/latest):
 
-```sh
-chmod +x StitchHub-*-linux-x86_64.AppImage
-./StitchHub-*-linux-x86_64.AppImage
-```
+| Platform | Packages |
+| --- | --- |
+| Linux x86-64 | AppImage, `.deb`, `.rpm`, Flatpak bundle |
+| Windows x86-64 | `.msi` installer, portable `.zip` |
+| macOS | `.dmg` for Apple Silicon (`arm64`) and Intel (`x86_64`) |
 
-The AppImage is built on Ubuntu 24.04. On systems without FUSE, pass
-`--appimage-extract-and-run` to the AppImage. Local machine discovery and
-communication use the system's iproute2 and OpenSSL-compatible curl.
+Linux releases are built on Ubuntu 24.04. The AppImage needs no installation;
+on systems without FUSE, pass `--appimage-extract-and-run` to the AppImage. The
+`.deb` and `.rpm` packages register the desktop launcher and icon, while the
+Flatpak bundle can be installed with `flatpak install --user` and run from the
+application launcher. Flatpak access to the local network and home directory is
+required for registered design libraries and Brother machine transfers.
+
+Windows packages include the GTK/Libadwaita runtime and must be run on 64-bit
+Windows 10 or newer. The MSI installs StitchHub under Program Files and adds a
+Start menu shortcut; the portable zip can be extracted anywhere and started by
+running `stitchhub.exe`. The packages are currently unsigned, so SmartScreen may
+show an unknown-publisher warning.
+
+macOS packages contain the GTK/Libadwaita runtime and the application bundle.
+Open the DMG and drag StitchHub to Applications. The current builds are ad-hoc
+signed but not notarized, so Gatekeeper may require right-clicking the app and
+choosing Open the first time.
+
+Local machine discovery and communication use the system's `curl` and network
+tools. On Linux, OpenSSL-compatible `curl` and `iproute2` are used for the
+legacy Brother TLS compatibility settings and neighbor prioritization. Windows
+and macOS use their system `curl`; if a machine only accepts the legacy OpenSSL
+security level, install an OpenSSL-based `curl` on `PATH`. On Windows and macOS
+subnet discovery and reconnect fall back to the local IPv4 route without
+neighbor-list prioritization.
 
 To build from source, follow the instructions below.
 
@@ -99,7 +122,8 @@ To build from source, follow the instructions below.
 - Recent stable Rust toolchain with Cargo (Rust 2024 edition).
 - GTK 4.10 or newer and Libadwaita 1.5 or newer, with development headers.
 - SQLite development headers and `pkg-config`.
-- `curl` with OpenSSL-compatible TLS; `iproute2` for local machine discovery.
+- Linux: `curl` with OpenSSL-compatible TLS; `iproute2` for local machine discovery.
+- Windows/macOS: system `curl` for machine transfers.
 
 ### Build and run
 
@@ -109,6 +133,40 @@ cd StitchHub
 cargo build --release --locked
 ./target/release/stitchhub
 ```
+
+On Windows, build from an MSYS2 **UCRT64** shell with
+`mingw-w64-ucrt-x86_64-rust`, `gtk4`, `libadwaita`, `sqlite3`, `librsvg`,
+`gdk-pixbuf2`, `adwaita-icon-theme`, `hicolor-icon-theme`, `fontconfig`,
+`gsettings-desktop-schemas` and `pkgconf` installed. On macOS, install the
+Homebrew packages `gtk4`, `libadwaita`, `sqlite`, `librsvg`,
+`adwaita-icon-theme`, `hicolor-icon-theme` and `pkgconf`.
+
+### Release packages
+
+The [release workflow](.github/workflows/release.yml) builds all desktop
+packages on version tags (`v*`) and can also be run manually. A manual run
+uploads the packages as workflow artifacts without publishing a GitHub Release;
+a `v*` tag publishes the GitHub Release and `SHA256SUMS`. Individual packaging
+scripts live in `packaging/`:
+
+```sh
+# Linux x86-64 (build first with cargo build --release --locked)
+bash packaging/linux.sh "$(cargo pkgid --locked | sed 's/.*[@#]//')"
+NFPM=/path/to/nfpm bash packaging/linux-packages.sh 0.1.2
+flatpak-builder --user --force-clean --repo=build/repo build/flatpak \
+  packaging/flatpak/io.github.stitchhub.StitchHub.yml
+
+# Windows UCRT64 shell (build first with cargo build --release --locked)
+bash packaging/windows.sh 0.1.2
+pwsh packaging/windows/make-msi.ps1 -SourceDir build/windows/StitchHub-0.1.2-windows-x86_64 \
+  -Version 0.1.2 -Output dist/StitchHub-0.1.2-windows-x86_64.msi
+
+# macOS (build first with cargo build --release --locked)
+bash packaging/macos.sh 0.1.2
+```
+
+See [docs/releases.md](docs/releases.md) for package contents, architecture
+notes and current signing limitations.
 
 ### Desktop integration (optional)
 
@@ -155,6 +213,9 @@ uses TLS compatibility settings for individual requests. It does not
 cryptographically authenticate the destination. Use only a trusted local
 network; never expose machine services to the internet. GUI uploads require
 explicit confirmation, and uncertain deliveries must be reviewed before retrying.
+The OpenSSL `@SECLEVEL=1` cipher override is applied on Linux; Windows and macOS
+use the system curl TLS backend and may need an OpenSSL-based curl for older
+machines.
 
 Local machine addresses and identifiers, indexed paths, transfer history and
 queued design copies are stored in a private application data directory.
@@ -175,7 +236,8 @@ cargo clippy --locked --all-targets -- -D warnings
 - [ ] Verify physical-machine batch delivery, reconnect and address recovery.
 - [ ] Expand verified model compatibility and validate converted PES on hardware.
 - [ ] Improve accessibility, reduced-motion behavior and interaction reliability.
-- [x] Build, test and publish Linux AppImage releases.
+- [x] Build, test and publish Linux, Windows and macOS release packages.
+- [ ] Code-sign Windows installers and notarize macOS builds with published certificates.
 
 See the [development notes](docs/development.md) for the detailed implementation
 history, validation records and known limitations.

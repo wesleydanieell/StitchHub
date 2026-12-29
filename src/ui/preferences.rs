@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{self, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -55,12 +54,14 @@ impl Preferences {
                 std::process::id(),
                 SERIAL.fetch_add(1, Ordering::Relaxed)
             ));
-            let mut file = match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&temp)
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
             {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = match options.open(&temp) {
                 Ok(file) => file,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e.into()),
@@ -81,6 +82,7 @@ impl Preferences {
 mod tests {
     use super::*;
     #[test]
+    #[cfg(unix)]
     fn preference_save_does_not_follow_legacy_temporary_symlink() {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let dir =

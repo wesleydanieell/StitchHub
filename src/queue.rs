@@ -3,7 +3,6 @@ use crate::hoops::{Fit, Hoop};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::fs::{File, OpenOptions};
 use std::net::Ipv4Addr;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -179,13 +178,18 @@ struct Job {
 impl Queue {
     pub fn open() -> Result<Self> {
         let root = crate::data_dir()?;
-        let lock = OpenOptions::new()
+        let mut lock_options = OpenOptions::new();
+        lock_options
             .create(true)
             .truncate(false)
             .read(true)
-            .write(true)
-            .mode(0o600)
-            .open(root.join("queue.lock"))?;
+            .write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            lock_options.mode(0o600);
+        }
+        let lock = lock_options.open(root.join("queue.lock"))?;
         lock.try_lock()
             .map_err(|_| "Another StitchHub queue operation is running")?;
         let db = Connection::open(root.join("queue.sqlite3"))?;
@@ -721,7 +725,7 @@ mod tests {
         assert_eq!(state(&db, c), "pending");
         let mut q = Queue {
             db,
-            _lock: File::open("/dev/null").unwrap(),
+            _lock: tempfile::tempfile().unwrap(),
         };
         assert!(q.remove_many(&[c, a]).is_err());
         assert_eq!(state(&q.db, c), "pending");
@@ -828,7 +832,7 @@ mod tests {
         let a = insert(&db, "10.42.1.24", "machine", "a.pes", b"a").unwrap();
         let b = insert(&db, "10.42.1.24", "machine", "b.pes", b"b").unwrap();
         let c = insert(&db, "10.42.1.24", "machine", "c.pes", b"c").unwrap();
-        let lock = std::fs::File::open("/dev/null").unwrap();
+        let lock = tempfile::tempfile().unwrap();
         let mut q = Queue { db, _lock: lock };
         q.reorder(&[b, c], -1).unwrap();
         let order = |q: &Queue| {
@@ -993,7 +997,7 @@ mod tests {
             .unwrap();
         let mut q = Queue {
             db,
-            _lock: File::open("/dev/null").unwrap(),
+            _lock: tempfile::tempfile().unwrap(),
         };
         let host = "10.42.1.20".parse().unwrap();
         let read = |q: &Queue| {
@@ -1036,7 +1040,7 @@ mod tests {
             .unwrap();
         let mut q = Queue {
             db,
-            _lock: File::open("/dev/null").unwrap(),
+            _lock: tempfile::tempfile().unwrap(),
         };
         let read = |q: &Queue| {
             let mut stmt =

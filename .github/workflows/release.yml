@@ -1,0 +1,271 @@
+name: Release packages
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        name: Read package version
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  linux-appimage:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev libadwaita-1-dev libsqlite3-dev librsvg2-common \
+            libgdk-pixbuf2.0-bin pkg-config curl xvfb xauth
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Build, package and smoke test AppImage
+        run: |
+          cargo +stable test --locked
+          cargo +stable build --release --locked
+          bash packaging/linux.sh "$VERSION"
+          appimage="dist/StitchHub-$VERSION-linux-x86_64.AppImage"
+          export XDG_DATA_HOME=$(mktemp -d)
+          "$appimage" --appimage-extract-and-run queue list
+          set +e
+          xvfb-run -a timeout 10s env GSK_RENDERER=cairo "$appimage" --appimage-extract-and-run > gui.log 2>&1
+          status=$?
+          set -e
+          cat gui.log
+          test "$status" -eq 124
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-appimage
+          path: dist/*.AppImage
+          if-no-files-found: error
+
+  linux-deb-rpm:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev libadwaita-1-dev libsqlite3-dev librsvg2-common \
+            pkg-config curl rpm
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Install nfpm
+        run: |
+          mkdir -p build/tools
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz \
+            -o build/tools/nfpm.tar.gz
+          echo "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  build/tools/nfpm.tar.gz" | sha256sum --check
+          tar -xzf build/tools/nfpm.tar.gz -C build/tools nfpm
+          build/tools/nfpm --version
+      - name: Build DEB and RPM
+        run: |
+          cargo +stable build --release --locked
+          NFPM="$PWD/build/tools/nfpm" bash packaging/linux-packages.sh "$VERSION"
+          dpkg-deb --info "dist/StitchHub-$VERSION-linux-x86_64.deb"
+          rpm -qp --requires "dist/StitchHub-$VERSION-linux-x86_64.rpm"
+          sudo apt-get install -y "./dist/StitchHub-$VERSION-linux-x86_64.deb"
+          XDG_DATA_HOME=$(mktemp -d) stitchhub queue list
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb-rpm
+          path: |
+            dist/*.deb
+            dist/*.rpm
+          if-no-files-found: error
+
+  linux-flatpak:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Flatpak tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder elfutils
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            org.gnome.Platform//50 \
+            org.gnome.Sdk//50 \
+            org.freedesktop.Sdk.Extension.rust-stable//25.08
+      - name: Build Flatpak bundle
+        run: |
+          flatpak-builder --user --force-clean --disable-rofiles-fuse \
+            --repo=build/flatpak-repo build/flatpak-build \
+            packaging/flatpak/io.github.stitchhub.StitchHub.yml
+          flatpak build-bundle build/flatpak-repo \
+            "dist/StitchHub-$VERSION-linux-x86_64.flatpak" \
+            io.github.stitchhub.StitchHub
+          flatpak install --user -y --noninteractive \
+            "dist/StitchHub-$VERSION-linux-x86_64.flatpak"
+          flatpak run --command=stitchhub io.github.stitchhub.StitchHub queue list
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-flatpak
+          path: dist/*.flatpak
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            base-devel
+            zip
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-librsvg
+            mingw-w64-ucrt-x86_64-gdk-pixbuf2
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+            mingw-w64-ucrt-x86_64-hicolor-icon-theme
+            mingw-w64-ucrt-x86_64-gsettings-desktop-schemas
+            mingw-w64-ucrt-x86_64-fontconfig
+            mingw-w64-ucrt-x86_64-pkgconf
+      - name: Test and package portable Windows build
+        shell: msys2 {0}
+        run: |
+          cargo test --locked
+          cargo build --release --locked
+          bash packaging/windows.sh "$VERSION"
+          export LOCALAPPDATA="$(cygpath -w "$(mktemp -d)")"
+          "build/windows/StitchHub-$VERSION-windows-x86_64/stitchhub.exe" queue list
+      - name: Build MSI installer
+        shell: pwsh
+        run: |
+          dotnet tool install --tool-path build/wix-tools wix --version 5.0.2
+          $env:PATH = "$PWD\build\wix-tools;$env:PATH"
+          $version = $env:VERSION
+          $msi = "dist\StitchHub-$($version)-windows-x86_64.msi"
+          & packaging/windows/make-msi.ps1 `
+            -SourceDir "build/windows/StitchHub-$($version)-windows-x86_64" `
+            -Version $version `
+            -Output $msi
+          $install = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @(
+            "/i", "`"$msi`"", "/qn", "/norestart", "/l*v", "`"build\msi.log`""
+          )
+          if ($install.ExitCode -ne 0) {
+            Get-Content build\msi.log -Tail 60
+            throw "MSI installation failed with exit code $($install.ExitCode)"
+          }
+          Test-Path "$env:ProgramFiles\StitchHub\stitchhub.exe"
+          & "$env:ProgramFiles\StitchHub\stitchhub.exe" queue list
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/*.msi
+            dist/*-portable.zip
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-15
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native dependencies
+        run: |
+          brew install gtk4 libadwaita sqlite librsvg adwaita-icon-theme hicolor-icon-theme pkgconf
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Test, build and package DMG
+        run: |
+          cargo +stable test --locked
+          cargo +stable build --release --locked
+          bash packaging/macos.sh "$VERSION"
+          tmp_home=$(mktemp -d)
+          HOME="$tmp_home" "build/StitchHub.app/Contents/MacOS/stitchhub" queue list
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - version
+      - linux-appimage
+      - linux-deb-rpm
+      - linux-flatpak
+      - windows
+      - macos
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Collect files and generate checksums
+        run: |
+          mkdir -p dist
+          find artifacts -maxdepth 1 -type f -exec cp {} dist/ \;
+          (cd dist && sha256sum * > SHA256SUMS)
+          ls -lh dist
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" dist/* --title "StitchHub $tag" --generate-notes
+          fi

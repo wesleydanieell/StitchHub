@@ -71,15 +71,38 @@ pub(crate) fn neighbours(networks: &[String], json: &str) -> Vec<Ipv4Addr> {
     ips
 }
 
+pub(crate) fn fallback_local_networks() -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
+    // Connecting a UDP socket only selects the local interface and route; it sends no packet.
+    socket.connect("192.0.2.1:9")?;
+    let ip = match socket.local_addr()? {
+        std::net::SocketAddr::V4(address) => *address.ip(),
+        std::net::SocketAddr::V6(_) => return Err("No local IPv4 route is available".into()),
+    };
+    if !ip.is_private() {
+        return Err("The local IPv4 address is not on a private LAN".into());
+    }
+    let [a, b, c, _] = ip.octets();
+    Ok(vec![format!("{a}.{b}.{c}.0/24")])
+}
+
 pub(crate) fn nearby_hosts(networks: &[String]) -> Vec<Ipv4Addr> {
-    std::process::Command::new("ip")
-        .args(["-j", "-4", "neigh", "show"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map_or_else(Vec::new, |o| {
-            neighbours(networks, &String::from_utf8_lossy(&o.stdout))
-        })
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("ip")
+            .args(["-j", "-4", "neigh", "show"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map_or_else(Vec::new, |o| {
+                neighbours(networks, &String::from_utf8_lossy(&o.stdout))
+            })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = networks;
+        Vec::new()
+    }
 }
 
 pub fn discover(network: &str) -> Result<Vec<(Ipv4Addr, Info)>, Box<dyn std::error::Error>> {
