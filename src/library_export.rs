@@ -1782,10 +1782,20 @@ impl Document {
         }
     }
 
+    fn price_available(&self, options: &CatalogOptions) -> bool {
+        if options.auto_price_per_thousand {
+            options.min_price.is_some()
+                && options.max_price.is_some()
+                && self.included_stitch_range().is_some()
+        } else {
+            self.price_per_thousand().is_some()
+        }
+    }
+
     fn detail_lines(&self) -> usize {
         let options = self.options();
         let fields = options.fields;
-        let value = usize::from(fields.value && self.price_per_thousand().is_some());
+        let value = usize::from(fields.value && self.price_available(&options));
         let preview_lines = usize::from(fields.dimensions)
             + usize::from(fields.stitches || fields.colors)
             + usize::from(fields.estimated_time)
@@ -3959,6 +3969,12 @@ mod tests {
                     / (max_stitches - min_stitches) as f64;
             assert!((document.item_value(item).unwrap() - expected).abs() < 1e-9);
         }
+        let lines = document.item_lines(&document.items[0]);
+        assert!(lines.iter().any(|line| line.starts_with("Valor:")));
+        assert!(
+            document.detail_lines() >= lines.len(),
+            "automatic prices must reserve the value line in grid cards"
+        );
         document.set_included(2, false);
         let active_range = document
             .items
