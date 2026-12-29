@@ -1233,33 +1233,50 @@ AI-assisted development.
 ## Library catalog export
 
 Libraries, current catalog views and multi-selections can be exported as a
-client-facing catalog. The export dialog follows the existing step-export
-workflow: a live page preview, page navigation, PDF/PNG/JPG formats, grid, list
-and one-design-per-page layouts, an editable catalog title, a price per thousand
-stitches field, configurable filename, a compact toolbar to include or exclude
-all designs, background progress and cancellation. When a price is entered, each
-design receives a calculated Brazilian-real value based on its stitch count in
-grid, list, single-design and status views. The preview keeps every matrix in
-place, marks active designs with a green check badge, dims excluded designs with
-an exclusion badge, outlines the current selection and reports the focused
-design's value, state and page in the status line. Left click only selects a
-design (it never changes inclusion); Ctrl+click toggles selection; Shift+click
-selects an inclusive range from the reference item; Ctrl+Shift+click adds a
-range. Right click opens a menu to include or exclude the selected design or
-interval (or clear the selection). Page Up/Page Down navigate pages, Ctrl+A
-selects all items and Ctrl+Shift+A clears the item selection when a text field
-is not active. Decoded designs are cached in the document and excluded preview
-cards skip design loading, keeping page and selection updates responsive. The
-grid layout paginates across A4 pages and lets the user choose one to six
-columns; list and single-design layouts also paginate. Unsupported or invalid
-entries are omitted from the catalog, while recognized formats without a
-decoder appear as format placeholders. PDF output is vector-based, and image
-exports publish a numbered folder atomically without replacing existing
-results.
+catalog. The export dialog has two control tabs: "Catálogo" for title, price per
+thousand stitches, client/internal mode, format, layout, grid columns, card size
+and filename; and "Aparência" for presets (Clássico, Rosa, Azul, Bege, Natal and
+Ano Novo), page and card colors or background images, preview background, text
+and accent colors, title/body fonts and decorative motifs (frame, corners,
+stars, confetti, snowflakes or floral). Appearance changes are applied live to
+the preview and to the exported PDF/PNG/JPG files.
 
-122 tests, Clippy with warnings denied, formatting and locked builds passed. The
-automated catalog tests cover pagination, inclusion toggling, title changes,
-price parsing and value formatting, PDF page counts, PNG/JPG image sets, invalid
-names, duplicate destination protection and cancellation cleanup. The export
-dialog was not manually exercised in a GUI session; physical print output and
-very large library memory use were not measured.
+The Client mode omits technical stitch counts, while the Internal mode shows
+stitch counts, color counts and an estimated embroidery time alongside
+dimensions, values and control information. When a price per thousand stitches
+is entered, each design receives a calculated Brazilian-real value based on its
+stitch count. Grid layouts adapt their reserved detail lines to the mode and
+price: omitting client details frees room for more rows, and an explicit card
+size control offers Compact, Standard and Large densities to use the page space.
+Unsupported or invalid entries are omitted, while recognized formats without a
+decoder appear as format placeholders. PDF output is vector-based, and image
+exports publish a numbered folder atomically without replacing existing results.
+
+The preview keeps every matrix in place, marks active designs with a green check
+badge, dims excluded designs with an exclusion badge, outlines the current
+selection and reports the focused design's value, state and page in the status
+line. Left click only selects a design (it never changes inclusion); Ctrl+click
+toggles selection; Shift+click selects an inclusive range from the reference
+item; Ctrl+Shift+click adds a range. Right click opens a menu to include or
+exclude the selected design or interval (or clear the selection). Page Up/Page
+Down navigate pages, Ctrl+A selects all items and Ctrl+Shift+A clears the item
+selection when a text field is not active. Selection badges, outlines and
+exclusion dimming are preview indicators only and are never rendered into final
+export files.
+
+Preview performance separates cached base-page textures from selection
+overlays. A base page is rendered once per generation/layout/page and reused;
+the next page is prefetched in the background after a render. Selection,
+inclusion and right-click actions only repaint lightweight Cairo overlays over
+the cached page texture, without reloading designs or re-encoding the page.
+Decoded designs are cached per item and style/title/price changes invalidate the
+base page cache deliberately. Page Up/Page Down and navigation buttons reuse the
+same cache, keeping page changes fluid.
+
+124 tests, Clippy with warnings denied, formatting and locked builds passed. The
+automated catalog tests cover pagination, inclusion toggling, client/internal
+modes, card densities, title changes, price parsing and value formatting,
+preview caching, PDF page counts, PNG/JPG image sets, invalid names, duplicate
+destination protection and cancellation cleanup. The export dialog was not
+manually exercised in a GUI session; physical print output and very large
+library memory use were not measured.
