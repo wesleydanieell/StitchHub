@@ -18,7 +18,7 @@ const PAGE_MARGIN: f64 = 32.;
 const CONTENT_TOP: f64 = 78.;
 const CONTENT_BOTTOM: f64 = 806.;
 const GRID_GAP: f64 = 12.;
-const LIST_ROW_HEIGHT: f64 = 64.;
+const LIST_ROW_HEIGHT: f64 = 70.;
 const LIST_GAP: f64 = 6.;
 
 pub(crate) fn page_size() -> (f64, f64) {
@@ -54,6 +54,7 @@ pub(crate) struct Summary {
     pub title: String,
     pub detail: String,
     pub included: bool,
+    pub value: Option<String>,
 }
 
 struct Item {
@@ -110,6 +111,7 @@ pub(crate) struct Document {
     title: Mutex<String>,
     items: Vec<Item>,
     included: Mutex<Vec<bool>>,
+    price_per_thousand: Mutex<Option<f64>>,
 }
 
 impl Document {
@@ -132,6 +134,7 @@ impl Document {
             }),
             items,
             included: Mutex::new(included),
+            price_per_thousand: Mutex::new(None),
         })
     }
 
@@ -160,6 +163,7 @@ impl Document {
                 title: item.title(),
                 detail: summary_detail(item),
                 included,
+                value: self.item_value_label(item),
             })
             .collect()
     }
@@ -170,7 +174,27 @@ impl Document {
             title: item.title(),
             detail: summary_detail(item),
             included: self.is_included(index),
+            value: self.item_value_label(item),
         })
+    }
+
+    pub(crate) fn set_price_per_thousand(&self, price: Option<f64>) {
+        if let Ok(mut current) = self.price_per_thousand.lock() {
+            *current = price.filter(|value| value.is_finite() && *value >= 0.);
+        }
+    }
+
+    pub(crate) fn price_per_thousand(&self) -> Option<f64> {
+        *self.price_per_thousand.lock().ok()?
+    }
+
+    fn item_value(&self, item: &Item) -> Option<f64> {
+        let price = self.price_per_thousand()?;
+        Some(item.stitches as f64 / 1000.0 * price)
+    }
+
+    fn item_value_label(&self, item: &Item) -> Option<String> {
+        self.item_value(item).map(format_brl)
     }
 
     pub(crate) fn page_of(&self, layout: Layout, index: usize) -> Option<usize> {
@@ -245,14 +269,26 @@ impl Document {
 
     #[cfg(test)]
     pub(crate) fn preview(&self, layout: Layout, page: usize) -> Result<Vec<u8>> {
-        self.preview_focused(layout, page, None)
+        self.preview_state(layout, page, &[], None)
     }
 
+    #[cfg(test)]
     pub(crate) fn preview_focused(
         &self,
         layout: Layout,
         page: usize,
         focus: Option<usize>,
+    ) -> Result<Vec<u8>> {
+        let selected = focus.into_iter().collect::<Vec<_>>();
+        self.preview_state(layout, page, &selected, focus)
+    }
+
+    pub(crate) fn preview_state(
+        &self,
+        layout: Layout,
+        page: usize,
+        selected: &[usize],
+        anchor: Option<usize>,
     ) -> Result<Vec<u8>> {
         if page >= self.preview_page_count(layout) {
             return Err("Página do catálogo fora do intervalo.".into());
@@ -263,7 +299,14 @@ impl Document {
             .enumerate()
             .collect::<Vec<_>>();
         let surface = self.raster(1.25, |cr| {
-            self.draw_page(cr, layout, page, &entries, focus, &mut |_| true)
+            self.draw_page(
+                cr,
+                layout,
+                page,
+                &entries,
+                FocusState { selected, anchor },
+                &mut |_| true,
+            )
         })?;
         let mut png = Vec::new();
         surface.write_to_png(&mut png)?;
@@ -326,7 +369,7 @@ impl Document {
         layout: Layout,
         page: usize,
         entries: &[(usize, bool)],
-        focus: Option<usize>,
+        focus: FocusState<'_>,
         on_item: &mut impl FnMut(usize) -> bool,
     ) -> Result<()> {
         let pages = page_count_for(entries.len(), layout);
@@ -349,8 +392,11 @@ impl Document {
                     &self.items[index],
                     page,
                     entries.len(),
-                    included,
-                    focus == Some(index),
+                    SingleStyle {
+                        included,
+                        selected: focus.selected.contains(&index),
+                        anchor: focus.anchor == Some(index),
+                    },
                 )?;
             }
         }
@@ -419,7 +465,7 @@ impl Document {
         columns: usize,
         page: usize,
         entries: &[(usize, bool)],
-        focus: Option<usize>,
+        focus: FocusState<'_>,
         on_item: &mut impl FnMut(usize) -> bool,
     ) -> Result<()> {
         let metrics = grid_metrics(columns);
@@ -440,7 +486,8 @@ impl Document {
                 item,
                 CardStyle {
                     included,
-                    focused: focus == Some(index),
+                    selected: focus.selected.contains(&index),
+                    anchor: focus.anchor == Some(index),
                 },
                 x,
                 y,
@@ -459,7 +506,11 @@ impl Document {
         y: f64,
         metrics: &GridMetrics,
     ) -> Result<()> {
-        let CardStyle { included, focused } = style;
+        let CardStyle {
+            included,
+            selected,
+            anchor,
+        } = style;
         cr.set_source_rgb(1., 1., 1.);
         rounded_rectangle(cr, x, y, metrics.card_width, metrics.card_height, 8.);
         cr.fill_preserve()?;
@@ -488,11 +539,19 @@ impl Document {
         cr.set_source_rgb(0.37, 0.40, 0.44);
         let (first, second) = item_details(item);
         let first = fit_text(cr, &first, text_width);
-        cr.move_to(text_x, title_y + metrics.detail_size * 1.45);
+        cr.move_to(text_x, title_y + metrics.detail_size * 1.35);
         cr.show_text(&first)?;
         let second = fit_text(cr, &second, text_width);
-        cr.move_to(text_x, title_y + metrics.detail_size * 2.75);
+        cr.move_to(text_x, title_y + metrics.detail_size * 2.60);
         cr.show_text(&second)?;
+        if let Some(value) = self.item_value_label(item) {
+            cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+            cr.set_font_size(metrics.detail_size);
+            cr.set_source_rgb(0.12, 0.14, 0.17);
+            let value = fit_text(cr, &format!("Valor: {value}"), text_width);
+            cr.move_to(text_x, title_y + metrics.detail_size * 3.85);
+            cr.show_text(&value)?;
+        }
         if !included {
             draw_excluded_overlay(
                 cr,
@@ -504,8 +563,16 @@ impl Document {
             )?;
         }
         draw_selection_badge(cr, x + metrics.card_width - 13., y + 13., 7.5, included)?;
-        if focused {
-            draw_focus_ring(cr, x, y, metrics.card_width, metrics.card_height, 8., 2.8)?;
+        if selected {
+            draw_focus_ring(
+                cr,
+                x,
+                y,
+                metrics.card_width,
+                metrics.card_height,
+                8.,
+                if anchor { 3.4 } else { 2.2 },
+            )?;
         }
         Ok(())
     }
@@ -515,7 +582,7 @@ impl Document {
         cr: &Context,
         page: usize,
         entries: &[(usize, bool)],
-        focus: Option<usize>,
+        focus: FocusState<'_>,
         on_item: &mut impl FnMut(usize) -> bool,
     ) -> Result<()> {
         let metrics = list_metrics();
@@ -546,21 +613,29 @@ impl Document {
             cr.set_font_size(11.5);
             cr.set_source_rgb(0.12, 0.14, 0.17);
             let title = fit_text(cr, &sanitize(&item.title()), text_width);
-            cr.move_to(text_x, y + 25.);
+            cr.move_to(text_x, y + 22.);
             cr.show_text(&title)?;
 
             cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
             cr.set_font_size(9.);
             cr.set_source_rgb(0.37, 0.40, 0.44);
             let detail = fit_text(cr, &summary_detail(item), text_width);
-            cr.move_to(text_x, y + 43.);
+            cr.move_to(text_x, y + 38.);
             cr.show_text(&detail)?;
+            if let Some(value) = self.item_value_label(item) {
+                cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+                cr.set_font_size(9.);
+                cr.set_source_rgb(0.12, 0.14, 0.17);
+                let value = fit_text(cr, &format!("Valor: {value}"), text_width);
+                cr.move_to(text_x, y + 54.);
+                cr.show_text(&value)?;
+            }
 
             cr.set_font_size(8.5);
             cr.set_source_rgb(0.55, 0.58, 0.62);
             let number = format!("#{:03}", position + 1);
             let number_width = cr.text_extents(&number)?.x_advance();
-            cr.move_to(f64::from(WIDTH) - PAGE_MARGIN - 12. - number_width, y + 37.);
+            cr.move_to(f64::from(WIDTH) - PAGE_MARGIN - 12. - number_width, y + 39.);
             cr.show_text(&number)?;
             if !included {
                 draw_excluded_overlay(cr, PAGE_MARGIN, y, width, LIST_ROW_HEIGHT, "Excluída")?;
@@ -572,8 +647,20 @@ impl Document {
                 7.5,
                 included,
             )?;
-            if focus == Some(index) {
-                draw_focus_ring(cr, PAGE_MARGIN, y, width, LIST_ROW_HEIGHT, 8., 2.8)?;
+            if focus.selected.contains(&index) {
+                draw_focus_ring(
+                    cr,
+                    PAGE_MARGIN,
+                    y,
+                    width,
+                    LIST_ROW_HEIGHT,
+                    8.,
+                    if focus.anchor == Some(index) {
+                        3.4
+                    } else {
+                        2.2
+                    },
+                )?;
             }
         }
         Ok(())
@@ -585,9 +672,13 @@ impl Document {
         item: &Item,
         position: usize,
         total: usize,
-        included: bool,
-        focused: bool,
+        style: SingleStyle,
     ) -> Result<()> {
+        let SingleStyle {
+            included,
+            selected,
+            anchor,
+        } = style;
         let width = f64::from(WIDTH) - 2. * PAGE_MARGIN;
         cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
         cr.set_font_size(17.);
@@ -619,9 +710,16 @@ impl Document {
         };
         cr.move_to(PAGE_MARGIN, 124.);
         cr.show_text(&details)?;
+        if let Some(value) = self.item_value_label(item) {
+            cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+            cr.set_font_size(11.);
+            cr.set_source_rgb(0.12, 0.14, 0.17);
+            cr.move_to(PAGE_MARGIN, 143.);
+            cr.show_text(&format!("Valor: {value}"))?;
+        }
 
         let design = included.then(|| item.load_design()).flatten();
-        let art_rect = (PAGE_MARGIN, 142., width, 520.);
+        let art_rect = (PAGE_MARGIN, 160., width, 500.);
         self.draw_art_loaded(cr, item, design, art_rect)?;
         if !included {
             draw_excluded_overlay(
@@ -640,8 +738,16 @@ impl Document {
             10.,
             included,
         )?;
-        if focused {
-            draw_focus_ring(cr, art_rect.0, art_rect.1, art_rect.2, art_rect.3, 5., 3.0)?;
+        if selected {
+            draw_focus_ring(
+                cr,
+                art_rect.0,
+                art_rect.1,
+                art_rect.2,
+                art_rect.3,
+                5.,
+                if anchor { 3.6 } else { 2.4 },
+            )?;
         }
 
         if let Some(design) = design {
@@ -654,7 +760,7 @@ impl Document {
             colors.dedup();
             let swatch = 16.;
             let mut x = PAGE_MARGIN;
-            let y = 690.;
+            let y = 682.;
             cr.set_font_size(9.);
             cr.set_source_rgb(0.37, 0.40, 0.44);
             cr.move_to(x, y - 7.);
@@ -709,9 +815,23 @@ impl Document {
 }
 
 #[derive(Clone, Copy)]
+struct FocusState<'a> {
+    selected: &'a [usize],
+    anchor: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
 struct CardStyle {
     included: bool,
-    focused: bool,
+    selected: bool,
+    anchor: bool,
+}
+
+#[derive(Clone, Copy)]
+struct SingleStyle {
+    included: bool,
+    selected: bool,
+    anchor: bool,
 }
 
 struct GridMetrics {
@@ -731,7 +851,7 @@ fn grid_metrics(columns: usize) -> GridMetrics {
     let preview = (card_width - 2. * pad).max(8.);
     let title_size = (card_width * 0.072).clamp(8.5, 11.5);
     let detail_size = (title_size * 0.82).clamp(7., 9.5);
-    let text_height = title_size + 2. * detail_size + 12.;
+    let text_height = title_size + 4.1 * detail_size + 4.;
     let card_height = pad + preview + 9. + text_height + pad;
     let available = CONTENT_BOTTOM - CONTENT_TOP;
     let rows = (((available + GRID_GAP) / (card_height + GRID_GAP)).floor() as usize).max(1);
@@ -764,6 +884,20 @@ fn page_count_for(items: usize, layout: Layout) -> usize {
         Layout::List => items.div_ceil(list_metrics().rows),
         Layout::Grid { columns } => items.div_ceil(grid_metrics(columns).per_page),
     }
+}
+
+fn format_brl(value: f64) -> String {
+    let cents = (value * 100.).round().max(0.) as u64;
+    let whole = (cents / 100).to_string();
+    let mut grouped = String::new();
+    for (index, digit) in whole.chars().rev().enumerate() {
+        if index > 0 && index % 3 == 0 {
+            grouped.push('.');
+        }
+        grouped.push(digit);
+    }
+    let grouped = grouped.chars().rev().collect::<String>();
+    format!("R$ {grouped},{:02}", cents % 100)
 }
 
 fn item_details(item: &Item) -> (String, String) {
@@ -1019,7 +1153,17 @@ pub(crate) fn export(
             {
                 let cr = Context::new(&surface)?;
                 for page in 0..pages {
-                    document.draw_page(&cr, layout, page, &active, None, &mut on_item)?;
+                    document.draw_page(
+                        &cr,
+                        layout,
+                        page,
+                        &active,
+                        FocusState {
+                            selected: &[],
+                            anchor: None,
+                        },
+                        &mut on_item,
+                    )?;
                     cr.show_page()?;
                 }
             }
@@ -1049,7 +1193,17 @@ pub(crate) fn export(
                     format.extension()
                 ));
                 let surface = document.raster(f64::from(RESOLUTION), |cr| {
-                    document.draw_page(cr, layout, page, &active, None, &mut on_item)
+                    document.draw_page(
+                        cr,
+                        layout,
+                        page,
+                        &active,
+                        FocusState {
+                            selected: &[],
+                            anchor: None,
+                        },
+                        &mut on_item,
+                    )
                 })?;
                 write_image(surface, format, File::create(path)?)?;
             }
@@ -1274,6 +1428,14 @@ mod tests {
         );
         document.set_all_included(true);
         assert_eq!(document.included_count(), 3);
+        document.set_price_per_thousand(Some(35.));
+        let summary = document.summary(0).unwrap();
+        assert!(summary.value.unwrap().starts_with("R$ "));
+        assert_eq!(format_brl(10.), "R$ 10,00");
+        assert_eq!(format_brl(1234.5), "R$ 1.234,50");
+        assert_ne!(preview_all, document.preview(Layout::Single, 1).unwrap());
+        document.set_price_per_thousand(None);
+        assert!(document.summary(0).unwrap().value.is_none());
     }
 
     #[test]

@@ -6,7 +6,8 @@ use crate::{
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::HashSet,
     path::PathBuf,
     rc::Rc,
     sync::{
@@ -96,16 +97,16 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     pane.set_margin_end(12);
     let count_label = label(
         &format!(
-            "{} de {} selecionadas",
+            "{} de {} ativas no catálogo",
             document.included_count(),
             document.len()
         ),
         "heading",
     );
     count_label.set_hexpand(true);
-    let select_all = gtk::Button::with_label("Selecionar todas");
+    let select_all = gtk::Button::with_label("Incluir todas");
     select_all.add_css_class("flat");
-    let clear_all = gtk::Button::with_label("Desmarcar todas");
+    let clear_all = gtk::Button::with_label("Excluir todas");
     clear_all.add_css_class("flat");
     let selection_toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     selection_toolbar.append(&count_label);
@@ -118,7 +119,7 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         .hexpand(true)
         .vexpand(true)
         .tooltip_text(
-            "Clique para selecionar · Ctrl+clique alterna · Shift+clique seleciona um intervalo",
+            "Clique para selecionar · Shift+clique seleciona um intervalo · Clique direito inclui ou exclui do catálogo",
         )
         .build();
     let frame = gtk::Overlay::new();
@@ -139,7 +140,7 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     let status_label = label("", "dim-label");
     status_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
     status_label.set_tooltip_text(Some(
-        "Clique para selecionar · Ctrl+clique alterna · Shift+clique seleciona um intervalo",
+        "Clique para selecionar · Shift+clique seleciona um intervalo · Clique direito inclui ou exclui do catálogo",
     ));
     pane.append(&status_label);
 
@@ -183,6 +184,10 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         .text(document.title())
         .build();
     group.add(&title_row);
+    let price_row = adw::EntryRow::builder()
+        .title("Valor por mil pontos (R$)")
+        .build();
+    group.add(&price_row);
     let format_row = adw::ActionRow::builder()
         .title("Formato")
         .activatable_widget(&format)
@@ -287,12 +292,14 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     };
 
     let request = Rc::new(std::cell::Cell::new(0u64));
-    let current = Rc::new(Cell::new(None::<usize>));
+    let selected_items = Rc::new(RefCell::new(HashSet::<usize>::new()));
+    let anchor = Rc::new(Cell::new(None::<usize>));
     let redraw = {
         let document = document.clone();
         let selected_layout = selected_layout.clone();
         let request = request.clone();
-        let current = current.clone();
+        let selected_items = selected_items.clone();
+        let anchor = anchor.clone();
         let (picture, loading, message, index) = (
             picture.downgrade(),
             loading.downgrade(),
@@ -319,21 +326,21 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             }
             let token = request.get() + 1;
             request.set(token);
-            let (request, picture, loading, message, document, current) = (
+            let selection = selected_items.borrow().iter().copied().collect::<Vec<_>>();
+            let anchor = anchor.get();
+            let (request, picture, loading, message, document) = (
                 request.clone(),
                 picture.clone(),
                 loading.clone(),
                 message.clone(),
                 document.clone(),
-                current.clone(),
             );
             glib::timeout_add_local_once(Duration::from_millis(20), move || {
                 if request.get() != token || picture.upgrade().is_none() {
                     return;
                 }
-                let focus = current.get();
                 work(
-                    move || result(document.preview_focused(layout, page, focus)),
+                    move || result(document.preview_state(layout, page, &selection, anchor)),
                     move |out| {
                         if request.get() != token {
                             return;
@@ -378,37 +385,68 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             status_label.downgrade(),
             save.downgrade(),
         );
-        let current = current.clone();
+        let selected_items = selected_items.clone();
+        let anchor = anchor.clone();
         Rc::new(move || {
             let Some(layout) = selected_layout() else {
                 return;
             };
             let included = document.included_count();
             if let Some(label) = count_label.upgrade() {
-                label.set_text(&format!("{included} de {} selecionadas", document.len()));
+                label.set_text(&format!(
+                    "{included} de {} ativas no catálogo",
+                    document.len()
+                ));
             }
             if let Some(save) = save.upgrade() {
                 save.set_sensitive(included > 0);
             }
             if let Some(label) = status_label.upgrade() {
-                let text = match current.get().and_then(|focus| {
-                    document
-                        .summary(focus)
-                        .map(|summary| (focus, summary))
-                }) {
-                    None => "Clique em uma matriz para selecioná-la. Ctrl+clique alterna; Shift+clique seleciona um intervalo.".into(),
-                    Some((focus, summary)) => {
-                        let state = if summary.included {
-                            "Selecionada"
-                        } else {
-                            "Excluída"
-                        };
-                        let page = document
-                            .page_of(layout, focus)
-                            .map(|page| format!(" · página {}", page + 1))
-                            .unwrap_or_default();
-                        format!("Em foco: {} · {state}{page}", summary.title)
+                let selected = selected_items.borrow();
+                let text = if selected.is_empty() {
+                    "Clique em uma matriz para selecionar. Shift+clique seleciona um intervalo; clique direito inclui ou exclui do catálogo.".into()
+                } else if selected.len() == 1 {
+                    let focus = *selected.iter().next().unwrap();
+                    match document.summary(focus) {
+                        Some(summary) => {
+                            let state = if summary.included {
+                                "Ativa no catálogo"
+                            } else {
+                                "Excluída do catálogo"
+                            };
+                            let value = summary
+                                .value
+                                .map(|value| format!(" · {value}"))
+                                .unwrap_or_default();
+                            let page = document
+                                .page_of(layout, focus)
+                                .map(|page| format!(" · página {}", page + 1))
+                                .unwrap_or_default();
+                            format!("Em foco: {}{value} · {state}{page}", summary.title)
+                        }
+                        None => "Nenhuma matriz selecionada".into(),
                     }
+                } else {
+                    let active = selected
+                        .iter()
+                        .filter(|&&index| document.is_included(index))
+                        .count();
+                    let reference = anchor
+                        .get()
+                        .and_then(|focus| document.summary(focus).map(|summary| (focus, summary)))
+                        .map(|(focus, summary)| {
+                            let page = document
+                                .page_of(layout, focus)
+                                .map(|page| format!(" · página {}", page + 1))
+                                .unwrap_or_default();
+                            format!(" · referência: {}{page}", summary.title)
+                        })
+                        .unwrap_or_default();
+                    format!(
+                        "{} matrizes selecionadas ({active} ativas, {} excluídas){reference}",
+                        selected.len(),
+                        selected.len() - active
+                    )
                 };
                 label.set_text(&text);
                 label.set_tooltip_text(Some(&text));
@@ -426,33 +464,30 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             redraw();
         })
     };
-    let anchor = Rc::new(Cell::new(None::<usize>));
     {
-        let (document, sync, anchor) = (document.clone(), sync.clone(), anchor.clone());
+        let (document, sync) = (document.clone(), sync.clone());
         select_all.connect_clicked(move |_| {
             document.set_all_included(true);
-            anchor.set(None);
             sync();
         });
     }
     {
-        let (document, sync, anchor) = (document.clone(), sync.clone(), anchor.clone());
+        let (document, sync) = (document.clone(), sync.clone());
         clear_all.connect_clicked(move |_| {
             document.set_all_included(false);
-            anchor.set(None);
             sync();
         });
     }
     {
         let gesture = gtk::GestureClick::new();
         gesture.set_button(1);
-        let (document, selected_layout, picture_weak, index, anchor, current, sync) = (
+        let (document, selected_layout, picture_weak, index, anchor, selected_items, sync) = (
             document.clone(),
             selected_layout.clone(),
             picture.downgrade(),
             index.downgrade(),
             anchor.clone(),
-            current.clone(),
+            selected_items.clone(),
             sync.clone(),
         );
         gesture.connect_pressed(move |gesture, _, x, y| {
@@ -484,39 +519,160 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             let state = gesture.current_event_state();
             let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
             let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
-            if shift && let Some(start) = anchor.get() {
+            let mut selection = selected_items.borrow_mut();
+            if shift {
+                let start = anchor.get().unwrap_or(item);
+                if !ctrl {
+                    selection.clear();
+                }
                 let (low, high) = if start <= item {
                     (start, item)
                 } else {
                     (item, start)
                 };
-                if !ctrl {
-                    document.set_all_included(false);
-                }
                 for position in low..=high {
-                    document.set_included(position, true);
+                    selection.insert(position);
+                }
+                if anchor.get().is_none() {
+                    anchor.set(Some(item));
                 }
             } else if ctrl {
-                let included = document.is_included(item);
-                document.set_included(item, !included);
+                if !selection.remove(&item) {
+                    selection.insert(item);
+                }
                 anchor.set(Some(item));
             } else {
-                document.set_all_included(false);
-                document.set_included(item, true);
+                selection.clear();
+                selection.insert(item);
                 anchor.set(Some(item));
             }
-            current.set(Some(item));
+            drop(selection);
             sync();
         });
         picture.add_controller(gesture);
     }
     {
+        let gesture = gtk::GestureClick::new();
+        gesture.set_button(3);
+        let (document, selected_layout, picture_weak, index, anchor, selected_items, sync) = (
+            document.clone(),
+            selected_layout.clone(),
+            picture.downgrade(),
+            index.downgrade(),
+            anchor.clone(),
+            selected_items.clone(),
+            sync.clone(),
+        );
+        gesture.connect_pressed(move |_, _, x, y| {
+            let (Some(layout), Some(picture), Some(index)) =
+                (selected_layout(), picture_weak.upgrade(), index.upgrade())
+            else {
+                return;
+            };
+            let (width, height) = (f64::from(picture.width()), f64::from(picture.height()));
+            if width <= 0. || height <= 0. {
+                return;
+            }
+            let (page_width, page_height) = page_size();
+            let scale = (width / page_width).min(height / page_height);
+            if scale <= 0. {
+                return;
+            }
+            let offset_x = (width - page_width * scale) / 2.;
+            let offset_y = (height - page_height * scale) / 2.;
+            let page_x = (x - offset_x) / scale;
+            let page_y = (y - offset_y) / scale;
+            if !(0. ..=page_width).contains(&page_x) || !(0. ..=page_height).contains(&page_y) {
+                return;
+            }
+            let page = index.value_as_int().max(1) as usize - 1;
+            let Some(item) = document.hit_test(layout, page, page_x, page_y) else {
+                return;
+            };
+            let targets = {
+                let mut selection = selected_items.borrow_mut();
+                if !selection.contains(&item) {
+                    selection.clear();
+                    selection.insert(item);
+                    anchor.set(Some(item));
+                }
+                selection.iter().copied().collect::<Vec<_>>()
+            };
+            sync();
+            let pop = gtk::Popover::new();
+            pop.set_parent(&picture);
+            pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            let include_label = if targets.len() > 1 {
+                format!("Incluir seleção ({})", targets.len())
+            } else {
+                "Incluir no catálogo".into()
+            };
+            let targets_include = targets.clone();
+            let (include_doc, include_sync) = (document.clone(), sync.clone());
+            super::file_actions::menu_item(
+                &menu,
+                &pop,
+                "list-add-symbolic",
+                &include_label,
+                move || {
+                    for &index in &targets_include {
+                        include_doc.set_included(index, true);
+                    }
+                    include_sync();
+                },
+            );
+            let exclude_label = if targets.len() > 1 {
+                format!("Excluir seleção ({})", targets.len())
+            } else {
+                "Excluir do catálogo".into()
+            };
+            let targets_exclude = targets.clone();
+            let (exclude_doc, exclude_sync) = (document.clone(), sync.clone());
+            super::file_actions::menu_item(
+                &menu,
+                &pop,
+                "list-remove-symbolic",
+                &exclude_label,
+                move || {
+                    for &index in &targets_exclude {
+                        exclude_doc.set_included(index, false);
+                    }
+                    exclude_sync();
+                },
+            );
+            super::file_actions::menu_separator(&menu);
+            let (selected_clear, anchor_clear, sync_clear) =
+                (selected_items.clone(), anchor.clone(), sync.clone());
+            super::file_actions::menu_item(
+                &menu,
+                &pop,
+                "edit-clear-symbolic",
+                "Limpar seleção",
+                move || {
+                    selected_clear.borrow_mut().clear();
+                    anchor_clear.set(None);
+                    sync_clear();
+                },
+            );
+            pop.set_child(Some(&menu));
+            pop.connect_closed(|popover| {
+                if popover.parent().is_some() {
+                    popover.unparent();
+                }
+            });
+            pop.popup();
+        });
+        picture.add_controller(gesture);
+    }
+    {
         let keys = gtk::EventControllerKey::new();
-        let (window_weak, document, index, anchor, sync) = (
+        let (window_weak, document, index, anchor, selected_items, sync) = (
             window.downgrade(),
             document.clone(),
             index.downgrade(),
             anchor.clone(),
+            selected_items.clone(),
             sync.clone(),
         );
         keys.connect_key_pressed(move |_, key, _, mods| {
@@ -532,13 +688,19 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
             match (ctrl, shift, key) {
                 (true, false, gdk::Key::a | gdk::Key::A) => {
-                    document.set_all_included(true);
-                    anchor.set(None);
+                    let total = document.len();
+                    let mut selection = selected_items.borrow_mut();
+                    selection.clear();
+                    selection.extend(0..total);
+                    if anchor.get().is_none() && total > 0 {
+                        anchor.set(Some(0));
+                    }
+                    drop(selection);
                     sync();
                     glib::Propagation::Stop
                 }
                 (true, true, gdk::Key::a | gdk::Key::A) => {
-                    document.set_all_included(false);
+                    selected_items.borrow_mut().clear();
                     anchor.set(None);
                     sync();
                     glib::Propagation::Stop
@@ -559,6 +721,18 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             }
         });
         window.add_controller(keys);
+    }
+    {
+        let document = document.clone();
+        let sync = sync.clone();
+        price_row.connect_changed(move |row| match parse_price(row.text().as_str()) {
+            Ok(price) => {
+                row.remove_css_class("error");
+                document.set_price_per_thousand(price);
+                sync();
+            }
+            Err(()) => row.add_css_class("error"),
+        });
     }
     {
         let redraw = redraw.clone();
@@ -625,6 +799,27 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             },
         );
     });
+}
+
+fn parse_price(text: &str) -> Result<Option<f64>, ()> {
+    let raw = text.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let raw = raw.strip_prefix("R$").unwrap_or(raw).trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let normalized = if raw.contains(',') {
+        raw.replace('.', "").replace(',', ".")
+    } else {
+        raw.to_owned()
+    };
+    let value = normalized.parse::<f64>().map_err(|_| ())?;
+    if !value.is_finite() || value < 0. {
+        return Err(());
+    }
+    Ok(Some(value))
 }
 
 fn slug(title: &str) -> String {
@@ -728,5 +923,16 @@ mod tests {
         assert_eq!(slug("Coleção de inverno"), "coleção-de-inverno");
         assert_eq!(slug("  Bordados / 2026  "), "bordados-2026");
         assert_eq!(slug("***"), "biblioteca");
+    }
+
+    #[test]
+    fn price_parser_accepts_brazilian_and_plain_decimal_forms() {
+        assert_eq!(parse_price(""), Ok(None));
+        assert_eq!(parse_price("35"), Ok(Some(35.)));
+        assert_eq!(parse_price("35,5"), Ok(Some(35.5)));
+        assert_eq!(parse_price("R$ 1.234,56"), Ok(Some(1234.56)));
+        assert_eq!(parse_price("35.50"), Ok(Some(35.5)));
+        assert!(parse_price("-2").is_err());
+        assert!(parse_price("abc").is_err());
     }
 }
