@@ -45,6 +45,13 @@ pub(crate) enum Layout {
     Single,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Summary {
+    pub title: String,
+    pub detail: String,
+    pub included: bool,
+}
+
 #[derive(Clone)]
 struct Item {
     path: PathBuf,
@@ -93,6 +100,7 @@ impl Item {
 pub(crate) struct Document {
     title: Mutex<String>,
     items: Vec<Item>,
+    included: Mutex<Vec<bool>>,
 }
 
 impl Document {
@@ -106,6 +114,7 @@ impl Document {
         if items.is_empty() {
             return Err("A biblioteca não contém matrizes para exportar.".into());
         }
+        let included = vec![true; items.len()];
         Ok(Self {
             title: Mutex::new(if title.is_empty() {
                 "Catálogo de matrizes".into()
@@ -113,11 +122,47 @@ impl Document {
                 title
             }),
             items,
+            included: Mutex::new(included),
         })
     }
 
     pub(crate) fn len(&self) -> usize {
         self.items.len()
+    }
+
+    pub(crate) fn included_count(&self) -> usize {
+        self.included_indices().len()
+    }
+
+    pub(crate) fn summaries(&self) -> Vec<Summary> {
+        let included = self
+            .included
+            .lock()
+            .map(|flags| flags.clone())
+            .unwrap_or_else(|_| vec![true; self.items.len()]);
+        self.items
+            .iter()
+            .zip(included)
+            .map(|(item, included)| Summary {
+                title: item.title(),
+                detail: summary_detail(item),
+                included,
+            })
+            .collect()
+    }
+
+    pub(crate) fn set_included(&self, index: usize, included: bool) {
+        if let Ok(mut flags) = self.included.lock()
+            && let Some(flag) = flags.get_mut(index)
+        {
+            *flag = included;
+        }
+    }
+
+    pub(crate) fn set_all_included(&self, included: bool) {
+        if let Ok(mut flags) = self.included.lock() {
+            flags.fill(included);
+        }
     }
 
     pub(crate) fn title(&self) -> String {
@@ -138,22 +183,32 @@ impl Document {
         }
     }
 
-    pub(crate) fn page_count(&self, layout: Layout) -> usize {
-        match layout {
-            Layout::Single => self.items.len(),
-            Layout::List => self.items.len().div_ceil(list_metrics().rows),
-            Layout::Grid { columns } => {
-                let metrics = grid_metrics(columns);
-                self.items.len().div_ceil(metrics.per_page)
-            }
+    fn included_indices(&self) -> Vec<usize> {
+        match self.included.lock() {
+            Ok(flags) => flags
+                .iter()
+                .enumerate()
+                .filter_map(|(index, &included)| included.then_some(index))
+                .collect(),
+            Err(_) => (0..self.items.len()).collect(),
         }
     }
 
+    pub(crate) fn page_count(&self, layout: Layout) -> usize {
+        page_count_for(self.included_count(), layout)
+    }
+
     pub(crate) fn preview(&self, layout: Layout, page: usize) -> Result<Vec<u8>> {
-        if page >= self.page_count(layout) {
+        let active = self.included_indices();
+        if active.is_empty() {
+            return Err("Selecione ao menos uma matriz para exportar.".into());
+        }
+        if page >= page_count_for(active.len(), layout) {
             return Err("Página do catálogo fora do intervalo.".into());
         }
-        let surface = self.raster(1.5, |cr| self.draw_page(cr, layout, page, &mut |_| true))?;
+        let surface = self.raster(1.5, |cr| {
+            self.draw_page(cr, layout, page, &active, &mut |_| true)
+        })?;
         let mut png = Vec::new();
         surface.write_to_png(&mut png)?;
         Ok(png)
@@ -164,20 +219,23 @@ impl Document {
         cr: &Context,
         layout: Layout,
         page: usize,
+        active: &[usize],
         on_item: &mut impl FnMut(usize) -> bool,
     ) -> Result<()> {
-        let pages = self.page_count(layout);
+        let pages = page_count_for(active.len(), layout);
         let title = self.title();
         self.draw_background(cr)?;
-        self.draw_header(cr, &title, pages)?;
+        self.draw_header(cr, &title, active.len(), pages)?;
         match layout {
-            Layout::Grid { columns } => self.draw_grid(cr, columns, page, on_item)?,
-            Layout::List => self.draw_list(cr, page, on_item)?,
+            Layout::Grid { columns } => {
+                self.draw_grid(cr, columns, page, active, on_item)?;
+            }
+            Layout::List => self.draw_list(cr, page, active, on_item)?,
             Layout::Single => {
                 if !on_item(page) {
                     return Err("Exportação cancelada".into());
                 }
-                self.draw_single(cr, page)?;
+                self.draw_single(cr, &self.items[active[page]], page, active.len())?;
             }
         }
         self.draw_footer(cr, page, pages)?;
@@ -190,7 +248,7 @@ impl Document {
         Ok(())
     }
 
-    fn draw_header(&self, cr: &Context, title: &str, pages: usize) -> Result<()> {
+    fn draw_header(&self, cr: &Context, title: &str, items: usize, pages: usize) -> Result<()> {
         cr.set_source_rgb(0.12, 0.14, 0.17);
         cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
         cr.set_font_size(20.);
@@ -201,8 +259,8 @@ impl Document {
         cr.set_font_size(10.);
         cr.set_source_rgb(0.37, 0.40, 0.44);
         let subtitle = format!(
-            "Catálogo de matrizes · {} matrizes · {pages} {}",
-            self.items.len(),
+            "Catálogo de matrizes · {items} {} · {pages} {}",
+            if items == 1 { "matriz" } else { "matrizes" },
             if pages == 1 { "página" } else { "páginas" }
         );
         cr.move_to(PAGE_MARGIN, 55.);
@@ -233,16 +291,17 @@ impl Document {
         cr: &Context,
         columns: usize,
         page: usize,
+        active: &[usize],
         on_item: &mut impl FnMut(usize) -> bool,
     ) -> Result<()> {
         let metrics = grid_metrics(columns);
         let start = page * metrics.per_page;
-        let end = (start + metrics.per_page).min(self.items.len());
-        for (slot, index) in (start..end).enumerate() {
-            if !on_item(index) {
+        let end = (start + metrics.per_page).min(active.len());
+        for (slot, position) in (start..end).enumerate() {
+            if !on_item(position) {
                 return Err("Exportação cancelada".into());
             }
-            let item = &self.items[index];
+            let item = &self.items[active[position]];
             let column = slot % metrics.columns;
             let row = slot / metrics.columns;
             let x = PAGE_MARGIN + column as f64 * (metrics.card_width + GRID_GAP);
@@ -299,17 +358,18 @@ impl Document {
         &self,
         cr: &Context,
         page: usize,
+        active: &[usize],
         on_item: &mut impl FnMut(usize) -> bool,
     ) -> Result<()> {
         let metrics = list_metrics();
         let start = page * metrics.rows;
-        let end = (start + metrics.rows).min(self.items.len());
+        let end = (start + metrics.rows).min(active.len());
         let width = f64::from(WIDTH) - 2. * PAGE_MARGIN;
-        for (row, index) in (start..end).enumerate() {
-            if !on_item(index) {
+        for (row, position) in (start..end).enumerate() {
+            if !on_item(position) {
                 return Err("Exportação cancelada".into());
             }
-            let item = &self.items[index];
+            let item = &self.items[active[position]];
             let y = CONTENT_TOP + row as f64 * (LIST_ROW_HEIGHT + LIST_GAP);
             cr.set_source_rgb(1., 1., 1.);
             rounded_rectangle(cr, PAGE_MARGIN, y, width, LIST_ROW_HEIGHT, 8.);
@@ -333,24 +393,13 @@ impl Document {
             cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
             cr.set_font_size(9.);
             cr.set_source_rgb(0.37, 0.40, 0.44);
-            let detail = if item.has_preview {
-                format!(
-                    "{:.1} × {:.1} mm · {} pontos · {} cores",
-                    f64::from(item.width) / 10.,
-                    f64::from(item.height) / 10.,
-                    item.stitches,
-                    item.colors
-                )
-            } else {
-                format!("Sem prévia · formato {}", item.extension())
-            };
-            let detail = fit_text(cr, &detail, text_width);
+            let detail = fit_text(cr, &summary_detail(item), text_width);
             cr.move_to(text_x, y + 43.);
             cr.show_text(&detail)?;
 
             cr.set_font_size(8.5);
             cr.set_source_rgb(0.55, 0.58, 0.62);
-            let number = format!("#{:03}", index + 1);
+            let number = format!("#{:03}", position + 1);
             let number_width = cr.text_extents(&number)?.x_advance();
             cr.move_to(f64::from(WIDTH) - PAGE_MARGIN - 12. - number_width, y + 37.);
             cr.show_text(&number)?;
@@ -358,8 +407,7 @@ impl Document {
         Ok(())
     }
 
-    fn draw_single(&self, cr: &Context, index: usize) -> Result<()> {
-        let item = &self.items[index];
+    fn draw_single(&self, cr: &Context, item: &Item, position: usize, total: usize) -> Result<()> {
         let width = f64::from(WIDTH) - 2. * PAGE_MARGIN;
         cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
         cr.set_font_size(17.);
@@ -378,15 +426,15 @@ impl Document {
                 f64::from(item.height) / 10.,
                 item.stitches,
                 item.colors,
-                index + 1,
-                self.items.len()
+                position + 1,
+                total
             )
         } else {
             format!(
                 "Sem prévia · formato {} · Matriz {} de {}",
                 item.extension(),
-                index + 1,
-                self.items.len()
+                position + 1,
+                total
             )
         };
         cr.move_to(PAGE_MARGIN, 124.);
@@ -505,6 +553,17 @@ fn list_metrics() -> ListMetrics {
     ListMetrics { rows }
 }
 
+fn page_count_for(items: usize, layout: Layout) -> usize {
+    if items == 0 {
+        return 0;
+    }
+    match layout {
+        Layout::Single => items,
+        Layout::List => items.div_ceil(list_metrics().rows),
+        Layout::Grid { columns } => items.div_ceil(grid_metrics(columns).per_page),
+    }
+}
+
 fn item_details(item: &Item) -> (String, String) {
     if item.has_preview {
         (
@@ -520,6 +579,15 @@ fn item_details(item: &Item) -> (String, String) {
             format!("Formato {}", item.extension()),
             "Prévia não disponível".into(),
         )
+    }
+}
+
+fn summary_detail(item: &Item) -> String {
+    let (dimensions, metrics) = item_details(item);
+    if item.has_preview {
+        format!("{dimensions} · {metrics}")
+    } else {
+        format!("{metrics} · {dimensions}")
     }
 }
 
@@ -639,8 +707,12 @@ pub(crate) fn export(
     if target.symlink_metadata().is_ok() {
         return Err("Já existe uma exportação com esse nome.".into());
     }
-    let total = document.len();
-    let pages = document.page_count(layout);
+    let active = document.included_indices();
+    if active.is_empty() {
+        return Err("Selecione ao menos uma matriz para exportar.".into());
+    }
+    let total = active.len();
+    let pages = page_count_for(total, layout);
     let mut on_item = |index: usize| progress(index, total);
     match format {
         OutputFormat::Pdf => {
@@ -651,7 +723,7 @@ pub(crate) fn export(
             {
                 let cr = Context::new(&surface)?;
                 for page in 0..pages {
-                    document.draw_page(&cr, layout, page, &mut on_item)?;
+                    document.draw_page(&cr, layout, page, &active, &mut on_item)?;
                     cr.show_page()?;
                 }
             }
@@ -681,7 +753,7 @@ pub(crate) fn export(
                     format.extension()
                 ));
                 let surface = document.raster(f64::from(RESOLUTION), |cr| {
-                    document.draw_page(cr, layout, page, &mut on_item)
+                    document.draw_page(cr, layout, page, &active, &mut on_item)
                 })?;
                 write_image(surface, format, File::create(path)?)?;
             }
@@ -827,6 +899,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn included_selection_controls_preview_pages_and_export() {
+        let source = tempfile::tempdir().unwrap();
+        let entries = entries(source.path(), 3);
+        let document = Document::new("Seleção", entries).unwrap();
+        let summaries = document.summaries();
+        assert_eq!(summaries.len(), 3);
+        assert!(summaries.iter().all(|summary| summary.included));
+        assert_eq!(summaries[0].title, "matriz-00.pes");
+        assert!(summaries[0].detail.contains("mm"));
+
+        document.set_included(1, false);
+        assert_eq!(document.included_count(), 2);
+        assert_eq!(document.len(), 3);
+        assert_eq!(document.page_count(Layout::Single), 2);
+        assert!(!document.summaries()[1].included);
+        let preview = document.preview(Layout::Single, 0).unwrap();
+        assert!(preview.starts_with(b"\x89PNG"));
+
+        let out = tempfile::tempdir().unwrap();
+        let mut progress = Vec::new();
+        export(
+            &document,
+            out.path(),
+            "selecao",
+            OutputFormat::Pdf,
+            Layout::Single,
+            |index, total| {
+                progress.push((index, total));
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(progress, [(0, 2), (1, 2), (2, 2)]);
+        let bytes = fs::read(out.path().join("selecao.pdf")).unwrap();
+        assert!(bytes.windows(b"/Count 2".len()).any(|w| w == b"/Count 2"));
+
+        document.set_all_included(false);
+        assert_eq!(document.included_count(), 0);
+        assert_eq!(document.page_count(Layout::List), 0);
+        assert!(document.preview(Layout::Single, 0).is_err());
+        assert!(
+            export(
+                &document,
+                out.path(),
+                "vazio",
+                OutputFormat::Pdf,
+                Layout::Single,
+                |_, _| true
+            )
+            .is_err()
+        );
+        document.set_all_included(true);
+        assert_eq!(document.included_count(), 3);
     }
 
     #[test]

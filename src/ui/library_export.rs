@@ -6,6 +6,7 @@ use crate::{
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::{
+    cell::Cell,
     path::PathBuf,
     rc::Rc,
     sync::{
@@ -19,6 +20,7 @@ use std::{
 pub(super) enum Source {
     Collection { root: PathBuf, name: String },
     Entries { title: String, entries: Vec<Entry> },
+    Paths { title: String, paths: Vec<PathBuf> },
 }
 
 pub(super) fn choose(window: &gtk::Window, source: Source) {
@@ -57,6 +59,10 @@ pub(super) fn choose(window: &gtk::Window, source: Source) {
                     result(Library::open().and_then(|db| db.entries(Some(&root))))?,
                 ),
                 Source::Entries { title, entries } => (title, entries),
+                Source::Paths { title, paths } => (
+                    title,
+                    paths.into_iter().map(Entry::read).collect::<Vec<_>>(),
+                ),
             };
             result(Document::new(title, entries).map(Arc::new))
         },
@@ -145,6 +151,11 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     let description = label("", "dim-label");
     description.set_wrap(true);
     let group = adw::PreferencesGroup::builder().title("Catálogo").build();
+    let title_row = adw::EntryRow::builder()
+        .title("Título do catálogo")
+        .text(document.title())
+        .build();
+    group.add(&title_row);
     let format_row = adw::ActionRow::builder()
         .title("Formato")
         .activatable_widget(&format)
@@ -163,23 +174,76 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         .build();
     columns_row.add_suffix(&columns);
     group.add(&columns_row);
-    let title_row = adw::EntryRow::builder()
-        .title("Título do catálogo")
-        .text(document.title())
-        .build();
-    group.add(&title_row);
     let name_row = adw::EntryRow::builder()
         .title("Nome do arquivo")
         .text(format!("{}-catalogo", slug(&document.title())))
         .build();
     group.add(&name_row);
+
+    let summaries = document.summaries();
+    let total_items = summaries.len();
+    let included_items = summaries.iter().filter(|summary| summary.included).count();
+    let count_label = label(
+        &format!("{included_items} de {total_items} selecionadas"),
+        "dim-label",
+    );
+    let selection_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let selection_title = label("Matrizes do catálogo", "heading");
+    selection_title.set_hexpand(true);
+    selection_header.append(&selection_title);
+    selection_header.append(&count_label);
+    let selection_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let select_all = gtk::Button::with_label("Selecionar todas");
+    select_all.add_css_class("flat");
+    let clear_all = gtk::Button::with_label("Desmarcar todas");
+    clear_all.add_css_class("flat");
+    selection_actions.append(&select_all);
+    selection_actions.append(&clear_all);
+    let selection_hint = label(
+        "Desmarque matrizes para excluí-las do catálogo.",
+        "dim-label",
+    );
+    selection_hint.set_wrap(true);
+    let check_list = gtk::ListBox::new();
+    check_list.set_selection_mode(gtk::SelectionMode::None);
+    check_list.add_css_class("boxed-list");
+    let checks = Rc::new(
+        summaries
+            .iter()
+            .map(|summary| {
+                let row = adw::ActionRow::builder()
+                    .title(glib::markup_escape_text(&summary.title))
+                    .subtitle(glib::markup_escape_text(&summary.detail))
+                    .build();
+                let check = gtk::CheckButton::new();
+                check.set_active(summary.included);
+                check.set_valign(gtk::Align::Center);
+                check.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Incluir {} no catálogo",
+                    summary.title
+                ))]);
+                row.add_prefix(&check);
+                check_list.append(&row);
+                check
+            })
+            .collect::<Vec<_>>(),
+    );
+    let check_scroll = gtk::ScrolledWindow::new();
+    check_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    check_scroll.set_child(Some(&check_list));
+    check_scroll.set_size_request(-1, 190);
+    check_scroll.set_vexpand(false);
     let side = gtk::Box::new(gtk::Orientation::Vertical, 12);
     side.set_margin_top(18);
     side.set_margin_bottom(12);
     side.set_margin_start(12);
     side.set_margin_end(12);
-    side.set_width_request(310);
+    side.set_width_request(330);
     side.append(&group);
+    side.append(&selection_header);
+    side.append(&selection_actions);
+    side.append(&selection_hint);
+    side.append(&check_scroll);
     side.append(&description);
     body.append(&side);
 
@@ -224,6 +288,10 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             if let Some(row) = columns_row.upgrade() {
                 row.set_visible(layout.selected() == 0);
             }
+            if document.included_count() == 0 {
+                description.set_text("Selecione ao menos uma matriz para o catálogo.");
+                return;
+            }
             let format = selected_format(&format);
             let pages = document.page_count(layout_value).max(1);
             description.set_text(&match (layout_value, format) {
@@ -252,6 +320,7 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     let redraw = {
         let document = document.clone();
         let selected_layout = selected_layout.clone();
+        let request = request.clone();
         let (picture, loading, message, index) = (
             picture.downgrade(),
             loading.downgrade(),
@@ -263,6 +332,9 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             let (Some(index), Some(layout)) = (index.upgrade(), selected_layout()) else {
                 return;
             };
+            if document.included_count() == 0 {
+                return;
+            }
             let pages = document.page_count(layout).max(1);
             let page = (index.value_as_int() as usize)
                 .saturating_sub(1)
@@ -328,11 +400,55 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             describe.clone(),
             redraw.clone(),
         );
-        let (index, total_label) = (index.downgrade(), total_label.downgrade());
+        let (index, total_label, count_label, save, loading, picture, message, previous, next) = (
+            index.downgrade(),
+            total_label.downgrade(),
+            count_label.downgrade(),
+            save.downgrade(),
+            loading.downgrade(),
+            picture.downgrade(),
+            message.downgrade(),
+            previous.downgrade(),
+            next.downgrade(),
+        );
+        let request = request.clone();
         Rc::new(move || {
             let Some(layout) = selected_layout() else {
                 return;
             };
+            let included = document.included_count();
+            if let Some(label) = count_label.upgrade() {
+                label.set_text(&format!("{included} de {} selecionadas", document.len()));
+            }
+            if let Some(save) = save.upgrade() {
+                save.set_sensitive(included > 0);
+            }
+            if included == 0 {
+                request.set(request.get() + 1);
+                if let Some(spinner) = loading.upgrade() {
+                    spinner.stop();
+                }
+                if let Some(picture) = picture.upgrade() {
+                    picture.set_paintable(gdk::Paintable::NONE);
+                }
+                if let Some(message) = message.upgrade() {
+                    message.set_text("Selecione ao menos uma matriz para exportar.");
+                    message.set_visible(true);
+                }
+                if let Some(button) = previous.upgrade() {
+                    button.set_sensitive(false);
+                }
+                if let Some(button) = next.upgrade() {
+                    button.set_sensitive(false);
+                }
+                if let (Some(index), Some(total_label)) = (index.upgrade(), total_label.upgrade()) {
+                    index.set_range(1., 1.);
+                    index.set_value(1.);
+                    total_label.set_text("/ 0");
+                }
+                describe();
+                return;
+            }
             let pages = document.page_count(layout).max(1);
             if let (Some(index), Some(total_label)) = (index.upgrade(), total_label.upgrade()) {
                 let current = index.value_as_int().clamp(1, pages as i32);
@@ -346,6 +462,53 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             redraw();
         })
     };
+    let guard = Rc::new(Cell::new(false));
+    for (position, check) in checks.iter().enumerate() {
+        let guard = guard.clone();
+        let document = document.clone();
+        let sync = sync.clone();
+        check.connect_toggled(move |check| {
+            if guard.get() {
+                return;
+            }
+            document.set_included(position, check.is_active());
+            sync();
+        });
+    }
+    {
+        let (guard, checks, document, sync) = (
+            guard.clone(),
+            checks.clone(),
+            document.clone(),
+            sync.clone(),
+        );
+        select_all.connect_clicked(move |_| {
+            guard.set(true);
+            document.set_all_included(true);
+            for check in checks.iter() {
+                check.set_active(true);
+            }
+            guard.set(false);
+            sync();
+        });
+    }
+    {
+        let (guard, checks, document, sync) = (
+            guard.clone(),
+            checks.clone(),
+            document.clone(),
+            sync.clone(),
+        );
+        clear_all.connect_clicked(move |_| {
+            guard.set(true);
+            document.set_all_included(false);
+            for check in checks.iter() {
+                check.set_active(false);
+            }
+            guard.set(false);
+            sync();
+        });
+    }
     {
         let redraw = redraw.clone();
         index.connect_value_changed(move |_| redraw());
@@ -379,7 +542,6 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         });
     }
     sync();
-    save.set_sensitive(true);
     let weak = window.downgrade();
     save.connect_clicked(move |_| {
         let (Some(window), Some(layout)) = (weak.upgrade(), selected_layout()) else {

@@ -1052,49 +1052,66 @@ impl Ui {
                 file_actions::location_actions(u, menu, pop, &path, false);
                 let batch = selection.len() > 1
                     && selection.iter().any(|p| crate::pes_writer::supported(p));
-                if previewable || batch {
-                    file_actions::menu_separator(menu);
-                    if previewable {
-                        let window = u.window.clone().upcast::<gtk::Window>();
-                        let target = path.clone();
-                        file_actions::menu_item(
-                            menu,
-                            pop,
-                            "document-save-as-symbolic",
-                            "Exportar etapas de cor…",
-                            move || {
-                                step_export::choose(
-                                    &window,
-                                    step_export::Source::File(target.clone()),
-                                    &name(&target),
-                                );
-                            },
-                        );
-                    }
-                    if previewable && crate::pes_writer::supported(&path) {
-                        let (u, target) = (u.clone(), path.clone());
-                        file_actions::menu_item(
-                            menu,
-                            pop,
-                            "document-save-symbolic",
-                            "Exportar como PES…",
-                            move || {
-                                u.export_pes(target.clone());
-                            },
-                        );
-                    }
-                    if batch {
-                        let (u, selection) = (u.clone(), selection.clone());
-                        file_actions::menu_item(
-                            menu,
-                            pop,
-                            "document-save-symbolic",
-                            "Exportar seleção como PES…",
-                            move || {
-                                export_batch::choose(&u, selection.clone());
-                            },
-                        );
-                    }
+                file_actions::menu_separator(menu);
+                if !selection.is_empty() {
+                    let window = u.window.clone().upcast::<gtk::Window>();
+                    let paths = selection.clone();
+                    file_actions::menu_item(
+                        menu,
+                        pop,
+                        "document-save-as-symbolic",
+                        "Exportar catálogo da seleção…",
+                        move || {
+                            library_export::choose(
+                                &window,
+                                library_export::Source::Paths {
+                                    title: "Seleção de matrizes".into(),
+                                    paths: paths.clone(),
+                                },
+                            );
+                        },
+                    );
+                }
+                if previewable {
+                    let window = u.window.clone().upcast::<gtk::Window>();
+                    let target = path.clone();
+                    file_actions::menu_item(
+                        menu,
+                        pop,
+                        "document-save-as-symbolic",
+                        "Exportar etapas de cor…",
+                        move || {
+                            step_export::choose(
+                                &window,
+                                step_export::Source::File(target.clone()),
+                                &name(&target),
+                            );
+                        },
+                    );
+                }
+                if previewable && crate::pes_writer::supported(&path) {
+                    let (u, target) = (u.clone(), path.clone());
+                    file_actions::menu_item(
+                        menu,
+                        pop,
+                        "document-save-symbolic",
+                        "Exportar como PES…",
+                        move || {
+                            u.export_pes(target.clone());
+                        },
+                    );
+                }
+                if batch {
+                    let (u, selection) = (u.clone(), selection.clone());
+                    file_actions::menu_item(
+                        menu,
+                        pop,
+                        "document-save-symbolic",
+                        "Exportar seleção como PES…",
+                        move || {
+                            export_batch::choose(&u, selection.clone());
+                        },
+                    );
                 }
                 file_actions::append(u, menu, pop, selection);
             });
