@@ -72,51 +72,11 @@ pub(crate) enum DecorKind {
     Heart,
     Leaf,
     Circle,
-    Confetti,
     Ribbon,
     Gift,
     Tree,
     Moon,
     Corner,
-    Image,
-}
-
-impl DecorKind {
-    pub(crate) const ALL: [Self; 14] = [
-        Self::Star,
-        Self::Sparkle,
-        Self::Snowflake,
-        Self::Flower,
-        Self::Heart,
-        Self::Leaf,
-        Self::Circle,
-        Self::Confetti,
-        Self::Ribbon,
-        Self::Gift,
-        Self::Tree,
-        Self::Moon,
-        Self::Corner,
-        Self::Image,
-    ];
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Star => "Estrela",
-            Self::Sparkle => "Brilho",
-            Self::Snowflake => "Floco de neve",
-            Self::Flower => "Flor",
-            Self::Heart => "Coração",
-            Self::Leaf => "Folha",
-            Self::Circle => "Círculo",
-            Self::Confetti => "Confete",
-            Self::Ribbon => "Laço",
-            Self::Gift => "Presente",
-            Self::Tree => "Árvore",
-            Self::Moon => "Lua",
-            Self::Corner => "Canto decorativo",
-            Self::Image => "Imagem / SVG",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -129,7 +89,6 @@ pub(crate) struct DecorElement {
     pub color: u32,
     pub opacity: f64,
     pub above_content: bool,
-    pub image: Option<Arc<ImageAsset>>,
 }
 
 impl DecorElement {
@@ -151,19 +110,8 @@ impl DecorElement {
             color,
             opacity,
             above_content,
-            image: None,
         }
     }
-}
-
-pub(crate) fn element_bounds(element: &DecorElement) -> (f64, f64, f64, f64) {
-    let half = element.size / 2.;
-    (
-        element.x - half,
-        element.y - half,
-        element.x + half,
-        element.y + half,
-    )
 }
 
 #[derive(Clone)]
@@ -203,6 +151,7 @@ fn same_image(left: &Option<Arc<ImageAsset>>, right: &Option<Arc<ImageAsset>>) -
 pub(crate) struct Style {
     pub mode: CatalogMode,
     pub page_background: u32,
+    pub page_gradient: Option<(u32, u32)>,
     pub page_image: Option<Arc<ImageAsset>>,
     pub card_background: u32,
     pub card_image: Option<Arc<ImageAsset>>,
@@ -219,7 +168,9 @@ impl Style {
     pub(crate) fn same_base(&self, other: &Self) -> bool {
         self.mode == other.mode
             && self.page_background == other.page_background
+            && self.page_gradient == other.page_gradient
             && same_image(&self.page_image, &other.page_image)
+            && self.elements == other.elements
             && self.card_background == other.card_background
             && same_image(&self.card_image, &other.card_image)
             && self.preview_background == other.preview_background
@@ -236,6 +187,7 @@ impl Default for Style {
         Self {
             mode: CatalogMode::Client,
             page_background: 0xf4f5f7,
+            page_gradient: None,
             page_image: None,
             card_background: 0xffffff,
             card_image: None,
@@ -256,18 +208,30 @@ pub(crate) enum Preset {
     Pink,
     Blue,
     Beige,
+    Lavender,
+    Green,
+    Autumn,
+    Easter,
     Christmas,
     NewYear,
+    Navy,
+    Paper,
 }
 
 impl Preset {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Classic,
         Self::Pink,
         Self::Blue,
         Self::Beige,
+        Self::Lavender,
+        Self::Green,
+        Self::Autumn,
+        Self::Easter,
         Self::Christmas,
         Self::NewYear,
+        Self::Navy,
+        Self::Paper,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -276,24 +240,42 @@ impl Preset {
             Self::Pink => "Rosa",
             Self::Blue => "Azul",
             Self::Beige => "Bege",
+            Self::Lavender => "Lavanda",
+            Self::Green => "Verde",
+            Self::Autumn => "Outono",
+            Self::Easter => "Páscoa",
             Self::Christmas => "Natal",
             Self::NewYear => "Ano Novo",
+            Self::Navy => "Marinho",
+            Self::Paper => "Papel",
         }
     }
 
     pub(crate) fn style(self, mode: CatalogMode) -> Style {
-        let base = match self {
+        let width = f64::from(WIDTH);
+        let height = f64::from(HEIGHT);
+        let mut style = match self {
             Self::Classic => Style {
                 mode,
+                page_background: 0xf4f5f7,
+                page_gradient: Some((0xf7f8fa, 0xe9edf3)),
+                card_background: 0xffffff,
+                preview_background: 0xf3f0e8,
+                text_color: 0x1f252b,
+                muted_color: 0x5e6670,
+                accent_color: 0x3584e4,
+                title_font: "Sans".into(),
+                body_font: "Sans".into(),
                 ..Style::default()
             },
             Self::Pink => Style {
                 mode,
                 page_background: 0xffeef5,
+                page_gradient: Some((0xfff4f8, 0xffe1ec)),
                 card_background: 0xffffff,
-                preview_background: 0xfff7fb,
+                preview_background: 0xfff8fc,
                 text_color: 0x462332,
-                muted_color: 0x80596a,
+                muted_color: 0x8a6273,
                 accent_color: 0xd45a8a,
                 title_font: "Serif".into(),
                 body_font: "Sans".into(),
@@ -302,8 +284,9 @@ impl Preset {
             Self::Blue => Style {
                 mode,
                 page_background: 0xedf4ff,
+                page_gradient: Some((0xeff6ff, 0xdbeaff)),
                 card_background: 0xffffff,
-                preview_background: 0xf4f8ff,
+                preview_background: 0xf4f9ff,
                 text_color: 0x17324d,
                 muted_color: 0x52708c,
                 accent_color: 0x2f6fba,
@@ -314,8 +297,9 @@ impl Preset {
             Self::Beige => Style {
                 mode,
                 page_background: 0xf5efe4,
+                page_gradient: Some((0xfbf6ec, 0xefe1ca)),
                 card_background: 0xfffdf8,
-                preview_background: 0xeee4d3,
+                preview_background: 0xf1e7d7,
                 text_color: 0x4b3a2a,
                 muted_color: 0x7c6a57,
                 accent_color: 0xb58b5a,
@@ -323,11 +307,64 @@ impl Preset {
                 body_font: "Sans".into(),
                 ..Style::default()
             },
+            Self::Lavender => Style {
+                mode,
+                page_background: 0xf5f0ff,
+                page_gradient: Some((0xf9f5ff, 0xe8dcfb)),
+                card_background: 0xffffff,
+                preview_background: 0xfbf8ff,
+                text_color: 0x34254d,
+                muted_color: 0x756391,
+                accent_color: 0x8a63c9,
+                title_font: "Serif".into(),
+                body_font: "Sans".into(),
+                ..Style::default()
+            },
+            Self::Green => Style {
+                mode,
+                page_background: 0xf1f9f1,
+                page_gradient: Some((0xf4fbf4, 0xddeede)),
+                card_background: 0xffffff,
+                preview_background: 0xf6fbf5,
+                text_color: 0x1f3b2c,
+                muted_color: 0x5a7565,
+                accent_color: 0x3c8d5a,
+                title_font: "Sans".into(),
+                body_font: "Sans".into(),
+                ..Style::default()
+            },
+            Self::Autumn => Style {
+                mode,
+                page_background: 0xf9f0e2,
+                page_gradient: Some((0xfcf4e8, 0xf0d8bc)),
+                card_background: 0xfffdf8,
+                preview_background: 0xfbf3e5,
+                text_color: 0x4a2e1f,
+                muted_color: 0x8a6a52,
+                accent_color: 0xc66a2b,
+                title_font: "Serif".into(),
+                body_font: "Sans".into(),
+                ..Style::default()
+            },
+            Self::Easter => Style {
+                mode,
+                page_background: 0xfff6fb,
+                page_gradient: Some((0xfff8fc, 0xeef9f3)),
+                card_background: 0xfffffe,
+                preview_background: 0xfffafd,
+                text_color: 0x46364a,
+                muted_color: 0x88728c,
+                accent_color: 0xd98cae,
+                title_font: "Serif".into(),
+                body_font: "Sans".into(),
+                ..Style::default()
+            },
             Self::Christmas => Style {
                 mode,
                 page_background: 0xf2f8f3,
+                page_gradient: Some((0xf5fbf5, 0xe1f0e3)),
                 card_background: 0xffffff,
-                preview_background: 0xf7fbf6,
+                preview_background: 0xf8fcf7,
                 text_color: 0x1f3a2e,
                 muted_color: 0x5e7369,
                 accent_color: 0xb3261e,
@@ -337,61 +374,120 @@ impl Preset {
             },
             Self::NewYear => Style {
                 mode,
-                page_background: 0x101826,
-                card_background: 0x1b263b,
-                preview_background: 0x24324a,
-                text_color: 0xf5f7fa,
-                muted_color: 0xb8c4d9,
-                accent_color: 0xf4c542,
+                page_background: 0x0d1729,
+                page_gradient: Some((0x0b1326, 0x1a2d49)),
+                card_background: 0x16243b,
+                preview_background: 0x203150,
+                text_color: 0xf7f2e4,
+                muted_color: 0xb4bfd3,
+                accent_color: 0xd9a441,
+                title_font: "Serif".into(),
+                body_font: "Sans".into(),
+                ..Style::default()
+            },
+            Self::Navy => Style {
+                mode,
+                page_background: 0xedf2f8,
+                page_gradient: Some((0xf0f4fa, 0xd8e2ef)),
+                card_background: 0xffffff,
+                preview_background: 0xf5f8fc,
+                text_color: 0x172b45,
+                muted_color: 0x566e88,
+                accent_color: 0x1f4e79,
                 title_font: "Sans".into(),
                 body_font: "Sans".into(),
                 ..Style::default()
             },
+            Self::Paper => Style {
+                mode,
+                page_background: 0xfaf7f0,
+                page_gradient: Some((0xfbf8f2, 0xefe8d8)),
+                card_background: 0xfffcf5,
+                preview_background: 0xf6f0e3,
+                text_color: 0x3d352a,
+                muted_color: 0x7b6d5a,
+                accent_color: 0x9a7b4f,
+                title_font: "Serif".into(),
+                body_font: "Sans".into(),
+                ..Style::default()
+            },
         };
-        let mut style = base;
-        let width = f64::from(WIDTH);
-        let height = f64::from(HEIGHT);
-        style.elements = match self {
-            Self::Classic => Vec::new(),
-            Self::Pink => vec![
-                DecorElement::new(DecorKind::Flower, 42., 46., 38., 0xd45a8a, 0.78, false),
-                DecorElement::new(
-                    DecorKind::Flower,
-                    width - 42.,
-                    46.,
-                    28.,
-                    0xe38bb0,
-                    0.68,
-                    false,
-                ),
-                DecorElement::new(
+        let mut elements = Vec::new();
+        let element = |list: &mut Vec<DecorElement>,
+                       kind: DecorKind,
+                       x: f64,
+                       y: f64,
+                       size: f64,
+                       color: u32,
+                       opacity: f64,
+                       above: bool| {
+            list.push(DecorElement::new(kind, x, y, size, color, opacity, above));
+        };
+        match self {
+            Self::Classic => {}
+            Self::Pink => {
+                element(
+                    &mut elements,
                     DecorKind::Flower,
                     42.,
-                    height - 48.,
+                    48.,
+                    40.,
+                    0xd45a8a,
+                    0.78,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Flower,
+                    width - 44.,
+                    52.,
                     30.,
                     0xe38bb0,
                     0.68,
                     false,
-                ),
-                DecorElement::new(
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Flower,
+                    42.,
+                    height - 50.,
+                    32.,
+                    0xe38bb0,
+                    0.68,
+                    false,
+                );
+                element(
+                    &mut elements,
                     DecorKind::Flower,
                     width - 42.,
-                    height - 48.,
-                    38.,
+                    height - 52.,
+                    40.,
                     0xd45a8a,
                     0.78,
                     false,
-                ),
-                DecorElement::new(
+                );
+                element(
+                    &mut elements,
                     DecorKind::Leaf,
-                    72.,
-                    height - 78.,
+                    76.,
+                    height - 82.,
                     26.,
                     0x6aa86a,
                     0.62,
                     false,
-                ),
-                DecorElement::new(
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Leaf,
+                    width - 78.,
+                    90.,
+                    22.,
+                    0x6aa86a,
+                    0.55,
+                    false,
+                );
+                element(
+                    &mut elements,
                     DecorKind::Heart,
                     width - 68.,
                     72.,
@@ -399,186 +495,722 @@ impl Preset {
                     0xd45a8a,
                     0.55,
                     true,
-                ),
-            ],
-            Self::Blue => vec![
-                DecorElement::new(DecorKind::Corner, 34., 34., 40., 0x2f6fba, 0.72, false),
-                DecorElement::new(
-                    DecorKind::Corner,
-                    width - 34.,
-                    34.,
-                    40.,
-                    0x2f6fba,
-                    0.72,
-                    false,
-                ),
-                DecorElement::new(
-                    DecorKind::Corner,
-                    width - 34.,
-                    height - 34.,
-                    40.,
-                    0x2f6fba,
-                    0.72,
-                    false,
-                ),
-                DecorElement::new(
-                    DecorKind::Corner,
-                    34.,
-                    height - 34.,
-                    40.,
-                    0x2f6fba,
-                    0.72,
-                    false,
-                ),
-                DecorElement::new(
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Heart,
+                    64.,
+                    84.,
+                    16.,
+                    0xd45a8a,
+                    0.45,
+                    true,
+                );
+            }
+            Self::Blue => {
+                for (x, y, rotation) in [
+                    (34., 34., 0.),
+                    (width - 34., 34., 90.),
+                    (width - 34., height - 34., 180.),
+                    (34., height - 34., 270.),
+                ] {
+                    let mut corner =
+                        DecorElement::new(DecorKind::Corner, x, y, 42., 0x2f6fba, 0.68, false);
+                    corner.rotation = rotation;
+                    elements.push(corner);
+                }
+                element(
+                    &mut elements,
                     DecorKind::Sparkle,
                     width / 2.,
-                    28.,
-                    20.,
+                    30.,
+                    22.,
                     0x2f6fba,
                     0.65,
                     false,
-                ),
-            ],
-            Self::Beige => vec![
-                DecorElement::new(DecorKind::Corner, 32., 32., 44., 0xb58b5a, 0.62, false),
-                DecorElement::new(
-                    DecorKind::Corner,
-                    width - 32.,
-                    32.,
-                    44.,
-                    0xb58b5a,
-                    0.62,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Sparkle,
+                    38.,
+                    height / 2.,
+                    16.,
+                    0x6aa6e0,
+                    0.5,
                     false,
-                ),
-                DecorElement::new(
-                    DecorKind::Corner,
-                    width - 32.,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Sparkle,
+                    width - 38.,
+                    height / 2.,
+                    16.,
+                    0x6aa6e0,
+                    0.5,
+                    false,
+                );
+            }
+            Self::Beige => {
+                for (x, y, rotation) in [
+                    (32., 32., 0.),
+                    (width - 32., 32., 90.),
+                    (width - 32., height - 32., 180.),
+                    (32., height - 32., 270.),
+                ] {
+                    let mut corner =
+                        DecorElement::new(DecorKind::Corner, x, y, 44., 0xb58b5a, 0.62, false);
+                    corner.rotation = rotation;
+                    elements.push(corner);
+                }
+                element(
+                    &mut elements,
+                    DecorKind::Leaf,
+                    width / 2.,
+                    30.,
+                    24.,
+                    0x8a9a62,
+                    0.52,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Leaf,
+                    width / 2.,
                     height - 32.,
-                    44.,
-                    0xb58b5a,
+                    20.,
+                    0x8a9a62,
+                    0.45,
+                    false,
+                );
+            }
+            Self::Lavender => {
+                element(
+                    &mut elements,
+                    DecorKind::Flower,
+                    46.,
+                    50.,
+                    34.,
+                    0x8a63c9,
+                    0.74,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Flower,
+                    width - 46.,
+                    52.,
+                    26.,
+                    0xb497e0,
+                    0.66,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Flower,
+                    48.,
+                    height - 50.,
+                    28.,
+                    0xb497e0,
                     0.62,
                     false,
-                ),
-                DecorElement::new(
-                    DecorKind::Corner,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Flower,
+                    width - 46.,
+                    height - 52.,
+                    34.,
+                    0x8a63c9,
+                    0.74,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Moon,
+                    width - 70.,
+                    84.,
+                    24.,
+                    0x8a63c9,
+                    0.42,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Sparkle,
+                    30.,
+                    height / 2.,
+                    18.,
+                    0x8a63c9,
+                    0.5,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Sparkle,
+                    width - 30.,
+                    height / 2.,
+                    18.,
+                    0x8a63c9,
+                    0.5,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Leaf,
+                    80.,
+                    96.,
+                    20.,
+                    0x7f9a72,
+                    0.46,
+                    false,
+                );
+            }
+            Self::Green => {
+                for (x, y) in [
+                    (34., 34.),
+                    (width - 34., 34.),
+                    (width - 34., height - 34.),
+                    (34., height - 34.),
+                ] {
+                    element(
+                        &mut elements,
+                        DecorKind::Leaf,
+                        x,
+                        y,
+                        26.,
+                        0x3c8d5a,
+                        0.48,
+                        false,
+                    );
+                }
+                element(
+                    &mut elements,
+                    DecorKind::Flower,
+                    46.,
+                    height / 2.,
+                    26.,
+                    0x3c8d5a,
+                    0.42,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Flower,
+                    width - 46.,
+                    height / 2.,
+                    26.,
+                    0x3c8d5a,
+                    0.42,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Circle,
+                    width / 2.,
+                    28.,
+                    12.,
+                    0x76b58a,
+                    0.5,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Circle,
+                    width / 2.,
+                    height - 28.,
+                    12.,
+                    0x76b58a,
+                    0.5,
+                    false,
+                );
+            }
+            Self::Autumn => {
+                element(
+                    &mut elements,
+                    DecorKind::Leaf,
+                    42.,
+                    48.,
+                    30.,
+                    0xc66a2b,
+                    0.68,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Leaf,
+                    width - 46.,
+                    54.,
+                    24.,
+                    0xd99a3d,
+                    0.62,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Leaf,
+                    width - 42.,
+                    height - 50.,
                     32.,
-                    height - 32.,
-                    44.,
-                    0xb58b5a,
+                    0x8f4d28,
+                    0.68,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Leaf,
+                    46.,
+                    height - 54.,
+                    26.,
+                    0xc66a2b,
                     0.62,
                     false,
-                ),
-                DecorElement::new(DecorKind::Leaf, width / 2., 30., 24., 0x8a9a62, 0.52, false),
-            ],
-            Self::Christmas => vec![
-                DecorElement::new(DecorKind::Snowflake, 45., 52., 28., 0xb3261e, 0.65, false),
-                DecorElement::new(
-                    DecorKind::Snowflake,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Leaf,
+                    width / 2.,
+                    28.,
+                    22.,
+                    0xd99a3d,
+                    0.5,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Circle,
+                    34.,
+                    height / 2.,
+                    10.,
+                    0xd99a3d,
+                    0.42,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Circle,
+                    width - 34.,
+                    height / 2.,
+                    10.,
+                    0xd99a3d,
+                    0.42,
+                    false,
+                );
+            }
+            Self::Easter => {
+                element(
+                    &mut elements,
+                    DecorKind::Flower,
+                    44.,
+                    52.,
+                    34.,
+                    0xd98cae,
+                    0.68,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Flower,
                     width - 48.,
+                    54.,
+                    26.,
+                    0xf0c26a,
+                    0.65,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Flower,
+                    46.,
+                    height - 52.,
+                    28.,
+                    0xb497e0,
+                    0.62,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Flower,
+                    width - 44.,
+                    height - 54.,
+                    34.,
+                    0xd98cae,
+                    0.68,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Heart,
                     70.,
-                    22.,
-                    0x2e7d4f,
-                    0.55,
+                    100.,
+                    16.,
+                    0xd98cae,
+                    0.48,
+                    true,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Heart,
+                    width - 70.,
+                    100.,
+                    14.,
+                    0xf0c26a,
+                    0.5,
+                    true,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Ribbon,
+                    width / 2.,
+                    height - 36.,
+                    28.,
+                    0xd98cae,
+                    0.62,
+                    true,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Circle,
+                    36.,
+                    height / 2.,
+                    10.,
+                    0xb497e0,
+                    0.45,
                     false,
-                ),
-                DecorElement::new(
+                );
+            }
+            Self::Christmas => {
+                element(
+                    &mut elements,
                     DecorKind::Snowflake,
-                    62.,
-                    height - 64.,
+                    44.,
+                    50.,
+                    28.,
+                    0xb3261e,
+                    0.64,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Snowflake,
+                    width - 46.,
+                    68.,
                     22.,
                     0x2e7d4f,
                     0.55,
                     false,
-                ),
-                DecorElement::new(
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Snowflake,
+                    60.,
+                    height - 62.,
+                    22.,
+                    0x2e7d4f,
+                    0.55,
+                    false,
+                );
+                element(
+                    &mut elements,
                     DecorKind::Snowflake,
                     width - 44.,
                     height - 58.,
                     28.,
                     0xb3261e,
-                    0.65,
+                    0.64,
                     false,
-                ),
-                DecorElement::new(
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Snowflake,
+                    width / 2.,
+                    28.,
+                    18.,
+                    0x2e7d4f,
+                    0.48,
+                    false,
+                );
+                element(
+                    &mut elements,
                     DecorKind::Gift,
                     54.,
                     height - 118.,
-                    38.,
+                    36.,
                     0xb3261e,
                     0.72,
                     true,
-                ),
-                DecorElement::new(
+                );
+                element(
+                    &mut elements,
                     DecorKind::Tree,
                     width - 56.,
-                    height - 124.,
-                    46.,
+                    height - 120.,
+                    44.,
                     0x2e7d4f,
                     0.75,
                     true,
-                ),
-                DecorElement::new(DecorKind::Star, width / 2., 34., 22., 0xb3261e, 0.75, false),
-            ],
-            Self::NewYear => vec![
-                DecorElement::new(DecorKind::Star, 44., 48., 24., 0xf4c542, 0.80, false),
-                DecorElement::new(
+                );
+                element(
+                    &mut elements,
                     DecorKind::Star,
-                    width - 48.,
-                    58.,
+                    width / 2.,
+                    36.,
                     20.,
-                    0xf5f7fa,
-                    0.60,
-                    false,
-                ),
-                DecorElement::new(
-                    DecorKind::Star,
-                    56.,
-                    height - 54.,
-                    20.,
-                    0xf5f7fa,
-                    0.55,
-                    false,
-                ),
-                DecorElement::new(
-                    DecorKind::Sparkle,
-                    width - 54.,
-                    height - 58.,
-                    28.,
-                    0xf4c542,
+                    0xb3261e,
                     0.75,
                     false,
-                ),
-                DecorElement::new(
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Star,
+                    36.,
+                    88.,
+                    12.,
+                    0xd9a441,
+                    0.55,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Star,
+                    width - 36.,
+                    92.,
+                    12.,
+                    0xd9a441,
+                    0.55,
+                    false,
+                );
+            }
+            Self::NewYear => {
+                for (x, y, rotation) in [
+                    (30., 30., 0.),
+                    (width - 30., 30., 90.),
+                    (width - 30., height - 30., 180.),
+                    (30., height - 30., 270.),
+                ] {
+                    let mut corner =
+                        DecorElement::new(DecorKind::Corner, x, y, 34., 0xd9a441, 0.52, false);
+                    corner.rotation = rotation;
+                    elements.push(corner);
+                }
+                element(
+                    &mut elements,
+                    DecorKind::Moon,
+                    width - 72.,
+                    68.,
+                    30.,
+                    0xf1e3b6,
+                    0.52,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Star,
+                    62.,
+                    58.,
+                    22.,
+                    0xe0b04c,
+                    0.85,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Star,
+                    88.,
+                    86.,
+                    11.,
+                    0xf7f2e4,
+                    0.55,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Sparkle,
+                    44.,
+                    96.,
+                    18.,
+                    0xe0b04c,
+                    0.68,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Star,
+                    width - 108.,
+                    96.,
+                    12.,
+                    0xf7f2e4,
+                    0.52,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Sparkle,
+                    width - 44.,
+                    112.,
+                    16.,
+                    0xe0b04c,
+                    0.62,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Sparkle,
+                    58.,
+                    height - 68.,
+                    20.,
+                    0xe0b04c,
+                    0.68,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Star,
+                    92.,
+                    height - 94.,
+                    12.,
+                    0xf7f2e4,
+                    0.52,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Star,
+                    width - 62.,
+                    height - 64.,
+                    24.,
+                    0xe0b04c,
+                    0.85,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Star,
+                    width - 98.,
+                    height - 92.,
+                    11.,
+                    0xf7f2e4,
+                    0.52,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Circle,
+                    34.,
+                    66.,
+                    6.,
+                    0xf1e3b6,
+                    0.38,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Circle,
+                    width - 46.,
+                    height - 112.,
+                    8.,
+                    0xf1e3b6,
+                    0.34,
+                    false,
+                );
+                element(
+                    &mut elements,
                     DecorKind::Sparkle,
                     width / 2.,
-                    30.,
-                    22.,
-                    0xf4c542,
-                    0.65,
+                    26.,
+                    20.,
+                    0xe0b04c,
+                    0.68,
                     false,
-                ),
-                DecorElement::new(DecorKind::Confetti, 76., 96., 26., 0xf4c542, 0.55, true),
-                DecorElement::new(
-                    DecorKind::Confetti,
-                    width - 86.,
-                    104.,
-                    24.,
-                    0x6ab0ff,
-                    0.55,
-                    true,
-                ),
-                DecorElement::new(
-                    DecorKind::Ribbon,
+                );
+            }
+            Self::Navy => {
+                for (x, y, rotation) in [
+                    (32., 32., 0.),
+                    (width - 32., 32., 90.),
+                    (width - 32., height - 32., 180.),
+                    (32., height - 32., 270.),
+                ] {
+                    let mut corner =
+                        DecorElement::new(DecorKind::Corner, x, y, 40., 0x1f4e79, 0.6, false);
+                    corner.rotation = rotation;
+                    elements.push(corner);
+                }
+                element(
+                    &mut elements,
+                    DecorKind::Circle,
                     width / 2.,
-                    height - 38.,
-                    32.,
-                    0xf4c542,
-                    0.70,
-                    true,
-                ),
-            ],
-        };
+                    28.,
+                    12.,
+                    0x6f95bd,
+                    0.45,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Sparkle,
+                    40.,
+                    height / 2.,
+                    18.,
+                    0x1f4e79,
+                    0.52,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Sparkle,
+                    width - 40.,
+                    height / 2.,
+                    18.,
+                    0x1f4e79,
+                    0.52,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Star,
+                    width / 2.,
+                    height - 30.,
+                    16.,
+                    0x6f95bd,
+                    0.5,
+                    false,
+                );
+            }
+            Self::Paper => {
+                for (x, y, rotation) in [
+                    (34., 34., 0.),
+                    (width - 34., 34., 90.),
+                    (width - 34., height - 34., 180.),
+                    (34., height - 34., 270.),
+                ] {
+                    let mut corner =
+                        DecorElement::new(DecorKind::Corner, x, y, 38., 0x9a7b4f, 0.45, false);
+                    corner.rotation = rotation;
+                    elements.push(corner);
+                }
+                element(
+                    &mut elements,
+                    DecorKind::Leaf,
+                    width / 2.,
+                    30.,
+                    20.,
+                    0x8f9f6a,
+                    0.45,
+                    false,
+                );
+                element(
+                    &mut elements,
+                    DecorKind::Circle,
+                    width / 2.,
+                    height - 28.,
+                    10.,
+                    0x9a7b4f,
+                    0.4,
+                    false,
+                );
+            }
+        }
+        style.elements = elements;
         style
     }
 }
@@ -706,64 +1338,6 @@ impl Document {
         changed
     }
 
-    pub(crate) fn draw_elements_preview(
-        &self,
-        cr: &Context,
-        selected: Option<usize>,
-    ) -> Result<()> {
-        let style = self.style();
-        for above in [false, true] {
-            for element in &style.elements {
-                if element.above_content == above {
-                    draw_element(cr, element)?;
-                }
-            }
-        }
-        if let Some(element) = selected.and_then(|index| style.elements.get(index)) {
-            draw_element_selection(cr, element)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn element_at(&self, x: f64, y: f64) -> Option<usize> {
-        let elements = self.style().elements;
-        let contains = |element: &DecorElement| {
-            let half = element.size.max(28.) / 2. + 4.;
-            (x - element.x).abs() <= half && (y - element.y).abs() <= half
-        };
-        for above in [true, false] {
-            if let Some((index, _)) = elements
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(_, element)| element.above_content == above && contains(element))
-            {
-                return Some(index);
-            }
-        }
-        None
-    }
-
-    fn detail_lines(&self) -> usize {
-        let base = match self.style().mode {
-            CatalogMode::Client => 2,
-            CatalogMode::Internal => 3,
-        };
-        base + usize::from(self.price_per_thousand().is_some())
-    }
-
-    fn grid_metrics(&self, columns: usize, card_size: CardSize) -> GridMetrics {
-        grid_metrics(columns, card_size, self.detail_lines())
-    }
-
-    fn page_count_for(&self, items: usize, layout: Layout) -> usize {
-        page_count_for(items, layout, self.detail_lines())
-    }
-
-    pub(crate) fn preview_generation(&self) -> u64 {
-        self.generation.lock().map(|value| *value).unwrap_or(0)
-    }
-
     fn invalidate_preview(&self) {
         if let Ok(mut generation) = self.generation.lock() {
             *generation = generation.wrapping_add(1);
@@ -771,6 +1345,10 @@ impl Document {
         if let Ok(mut cache) = self.preview_cache.lock() {
             cache.clear();
         }
+    }
+
+    pub(crate) fn preview_generation(&self) -> u64 {
+        self.generation.lock().map(|value| *value).unwrap_or(0)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -858,6 +1436,22 @@ impl Document {
         if let Ok(mut flags) = self.included.lock() {
             flags.fill(included);
         }
+    }
+
+    fn detail_lines(&self) -> usize {
+        let base = match self.style().mode {
+            CatalogMode::Client => 2,
+            CatalogMode::Internal => 3,
+        };
+        base + usize::from(self.price_per_thousand().is_some())
+    }
+
+    fn grid_metrics(&self, columns: usize, card_size: CardSize) -> GridMetrics {
+        grid_metrics(columns, card_size, self.detail_lines())
+    }
+
+    fn page_count_for(&self, items: usize, layout: Layout) -> usize {
+        page_count_for(items, layout, self.detail_lines())
     }
 
     pub(crate) fn is_included(&self, index: usize) -> bool {
@@ -986,7 +1580,7 @@ impl Document {
                     selected: &[],
                     anchor: None,
                     preview: false,
-                    elements: false,
+                    elements: true,
                 },
                 &mut |_| true,
             )
@@ -1356,8 +1950,22 @@ impl Document {
     }
 
     fn draw_background(&self, cr: &Context, style: &Style) -> Result<()> {
-        set_color(cr, style.page_background, 1.);
-        cr.paint()?;
+        if let Some((top, bottom)) = style.page_gradient {
+            let channel = |color: u32, shift: u32| f64::from((color >> shift) & 255) / 255.;
+            let gradient = cairo::LinearGradient::new(0., 0., 0., f64::from(HEIGHT));
+            gradient.add_color_stop_rgb(0., channel(top, 16), channel(top, 8), channel(top, 0));
+            gradient.add_color_stop_rgb(
+                1.,
+                channel(bottom, 16),
+                channel(bottom, 8),
+                channel(bottom, 0),
+            );
+            cr.set_source(&gradient)?;
+            cr.paint()?;
+        } else {
+            set_color(cr, style.page_background, 1.);
+            cr.paint()?;
+        }
         if let Some(image) = style.page_image.as_deref() {
             paint_image_cover(cr, image, 0., 0., f64::from(WIDTH), f64::from(HEIGHT), 0.)?;
         }
@@ -2060,24 +2668,6 @@ fn draw_element(cr: &Context, element: &DecorElement) -> Result<()> {
             cr.arc(0., 0., half * 0.78, 0., 2. * PI);
             cr.stroke()?;
         }
-        DecorKind::Confetti => {
-            for index in 0..6 {
-                let angle = index as f64 * 2. * PI / 6. + 0.4;
-                let x = angle.cos() * half * 0.55;
-                let y = angle.sin() * half * 0.55;
-                if index % 2 == 0 {
-                    cr.arc(x, y, half * 0.16, 0., 2. * PI);
-                    cr.fill()?;
-                } else {
-                    cr.save()?;
-                    cr.translate(x, y);
-                    cr.rotate(angle * 1.7);
-                    cr.rectangle(-half * 0.2, -half * 0.1, half * 0.4, half * 0.2);
-                    cr.fill()?;
-                    cr.restore()?;
-                }
-            }
-        }
         DecorKind::Ribbon => {
             for direction in [-1., 1.] {
                 cr.move_to(direction * half * 0.1, 0.);
@@ -2150,72 +2740,7 @@ fn draw_element(cr: &Context, element: &DecorElement) -> Result<()> {
             cr.arc(-half, -half, half * 0.15, 0., 2. * PI);
             cr.fill()?;
         }
-        DecorKind::Image => {
-            if let Some(image) = element.image.as_deref() {
-                paint_image_fit(
-                    cr,
-                    image,
-                    ImageFit {
-                        x: -half,
-                        y: -half,
-                        width: half * 2.,
-                        height: half * 2.,
-                        alpha: element.opacity.clamp(0., 1.),
-                        cover: false,
-                        radius: 0.,
-                    },
-                )?;
-            } else {
-                cr.set_line_width((half * 0.1).clamp(1., 3.));
-                cr.rectangle(-half * 0.85, -half * 0.72, half * 1.7, half * 1.44);
-                cr.stroke()?;
-                cr.new_sub_path();
-                cr.arc(-half * 0.34, -half * 0.26, half * 0.12, 0., 2. * PI);
-                cr.fill()?;
-                cr.move_to(-half * 0.72, half * 0.52);
-                cr.line_to(-half * 0.18, -half * 0.04);
-                cr.line_to(half * 0.12, half * 0.24);
-                cr.line_to(half * 0.4, -half * 0.02);
-                cr.line_to(half * 0.72, half * 0.52);
-                cr.close_path();
-                cr.fill()?;
-            }
-        }
     }
-    cr.restore()?;
-    Ok(())
-}
-
-fn draw_element_selection(cr: &Context, element: &DecorElement) -> Result<()> {
-    let (left, top, right, bottom) = element_bounds(element);
-    let pad = 4.;
-    let (left, top, right, bottom) = (left - pad, top - pad, right + pad, bottom + pad);
-    cr.save()?;
-    set_color(cr, 0x3584e4, 0.95);
-    cr.set_line_width(1.4);
-    cr.set_dash(&[4., 3.], 0.);
-    cr.rectangle(left, top, right - left, bottom - top);
-    cr.stroke()?;
-    cr.set_dash(&[], 0.);
-    for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
-        cr.rectangle(x - 3., y - 3., 6., 6.);
-        cr.set_source_rgb(1., 1., 1.);
-        cr.fill_preserve()?;
-        set_color(cr, 0x3584e4, 0.95);
-        cr.stroke()?;
-    }
-    let rotate_x = (left + right) / 2.;
-    let rotate_y = top - 20.;
-    cr.move_to(rotate_x, top);
-    cr.line_to(rotate_x, rotate_y + 6.);
-    set_color(cr, 0x3584e4, 0.95);
-    cr.stroke()?;
-    cr.new_sub_path();
-    cr.arc(rotate_x, rotate_y, 6., 0., 2. * PI);
-    cr.set_source_rgb(1., 1., 1.);
-    cr.fill_preserve()?;
-    set_color(cr, 0x3584e4, 0.95);
-    cr.stroke()?;
     cr.restore()?;
     Ok(())
 }
@@ -3001,7 +3526,7 @@ mod tests {
     }
 
     #[test]
-    fn decorative_elements_move_without_invalidating_base_preview() {
+    fn presets_change_catalog_render_and_export() {
         let source = tempfile::tempdir().unwrap();
         let document = Document::new("Estúdio", entries(source.path(), 2)).unwrap();
         let layout = Layout::Single;
@@ -3017,21 +3542,10 @@ mod tests {
         .unwrap();
         let base_before = document.preview_base(layout, 0).unwrap();
         let generation = document.preview_generation();
-        let mut style = document.style();
-        style.elements.push(DecorElement::new(
-            DecorKind::Star,
-            120.,
-            140.,
-            44.,
-            0xd45a8a,
-            0.8,
-            true,
-        ));
-        assert!(!document.set_style(style));
-        assert_eq!(generation, document.preview_generation());
+        assert!(document.set_style(Preset::NewYear.style(CatalogMode::Client)));
+        assert_ne!(generation, document.preview_generation());
         let base_after = document.preview_base(layout, 0).unwrap();
-        assert!(Arc::ptr_eq(&base_before, &base_after));
-        assert_eq!(document.element_at(120., 140.), Some(0));
+        assert!(!Arc::ptr_eq(&base_before, &base_after));
         let after = export(
             &document,
             out.path(),
@@ -3042,18 +3556,27 @@ mod tests {
         )
         .unwrap();
         assert_ne!(fs::read(&before).unwrap(), fs::read(&after).unwrap());
+        assert_eq!(Preset::ALL.len(), 12);
         for preset in Preset::ALL {
             let styled = preset.style(CatalogMode::Client);
             if matches!(preset, Preset::Classic) {
                 assert!(styled.elements.is_empty());
             } else {
-                assert!(!styled.elements.is_empty());
+                assert!(!styled.elements.is_empty(), "{}", preset.label());
             }
+            assert!(styled.page_gradient.is_some(), "{}", preset.label());
         }
-        let mut recolored = document.style();
-        recolored.accent_color = 0x123456;
-        assert!(document.set_style(recolored));
-        assert_ne!(generation, document.preview_generation());
+        let mut extra = document.style();
+        extra.elements.push(DecorElement::new(
+            DecorKind::Star,
+            40.,
+            40.,
+            20.,
+            0xd45a8a,
+            0.8,
+            false,
+        ));
+        assert!(document.set_style(extra));
     }
 
     #[test]
