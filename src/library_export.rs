@@ -21,6 +21,10 @@ const GRID_GAP: f64 = 12.;
 const LIST_ROW_HEIGHT: f64 = 64.;
 const LIST_GAP: f64 = 6.;
 
+pub(crate) fn page_size() -> (f64, f64) {
+    (f64::from(WIDTH), f64::from(HEIGHT))
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum OutputFormat {
     Pdf,
@@ -165,6 +169,14 @@ impl Document {
         }
     }
 
+    pub(crate) fn is_included(&self, index: usize) -> bool {
+        self.included
+            .lock()
+            .ok()
+            .and_then(|flags| flags.get(index).copied())
+            .unwrap_or(false)
+    }
+
     pub(crate) fn title(&self) -> String {
         self.title
             .lock()
@@ -198,20 +210,76 @@ impl Document {
         page_count_for(self.included_count(), layout)
     }
 
+    pub(crate) fn preview_page_count(&self, layout: Layout) -> usize {
+        page_count_for(self.items.len(), layout)
+    }
+
     pub(crate) fn preview(&self, layout: Layout, page: usize) -> Result<Vec<u8>> {
-        let active = self.included_indices();
-        if active.is_empty() {
-            return Err("Selecione ao menos uma matriz para exportar.".into());
-        }
-        if page >= page_count_for(active.len(), layout) {
+        if page >= self.preview_page_count(layout) {
             return Err("Página do catálogo fora do intervalo.".into());
         }
+        let entries = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, _)| (index, self.is_included(index)))
+            .collect::<Vec<_>>();
         let surface = self.raster(1.5, |cr| {
-            self.draw_page(cr, layout, page, &active, &mut |_| true)
+            self.draw_page(cr, layout, page, &entries, &mut |_| true)
         })?;
         let mut png = Vec::new();
         surface.write_to_png(&mut png)?;
         Ok(png)
+    }
+
+    pub(crate) fn hit_test(&self, layout: Layout, page: usize, x: f64, y: f64) -> Option<usize> {
+        if page >= self.preview_page_count(layout) {
+            return None;
+        }
+        let total = self.items.len();
+        match layout {
+            Layout::Single => Some(page),
+            Layout::List => {
+                if x < PAGE_MARGIN || x > f64::from(WIDTH) - PAGE_MARGIN {
+                    return None;
+                }
+                let metrics = list_metrics();
+                let start = page * metrics.rows;
+                for row in 0..metrics.rows {
+                    let index = start + row;
+                    if index >= total {
+                        break;
+                    }
+                    let top = CONTENT_TOP + row as f64 * (LIST_ROW_HEIGHT + LIST_GAP);
+                    if y >= top && y <= top + LIST_ROW_HEIGHT {
+                        return Some(index);
+                    }
+                }
+                None
+            }
+            Layout::Grid { columns } => {
+                let metrics = grid_metrics(columns);
+                let start = page * metrics.per_page;
+                for slot in 0..metrics.per_page {
+                    let index = start + slot;
+                    if index >= total {
+                        break;
+                    }
+                    let column = slot % metrics.columns;
+                    let row = slot / metrics.columns;
+                    let left = PAGE_MARGIN + column as f64 * (metrics.card_width + GRID_GAP);
+                    let top = CONTENT_TOP + row as f64 * (metrics.card_height + GRID_GAP);
+                    if x >= left
+                        && x <= left + metrics.card_width
+                        && y >= top
+                        && y <= top + metrics.card_height
+                    {
+                        return Some(index);
+                    }
+                }
+                None
+            }
+        }
     }
 
     fn draw_page(
@@ -219,23 +287,25 @@ impl Document {
         cr: &Context,
         layout: Layout,
         page: usize,
-        active: &[usize],
+        entries: &[(usize, bool)],
         on_item: &mut impl FnMut(usize) -> bool,
     ) -> Result<()> {
-        let pages = page_count_for(active.len(), layout);
+        let pages = page_count_for(entries.len(), layout);
+        let selected = entries.iter().filter(|(_, included)| *included).count();
         let title = self.title();
         self.draw_background(cr)?;
-        self.draw_header(cr, &title, active.len(), pages)?;
+        self.draw_header(cr, &title, selected, entries.len(), pages)?;
         match layout {
             Layout::Grid { columns } => {
-                self.draw_grid(cr, columns, page, active, on_item)?;
+                self.draw_grid(cr, columns, page, entries, on_item)?;
             }
-            Layout::List => self.draw_list(cr, page, active, on_item)?,
+            Layout::List => self.draw_list(cr, page, entries, on_item)?,
             Layout::Single => {
                 if !on_item(page) {
                     return Err("Exportação cancelada".into());
                 }
-                self.draw_single(cr, &self.items[active[page]], page, active.len())?;
+                let (index, included) = entries[page];
+                self.draw_single(cr, &self.items[index], page, entries.len(), included)?;
             }
         }
         self.draw_footer(cr, page, pages)?;
@@ -248,7 +318,14 @@ impl Document {
         Ok(())
     }
 
-    fn draw_header(&self, cr: &Context, title: &str, items: usize, pages: usize) -> Result<()> {
+    fn draw_header(
+        &self,
+        cr: &Context,
+        title: &str,
+        selected: usize,
+        total: usize,
+        pages: usize,
+    ) -> Result<()> {
         cr.set_source_rgb(0.12, 0.14, 0.17);
         cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
         cr.set_font_size(20.);
@@ -258,9 +335,13 @@ impl Document {
         cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
         cr.set_font_size(10.);
         cr.set_source_rgb(0.37, 0.40, 0.44);
+        let count = if selected == total {
+            format!("{total} {}", if total == 1 { "matriz" } else { "matrizes" })
+        } else {
+            format!("{selected} de {total} selecionadas")
+        };
         let subtitle = format!(
-            "Catálogo de matrizes · {items} {} · {pages} {}",
-            if items == 1 { "matriz" } else { "matrizes" },
+            "Catálogo de matrizes · {count} · {pages} {}",
             if pages == 1 { "página" } else { "páginas" }
         );
         cr.move_to(PAGE_MARGIN, 55.);
@@ -291,22 +372,23 @@ impl Document {
         cr: &Context,
         columns: usize,
         page: usize,
-        active: &[usize],
+        entries: &[(usize, bool)],
         on_item: &mut impl FnMut(usize) -> bool,
     ) -> Result<()> {
         let metrics = grid_metrics(columns);
         let start = page * metrics.per_page;
-        let end = (start + metrics.per_page).min(active.len());
+        let end = (start + metrics.per_page).min(entries.len());
         for (slot, position) in (start..end).enumerate() {
             if !on_item(position) {
                 return Err("Exportação cancelada".into());
             }
-            let item = &self.items[active[position]];
+            let (index, included) = entries[position];
+            let item = &self.items[index];
             let column = slot % metrics.columns;
             let row = slot / metrics.columns;
             let x = PAGE_MARGIN + column as f64 * (metrics.card_width + GRID_GAP);
             let y = CONTENT_TOP + row as f64 * (metrics.card_height + GRID_GAP);
-            self.draw_grid_card(cr, item, x, y, &metrics)?;
+            self.draw_grid_card(cr, item, included, x, y, &metrics)?;
         }
         Ok(())
     }
@@ -315,6 +397,7 @@ impl Document {
         &self,
         cr: &Context,
         item: &Item,
+        included: bool,
         x: f64,
         y: f64,
         metrics: &GridMetrics,
@@ -351,6 +434,16 @@ impl Document {
         let second = fit_text(cr, &second, text_width);
         cr.move_to(text_x, title_y + metrics.detail_size * 2.75);
         cr.show_text(&second)?;
+        if !included {
+            draw_excluded_overlay(
+                cr,
+                x,
+                y,
+                metrics.card_width,
+                metrics.card_height,
+                "Excluída",
+            )?;
+        }
         Ok(())
     }
 
@@ -358,18 +451,19 @@ impl Document {
         &self,
         cr: &Context,
         page: usize,
-        active: &[usize],
+        entries: &[(usize, bool)],
         on_item: &mut impl FnMut(usize) -> bool,
     ) -> Result<()> {
         let metrics = list_metrics();
         let start = page * metrics.rows;
-        let end = (start + metrics.rows).min(active.len());
+        let end = (start + metrics.rows).min(entries.len());
         let width = f64::from(WIDTH) - 2. * PAGE_MARGIN;
         for (row, position) in (start..end).enumerate() {
             if !on_item(position) {
                 return Err("Exportação cancelada".into());
             }
-            let item = &self.items[active[position]];
+            let (index, included) = entries[position];
+            let item = &self.items[index];
             let y = CONTENT_TOP + row as f64 * (LIST_ROW_HEIGHT + LIST_GAP);
             cr.set_source_rgb(1., 1., 1.);
             rounded_rectangle(cr, PAGE_MARGIN, y, width, LIST_ROW_HEIGHT, 8.);
@@ -403,11 +497,21 @@ impl Document {
             let number_width = cr.text_extents(&number)?.x_advance();
             cr.move_to(f64::from(WIDTH) - PAGE_MARGIN - 12. - number_width, y + 37.);
             cr.show_text(&number)?;
+            if !included {
+                draw_excluded_overlay(cr, PAGE_MARGIN, y, width, LIST_ROW_HEIGHT, "Excluída")?;
+            }
         }
         Ok(())
     }
 
-    fn draw_single(&self, cr: &Context, item: &Item, position: usize, total: usize) -> Result<()> {
+    fn draw_single(
+        &self,
+        cr: &Context,
+        item: &Item,
+        position: usize,
+        total: usize,
+        included: bool,
+    ) -> Result<()> {
         let width = f64::from(WIDTH) - 2. * PAGE_MARGIN;
         cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
         cr.set_font_size(17.);
@@ -441,7 +545,18 @@ impl Document {
         cr.show_text(&details)?;
 
         let design = item.load_design();
-        self.draw_art_loaded(cr, item, design.as_ref(), (PAGE_MARGIN, 142., width, 520.))?;
+        let art_rect = (PAGE_MARGIN, 142., width, 520.);
+        self.draw_art_loaded(cr, item, design.as_ref(), art_rect)?;
+        if !included {
+            draw_excluded_overlay(
+                cr,
+                art_rect.0,
+                art_rect.1,
+                art_rect.2,
+                art_rect.3,
+                "Matriz excluída",
+            )?;
+        }
 
         if let Some(design) = design.as_ref() {
             let mut colors = design
@@ -591,6 +706,47 @@ fn summary_detail(item: &Item) -> String {
     }
 }
 
+fn draw_excluded_overlay(
+    cr: &Context,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    text: &str,
+) -> Result<()> {
+    cr.set_source_rgba(0.965, 0.969, 0.973, 0.74);
+    rounded_rectangle(cr, x, y, width, height, 8.);
+    cr.fill()?;
+    let font_size = (height * 0.085).clamp(7.5, 15.);
+    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+    cr.set_font_size(font_size);
+    let extents = cr.text_extents(text)?;
+    let pill_width = extents.x_advance() + 12.;
+    let pill_height = extents.height() + 8.;
+    let pill_x = x + (width - pill_width) / 2.;
+    let pill_y = y + (height - pill_height) / 2.;
+    cr.set_source_rgb(1., 1., 1.);
+    rounded_rectangle(
+        cr,
+        pill_x,
+        pill_y,
+        pill_width,
+        pill_height,
+        pill_height / 2.,
+    );
+    cr.fill_preserve()?;
+    cr.set_source_rgba(0.55, 0.20, 0.20, 0.55);
+    cr.set_line_width(0.7);
+    cr.stroke()?;
+    cr.set_source_rgb(0.55, 0.20, 0.20);
+    cr.move_to(
+        x + (width - extents.x_advance()) / 2.,
+        y + (height + extents.height()) / 2.,
+    );
+    cr.show_text(text)?;
+    Ok(())
+}
+
 fn rounded_rectangle(cr: &Context, x: f64, y: f64, width: f64, height: f64, radius: f64) {
     let radius = radius.min(width / 2.).min(height / 2.).max(0.);
     cr.new_sub_path();
@@ -707,7 +863,11 @@ pub(crate) fn export(
     if target.symlink_metadata().is_ok() {
         return Err("Já existe uma exportação com esse nome.".into());
     }
-    let active = document.included_indices();
+    let active = document
+        .included_indices()
+        .into_iter()
+        .map(|index| (index, true))
+        .collect::<Vec<_>>();
     if active.is_empty() {
         return Err("Selecione ao menos uma matriz para exportar.".into());
     }
@@ -912,13 +1072,30 @@ mod tests {
         assert_eq!(summaries[0].title, "matriz-00.pes");
         assert!(summaries[0].detail.contains("mm"));
 
+        let preview_all = document.preview(Layout::Single, 1).unwrap();
         document.set_included(1, false);
         assert_eq!(document.included_count(), 2);
         assert_eq!(document.len(), 3);
         assert_eq!(document.page_count(Layout::Single), 2);
+        assert_eq!(document.preview_page_count(Layout::Single), 3);
+        assert!(document.is_included(0));
+        assert!(!document.is_included(1));
         assert!(!document.summaries()[1].included);
-        let preview = document.preview(Layout::Single, 0).unwrap();
-        assert!(preview.starts_with(b"\x89PNG"));
+        let preview_excluded = document.preview(Layout::Single, 1).unwrap();
+        assert!(preview_excluded.starts_with(b"\x89PNG"));
+        assert_ne!(preview_all, preview_excluded);
+        assert_eq!(document.hit_test(Layout::Single, 1, 300., 400.), Some(1));
+        assert_eq!(document.hit_test(Layout::Single, 3, 300., 400.), None);
+        let grid_two = Layout::Grid { columns: 2 };
+        assert_eq!(
+            document.hit_test(grid_two, 0, PAGE_MARGIN + 1., CONTENT_TOP + 1.),
+            Some(0)
+        );
+        assert_eq!(document.hit_test(grid_two, 0, 1., 1.), None);
+        assert_eq!(
+            document.hit_test(Layout::List, 0, PAGE_MARGIN + 10., CONTENT_TOP + 10.),
+            Some(0)
+        );
 
         let out = tempfile::tempdir().unwrap();
         let mut progress = Vec::new();
@@ -941,7 +1118,7 @@ mod tests {
         document.set_all_included(false);
         assert_eq!(document.included_count(), 0);
         assert_eq!(document.page_count(Layout::List), 0);
-        assert!(document.preview(Layout::Single, 0).is_err());
+        assert!(document.preview(Layout::Single, 0).is_ok());
         assert!(
             export(
                 &document,

@@ -1,7 +1,7 @@
 use super::{Outcome, label, result, work};
 use crate::{
     library::{Entry, Library},
-    library_export::{Document, Layout, OutputFormat, export},
+    library_export::{Document, Layout, OutputFormat, export, page_size},
 };
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -99,6 +99,9 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         .can_shrink(true)
         .hexpand(true)
         .vexpand(true)
+        .tooltip_text(
+            "Clique para selecionar · Ctrl+clique alterna · Shift+clique seleciona um intervalo",
+        )
         .build();
     let frame = gtk::Overlay::new();
     frame.add_css_class("card");
@@ -200,7 +203,7 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     selection_actions.append(&select_all);
     selection_actions.append(&clear_all);
     let selection_hint = label(
-        "Desmarque matrizes para excluí-las do catálogo.",
+        "Clique nas imagens para selecionar. Ctrl+clique alterna uma matriz; Shift+clique seleciona um intervalo. Desmarque na lista para excluir do catálogo.",
         "dim-label",
     );
     selection_hint.set_wrap(true);
@@ -332,10 +335,7 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             let (Some(index), Some(layout)) = (index.upgrade(), selected_layout()) else {
                 return;
             };
-            if document.included_count() == 0 {
-                return;
-            }
-            let pages = document.page_count(layout).max(1);
+            let pages = document.preview_page_count(layout).max(1);
             let page = (index.value_as_int() as usize)
                 .saturating_sub(1)
                 .min(pages - 1);
@@ -400,18 +400,12 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             describe.clone(),
             redraw.clone(),
         );
-        let (index, total_label, count_label, save, loading, picture, message, previous, next) = (
+        let (index, total_label, count_label, save) = (
             index.downgrade(),
             total_label.downgrade(),
             count_label.downgrade(),
             save.downgrade(),
-            loading.downgrade(),
-            picture.downgrade(),
-            message.downgrade(),
-            previous.downgrade(),
-            next.downgrade(),
         );
-        let request = request.clone();
         Rc::new(move || {
             let Some(layout) = selected_layout() else {
                 return;
@@ -423,33 +417,7 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             if let Some(save) = save.upgrade() {
                 save.set_sensitive(included > 0);
             }
-            if included == 0 {
-                request.set(request.get() + 1);
-                if let Some(spinner) = loading.upgrade() {
-                    spinner.stop();
-                }
-                if let Some(picture) = picture.upgrade() {
-                    picture.set_paintable(gdk::Paintable::NONE);
-                }
-                if let Some(message) = message.upgrade() {
-                    message.set_text("Selecione ao menos uma matriz para exportar.");
-                    message.set_visible(true);
-                }
-                if let Some(button) = previous.upgrade() {
-                    button.set_sensitive(false);
-                }
-                if let Some(button) = next.upgrade() {
-                    button.set_sensitive(false);
-                }
-                if let (Some(index), Some(total_label)) = (index.upgrade(), total_label.upgrade()) {
-                    index.set_range(1., 1.);
-                    index.set_value(1.);
-                    total_label.set_text("/ 0");
-                }
-                describe();
-                return;
-            }
-            let pages = document.page_count(layout).max(1);
+            let pages = document.preview_page_count(layout).max(1);
             if let (Some(index), Some(total_label)) = (index.upgrade(), total_label.upgrade()) {
                 let current = index.value_as_int().clamp(1, pages as i32);
                 index.set_range(1., pages as f64);
@@ -463,24 +431,39 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         })
     };
     let guard = Rc::new(Cell::new(false));
+    let anchor = Rc::new(Cell::new(None::<usize>));
+    let refresh_checks = {
+        let (guard, checks, document) = (guard.clone(), checks.clone(), document.clone());
+        Rc::new(move || {
+            guard.set(true);
+            for (index, check) in checks.iter().enumerate() {
+                check.set_active(document.is_included(index));
+            }
+            guard.set(false);
+        })
+    };
     for (position, check) in checks.iter().enumerate() {
         let guard = guard.clone();
         let document = document.clone();
         let sync = sync.clone();
+        let anchor = anchor.clone();
         check.connect_toggled(move |check| {
             if guard.get() {
                 return;
             }
             document.set_included(position, check.is_active());
+            anchor.set(Some(position));
             sync();
         });
     }
     {
-        let (guard, checks, document, sync) = (
+        let (guard, checks, document, sync, anchor, refresh_checks) = (
             guard.clone(),
             checks.clone(),
             document.clone(),
             sync.clone(),
+            anchor.clone(),
+            refresh_checks.clone(),
         );
         select_all.connect_clicked(move |_| {
             guard.set(true);
@@ -489,15 +472,19 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
                 check.set_active(true);
             }
             guard.set(false);
+            anchor.set(None);
+            refresh_checks();
             sync();
         });
     }
     {
-        let (guard, checks, document, sync) = (
+        let (guard, checks, document, sync, anchor, refresh_checks) = (
             guard.clone(),
             checks.clone(),
             document.clone(),
             sync.clone(),
+            anchor.clone(),
+            refresh_checks.clone(),
         );
         clear_all.connect_clicked(move |_| {
             guard.set(true);
@@ -506,8 +493,77 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
                 check.set_active(false);
             }
             guard.set(false);
+            anchor.set(None);
+            refresh_checks();
             sync();
         });
+    }
+    {
+        let gesture = gtk::GestureClick::new();
+        gesture.set_button(1);
+        let (document, selected_layout, picture_weak, index, anchor, refresh_checks, sync) = (
+            document.clone(),
+            selected_layout.clone(),
+            picture.downgrade(),
+            index.downgrade(),
+            anchor.clone(),
+            refresh_checks.clone(),
+            sync.clone(),
+        );
+        gesture.connect_pressed(move |gesture, _, x, y| {
+            let (Some(layout), Some(picture), Some(index)) =
+                (selected_layout(), picture_weak.upgrade(), index.upgrade())
+            else {
+                return;
+            };
+            let (width, height) = (f64::from(picture.width()), f64::from(picture.height()));
+            if width <= 0. || height <= 0. {
+                return;
+            }
+            let (page_width, page_height) = page_size();
+            let scale = (width / page_width).min(height / page_height);
+            if scale <= 0. {
+                return;
+            }
+            let offset_x = (width - page_width * scale) / 2.;
+            let offset_y = (height - page_height * scale) / 2.;
+            let page_x = (x - offset_x) / scale;
+            let page_y = (y - offset_y) / scale;
+            if !(0. ..=page_width).contains(&page_x) || !(0. ..=page_height).contains(&page_y) {
+                return;
+            }
+            let page = index.value_as_int().max(1) as usize - 1;
+            let Some(item) = document.hit_test(layout, page, page_x, page_y) else {
+                return;
+            };
+            let state = gesture.current_event_state();
+            let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+            let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+            if shift && let Some(start) = anchor.get() {
+                let (low, high) = if start <= item {
+                    (start, item)
+                } else {
+                    (item, start)
+                };
+                if !ctrl {
+                    document.set_all_included(false);
+                }
+                for position in low..=high {
+                    document.set_included(position, true);
+                }
+            } else if ctrl {
+                let included = document.is_included(item);
+                document.set_included(item, !included);
+                anchor.set(Some(item));
+            } else {
+                document.set_all_included(false);
+                document.set_included(item, true);
+                anchor.set(Some(item));
+            }
+            refresh_checks();
+            sync();
+        });
+        picture.add_controller(gesture);
     }
     {
         let redraw = redraw.clone();
