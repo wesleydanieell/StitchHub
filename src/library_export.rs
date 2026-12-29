@@ -146,6 +146,21 @@ impl Default for CatalogOptions {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DetailKind {
+    Dimensions,
+    Colors,
+    Stitches,
+    Time,
+    Value,
+    Auxiliary,
+}
+
+struct DetailLine {
+    kind: DetailKind,
+    text: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum DecorKind {
     Star,
     Sparkle,
@@ -251,6 +266,12 @@ pub(crate) struct Style {
     pub card_title_color: u32,
     pub card_detail_size: f64,
     pub card_detail_color: u32,
+    pub detail_dimensions_color: u32,
+    pub detail_colors_color: u32,
+    pub detail_stitches_color: u32,
+    pub detail_time_color: u32,
+    pub detail_value_color: u32,
+    pub detail_extension_color: u32,
     pub elements: Vec<DecorElement>,
 }
 
@@ -277,6 +298,12 @@ impl Style {
             && self.card_title_color == other.card_title_color
             && self.card_detail_size == other.card_detail_size
             && self.card_detail_color == other.card_detail_color
+            && self.detail_dimensions_color == other.detail_dimensions_color
+            && self.detail_colors_color == other.detail_colors_color
+            && self.detail_stitches_color == other.detail_stitches_color
+            && self.detail_time_color == other.detail_time_color
+            && self.detail_value_color == other.detail_value_color
+            && self.detail_extension_color == other.detail_extension_color
     }
 }
 
@@ -303,6 +330,12 @@ impl Default for Style {
             card_title_color: 0x1f252b,
             card_detail_size: 9.,
             card_detail_color: 0x5e6670,
+            detail_dimensions_color: 0x5e6670,
+            detail_colors_color: 0x5e6670,
+            detail_stitches_color: 0x5e6670,
+            detail_time_color: 0x5e6670,
+            detail_value_color: 0x5e6670,
+            detail_extension_color: 0x1f252b,
             elements: Vec::new(),
         }
     }
@@ -1321,6 +1354,12 @@ impl Preset {
         style.header_description_color = style.muted_color;
         style.card_title_color = style.text_color;
         style.card_detail_color = style.muted_color;
+        style.detail_dimensions_color = style.muted_color;
+        style.detail_colors_color = style.muted_color;
+        style.detail_stitches_color = style.muted_color;
+        style.detail_time_color = style.muted_color;
+        style.detail_value_color = style.muted_color;
+        style.detail_extension_color = style.text_color;
         style
     }
 }
@@ -1698,6 +1737,7 @@ impl Document {
         format_dimensions(item.width, item.height, self.options())
     }
 
+    #[cfg(test)]
     fn display_title(&self, item: &Item) -> String {
         if self.options().fields.extension {
             item.title()
@@ -1706,30 +1746,58 @@ impl Document {
         }
     }
 
-    fn metadata_lines(&self, item: &Item) -> Vec<String> {
+    fn item_detail_lines(&self, item: &Item) -> Vec<DetailLine> {
         let fields = self.options().fields;
-        if !item.has_preview {
-            return vec!["Sem prévia".into()];
-        }
         let mut lines = Vec::new();
-        if fields.dimensions {
-            lines.push(self.format_dimensions(item));
+        if !item.has_preview {
+            lines.push(DetailLine {
+                kind: DetailKind::Auxiliary,
+                text: "Sem prévia".into(),
+            });
+        } else {
+            if fields.dimensions {
+                lines.push(DetailLine {
+                    kind: DetailKind::Dimensions,
+                    text: self.format_dimensions(item),
+                });
+            }
+            if fields.stitches {
+                lines.push(DetailLine {
+                    kind: DetailKind::Stitches,
+                    text: format!("{} pontos", item.stitches),
+                });
+            }
+            if fields.colors {
+                lines.push(DetailLine {
+                    kind: DetailKind::Colors,
+                    text: format!("{} cores", item.colors),
+                });
+            }
+            if fields.estimated_time {
+                let seconds = crate::timing::Timing::REFERENCE.estimate(item.stitches, item.colors);
+                lines.push(DetailLine {
+                    kind: DetailKind::Time,
+                    text: format!("Tempo est.: ~{}", crate::timing::duration(seconds)),
+                });
+            }
         }
-        let mut metrics = Vec::new();
-        if fields.stitches {
-            metrics.push(format!("{} pontos", item.stitches));
-        }
-        if fields.colors {
-            metrics.push(format!("{} cores", item.colors));
-        }
-        if !metrics.is_empty() {
-            lines.push(metrics.join(" · "));
-        }
-        if fields.estimated_time {
-            let seconds = crate::timing::Timing::REFERENCE.estimate(item.stitches, item.colors);
-            lines.push(format!("Tempo est.: ~{}", crate::timing::duration(seconds)));
+        if fields.value
+            && let Some(value) = self.item_value_label(item)
+        {
+            lines.push(DetailLine {
+                kind: DetailKind::Value,
+                text: format!("Valor: {value}"),
+            });
         }
         lines
+    }
+
+    fn metadata_lines(&self, item: &Item) -> Vec<String> {
+        self.item_detail_lines(item)
+            .into_iter()
+            .filter(|line| line.kind != DetailKind::Value)
+            .map(|line| line.text)
+            .collect()
     }
 
     fn summary_detail(&self, item: &Item) -> String {
@@ -2157,32 +2225,21 @@ impl Document {
         }
     }
 
+    #[cfg(test)]
     fn item_lines(&self, item: &Item) -> Vec<String> {
-        let fields = self.options().fields;
-        let mut lines = self.metadata_lines(item);
-        if fields.value
-            && let Some(value) = self.item_value_label(item)
-        {
-            lines.push(format!("Valor: {value}"));
-        }
-        lines
+        self.item_detail_lines(item)
+            .into_iter()
+            .map(|line| line.text)
+            .collect()
     }
 
+    #[cfg(test)]
     fn list_lines(&self, item: &Item) -> (String, String) {
         let lines = self.item_lines(item);
         let mut lines = lines.into_iter();
         let first = lines.next().unwrap_or_default();
         let rest = lines.collect::<Vec<_>>().join(" · ");
         (first, rest)
-    }
-
-    fn single_details(&self, item: &Item, position: usize, total: usize) -> String {
-        let mut details = self.metadata_lines(item).join(" · ");
-        if !details.is_empty() {
-            details.push_str(" · ");
-        }
-        details.push_str(&format!("Matriz {} de {}", position + 1, total));
-        details
     }
 
     fn draw_page(
@@ -2316,6 +2373,52 @@ impl Document {
         Ok(())
     }
 
+    fn draw_title(&self, cr: &Context, item: &Item, placement: TitlePlacement<'_>) -> Result<()> {
+        let TitlePlacement {
+            x,
+            y,
+            max_width,
+            family,
+            size,
+            color,
+            extension_color,
+        } = placement;
+        select_font(cr, family, size, true);
+        if !self.options().fields.extension {
+            set_color(cr, color, 1.);
+            let title = fit_text(cr, &sanitize(&item.stem()), max_width);
+            cr.move_to(x, y);
+            cr.show_text(&title)?;
+            return Ok(());
+        }
+        let full = sanitize(&item.title());
+        let (stem, suffix) = split_title_extension(&full);
+        if suffix.is_empty() {
+            set_color(cr, color, 1.);
+            let title = fit_text(cr, &full, max_width);
+            cr.move_to(x, y);
+            cr.show_text(&title)?;
+            return Ok(());
+        }
+        let suffix_width = cr.text_extents(&suffix)?.x_advance();
+        if suffix_width + 6. >= max_width {
+            set_color(cr, color, 1.);
+            let title = fit_text(cr, &full, max_width);
+            cr.move_to(x, y);
+            cr.show_text(&title)?;
+            return Ok(());
+        }
+        let stem = fit_text(cr, stem, max_width - suffix_width);
+        set_color(cr, color, 1.);
+        cr.move_to(x, y);
+        cr.show_text(&stem)?;
+        let stem_width = cr.text_extents(&stem)?.x_advance();
+        set_color(cr, extension_color, 1.);
+        cr.move_to(x + stem_width, y);
+        cr.show_text(&suffix)?;
+        Ok(())
+    }
+
     fn draw_footer(&self, cr: &Context, style: &Style, page: usize, pages: usize) -> Result<()> {
         select_font(cr, &style.body_font, 8.5, false);
         set_color(cr, style.muted_color, 0.9);
@@ -2390,18 +2493,26 @@ impl Document {
         let text_x = x + pad + 1.;
         let text_width = (metrics.card_width - 2. * pad - 2.).max(10.);
         let title_y = y + pad + metrics.preview_height + 9. + metrics.title_size;
-        select_font(cr, &theme.title_font, metrics.title_size, true);
-        set_color(cr, theme.card_title_color, 1.);
-        let title = fit_text(cr, &sanitize(&self.display_title(item)), text_width);
-        cr.move_to(text_x, title_y);
-        cr.show_text(&title)?;
+        self.draw_title(
+            cr,
+            item,
+            TitlePlacement {
+                x: text_x,
+                y: title_y,
+                max_width: text_width,
+                family: &theme.title_font,
+                size: metrics.title_size,
+                color: theme.card_title_color,
+                extension_color: theme.detail_extension_color,
+            },
+        )?;
 
-        let lines = self.item_lines(item);
+        let lines = self.item_detail_lines(item);
         for (line_index, line) in lines.iter().take(metrics.detail_lines).enumerate() {
-            let value_line = line.starts_with("Valor:");
+            let value_line = line.kind == DetailKind::Value;
             select_font(cr, &theme.body_font, metrics.detail_size, value_line);
-            set_color(cr, theme.card_detail_color, 1.);
-            let fitted = fit_text(cr, &sanitize(line), text_width);
+            set_color(cr, detail_color(theme, line.kind), 1.);
+            let fitted = fit_text(cr, &sanitize(&line.text), text_width);
             cr.move_to(
                 text_x,
                 title_y + metrics.detail_size * (1.35 + line_index as f64 * 1.25),
@@ -2466,27 +2577,49 @@ impl Document {
 
             let text_x = PAGE_MARGIN + 66.;
             let text_width = (width - 66. - 56.).max(10.);
-            let (line1, line2) = self.list_lines(item);
+            let lines = self.item_detail_lines(item);
 
             let title_size = theme.card_title_size.clamp(8., 16.);
             let detail_size = theme.card_detail_size.clamp(6.5, 12.);
-            select_font(ctx.cr, &theme.title_font, title_size, true);
-            set_color(ctx.cr, theme.card_title_color, 1.);
-            let title = fit_text(ctx.cr, &sanitize(&self.display_title(item)), text_width);
-            ctx.cr.move_to(text_x, y + 22.);
-            ctx.cr.show_text(&title)?;
+            self.draw_title(
+                ctx.cr,
+                item,
+                TitlePlacement {
+                    x: text_x,
+                    y: y + 22.,
+                    max_width: text_width,
+                    family: &theme.title_font,
+                    size: title_size,
+                    color: theme.card_title_color,
+                    extension_color: theme.detail_extension_color,
+                },
+            )?;
 
-            select_font(ctx.cr, &theme.body_font, detail_size, false);
-            set_color(ctx.cr, theme.card_detail_color, 1.);
-            let first = fit_text(ctx.cr, &sanitize(&line1), text_width);
-            ctx.cr.move_to(text_x, y + 38.);
-            ctx.cr.show_text(&first)?;
-            let second = fit_text(ctx.cr, &sanitize(&line2), text_width);
-            ctx.cr.move_to(text_x, y + 54.);
-            ctx.cr.show_text(&second)?;
+            let detail_text = DetailTextStyle {
+                style: theme,
+                family: &theme.body_font,
+                size: detail_size,
+            };
+            if let Some(first) = lines.first() {
+                draw_detail_segments(
+                    ctx.cr,
+                    detail_text,
+                    &[(first.kind, first.text.as_str())],
+                    text_x,
+                    y + 38.,
+                    text_width,
+                )?;
+            }
+            if lines.len() > 1 {
+                let rest = lines[1..]
+                    .iter()
+                    .map(|line| (line.kind, line.text.as_str()))
+                    .collect::<Vec<_>>();
+                draw_detail_segments(ctx.cr, detail_text, &rest, text_x, y + 54., text_width)?;
+            }
 
             select_font(ctx.cr, &theme.body_font, 8.5, false);
-            set_color(ctx.cr, theme.card_detail_color, 0.8);
+            set_color(ctx.cr, detail_color(theme, DetailKind::Auxiliary), 0.8);
             let number = format!("#{:03}", position + 1);
             let number_width = ctx.cr.text_extents(&number)?.x_advance();
             ctx.cr
@@ -2535,40 +2668,51 @@ impl Document {
         let item = &self.items[index];
         let theme = ctx.style;
         let width = f64::from(WIDTH) - 2. * PAGE_MARGIN;
-        select_font(
+        self.draw_title(
             ctx.cr,
-            &theme.title_font,
-            (theme.card_title_size + 5.5).clamp(14., 26.),
-            true,
-        );
-        set_color(ctx.cr, theme.card_title_color, 1.);
-        let title = fit_text(ctx.cr, &sanitize(&self.display_title(item)), width);
-        ctx.cr.move_to(PAGE_MARGIN, 104.);
-        ctx.cr.show_text(&title)?;
+            item,
+            TitlePlacement {
+                x: PAGE_MARGIN,
+                y: 104.,
+                max_width: width,
+                family: &theme.title_font,
+                size: (theme.card_title_size + 5.5).clamp(14., 26.),
+                color: theme.card_title_color,
+                extension_color: theme.detail_extension_color,
+            },
+        )?;
 
-        select_font(
+        let detail_size = (theme.card_detail_size + 1.).clamp(7.5, 15.);
+        let lines = self.item_detail_lines(item);
+        let position = format!("Matriz {} de {}", ctx.page + 1, ctx.entries.len());
+        let mut metadata = lines
+            .iter()
+            .filter(|line| line.kind != DetailKind::Value)
+            .map(|line| (line.kind, line.text.as_str()))
+            .collect::<Vec<_>>();
+        metadata.push((DetailKind::Auxiliary, position.as_str()));
+        draw_detail_segments(
             ctx.cr,
-            &theme.body_font,
-            (theme.card_detail_size + 1.).clamp(7.5, 15.),
-            false,
-        );
-        set_color(ctx.cr, theme.card_detail_color, 1.);
-        let details = self.single_details(item, ctx.page, ctx.entries.len());
-        let details = fit_text(ctx.cr, &details, width);
-        ctx.cr.move_to(PAGE_MARGIN, 124.);
-        ctx.cr.show_text(&details)?;
-        if self.options().fields.value
-            && let Some(value) = self.item_value_label(item)
-        {
+            DetailTextStyle {
+                style: theme,
+                family: &theme.body_font,
+                size: detail_size,
+            },
+            &metadata,
+            PAGE_MARGIN,
+            124.,
+            width,
+        )?;
+        if let Some(value) = lines.iter().find(|line| line.kind == DetailKind::Value) {
             select_font(
                 ctx.cr,
                 &theme.body_font,
                 (theme.card_detail_size + 2.).clamp(9., 15.),
                 true,
             );
-            set_color(ctx.cr, theme.card_title_color, 1.);
+            set_color(ctx.cr, detail_color(theme, DetailKind::Value), 1.);
             ctx.cr.move_to(PAGE_MARGIN, 143.);
-            ctx.cr.show_text(&format!("Valor: {value}"))?;
+            ctx.cr.show_text(&sanitize(&value.text))?;
         }
 
         let design = item.load_design();
@@ -3115,6 +3259,79 @@ fn set_color(cr: &Context, color: u32, alpha: f64) {
         f64::from(color & 255) / 255.,
         alpha,
     );
+}
+
+fn detail_color(style: &Style, kind: DetailKind) -> u32 {
+    match kind {
+        DetailKind::Dimensions => style.detail_dimensions_color,
+        DetailKind::Colors => style.detail_colors_color,
+        DetailKind::Stitches => style.detail_stitches_color,
+        DetailKind::Time => style.detail_time_color,
+        DetailKind::Value => style.detail_value_color,
+        DetailKind::Auxiliary => style.card_detail_color,
+    }
+}
+
+fn split_title_extension(title: &str) -> (&str, String) {
+    match title.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => {
+            (stem, format!(".{extension}"))
+        }
+        _ => (title, String::new()),
+    }
+}
+
+struct TitlePlacement<'a> {
+    x: f64,
+    y: f64,
+    max_width: f64,
+    family: &'a str,
+    size: f64,
+    color: u32,
+    extension_color: u32,
+}
+
+#[derive(Clone, Copy)]
+struct DetailTextStyle<'a> {
+    style: &'a Style,
+    family: &'a str,
+    size: f64,
+}
+
+fn draw_detail_segments(
+    cr: &Context,
+    text_style: DetailTextStyle<'_>,
+    segments: &[(DetailKind, &str)],
+    x: f64,
+    y: f64,
+    max_width: f64,
+) -> Result<()> {
+    let DetailTextStyle {
+        style,
+        family,
+        size,
+    } = text_style;
+    let mut cursor = x;
+    for (index, (kind, text)) in segments.iter().enumerate() {
+        let remaining = max_width - (cursor - x);
+        if remaining <= 0. {
+            break;
+        }
+        select_font(cr, family, size, *kind == DetailKind::Value);
+        set_color(cr, detail_color(style, *kind), 1.);
+        let prefix = if index == 0 { "" } else { " · " };
+        let rendered = fit_text(cr, &sanitize(&format!("{prefix}{text}")), remaining);
+        if rendered.is_empty() {
+            break;
+        }
+        cr.move_to(cursor, y);
+        cr.show_text(&rendered)?;
+        cursor += cr.text_extents(&rendered)?.x_advance();
+        if rendered.ends_with('…') {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn select_font(cr: &Context, family: &str, size: f64, bold: bool) {
@@ -4123,16 +4340,34 @@ mod tests {
         style.card_title_color = 0x2244aa;
         style.card_detail_size = 11.;
         style.card_detail_color = 0x664422;
+        style.detail_dimensions_color = 0x116688;
+        style.detail_colors_color = 0x883311;
+        style.detail_stitches_color = 0x336611;
+        style.detail_time_color = 0x661188;
+        style.detail_value_color = 0xaa2244;
+        style.detail_extension_color = 0x2288aa;
         assert!(document.set_style(style));
         let styled = document.preview_base(layout, 0).unwrap();
         assert!(!Arc::ptr_eq(&with_description, &styled));
         assert!(document.page_count(layout) >= base_pages);
+
+        let mut recolored = document.style();
+        recolored.detail_value_color = 0x006600;
+        assert!(document.set_style(recolored));
+        let value_recolored = document.preview_base(layout, 0).unwrap();
+        assert!(!Arc::ptr_eq(&styled, &value_recolored));
 
         let preset = Preset::Pink.style(CatalogMode::Client);
         assert_eq!(preset.header_title_color, preset.text_color);
         assert_eq!(preset.header_description_color, preset.muted_color);
         assert_eq!(preset.card_title_color, preset.text_color);
         assert_eq!(preset.card_detail_color, preset.muted_color);
+        assert_eq!(preset.detail_dimensions_color, preset.muted_color);
+        assert_eq!(preset.detail_colors_color, preset.muted_color);
+        assert_eq!(preset.detail_stitches_color, preset.muted_color);
+        assert_eq!(preset.detail_time_color, preset.muted_color);
+        assert_eq!(preset.detail_value_color, preset.muted_color);
+        assert_eq!(preset.detail_extension_color, preset.text_color);
     }
 
     #[test]

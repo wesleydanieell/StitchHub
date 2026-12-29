@@ -304,7 +304,7 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
 
     let fields_group = adw::PreferencesGroup::builder()
         .title("Informações exibidas")
-        .description("Escolha o que aparece em cada matriz do catálogo.")
+        .description("Escolha o que aparece em cada matriz e a cor individual de cada valor.")
         .build();
     let dimensions_switch = adw::SwitchRow::builder()
         .title("Tamanho")
@@ -410,10 +410,30 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         style.borrow().card_detail_size,
     );
     card_labels_group.add(&card_detail_size_row);
-    let (card_detail_color_row, card_detail_color) =
-        color_row("Cor dos detalhes do card", style.borrow().card_detail_color);
-    card_labels_group.add(&card_detail_color_row);
     text_page.append(&card_labels_group);
+
+    let detail_dimensions_color =
+        color_button("Cor do tamanho", style.borrow().detail_dimensions_color);
+    dimensions_switch.add_suffix(&detail_dimensions_color);
+    let detail_colors_color = color_button(
+        "Cor da quantidade de cores",
+        style.borrow().detail_colors_color,
+    );
+    colors_switch.add_suffix(&detail_colors_color);
+    let detail_stitches_color = color_button(
+        "Cor da quantidade de pontos",
+        style.borrow().detail_stitches_color,
+    );
+    stitches_switch.add_suffix(&detail_stitches_color);
+    let detail_time_color = color_button("Cor do tempo estimado", style.borrow().detail_time_color);
+    time_switch.add_suffix(&detail_time_color);
+    let detail_extension_color = color_button(
+        "Cor da extensão do arquivo",
+        style.borrow().detail_extension_color,
+    );
+    extension_switch.add_suffix(&detail_extension_color);
+    let detail_value_color = color_button("Cor do valor", style.borrow().detail_value_color);
+    value_switch.add_suffix(&detail_value_color);
 
     let preset_group = adw::PreferencesGroup::builder()
         .title("Predefinições")
@@ -869,8 +889,13 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         let header_description_size = header_description_size.clone();
         let card_title_color = card_title_color.clone();
         let card_title_size = card_title_size.clone();
-        let card_detail_color = card_detail_color.clone();
         let card_detail_size = card_detail_size.clone();
+        let detail_dimensions_color = detail_dimensions_color.clone();
+        let detail_colors_color = detail_colors_color.clone();
+        let detail_stitches_color = detail_stitches_color.clone();
+        let detail_time_color = detail_time_color.clone();
+        let detail_extension_color = detail_extension_color.clone();
+        let detail_value_color = detail_value_color.clone();
         let mode = mode.clone();
         let unit = unit.clone();
         let price_row = price_row.clone();
@@ -903,8 +928,13 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
             header_description_size.set_value(current.header_description_size);
             card_title_color.set_rgba(&hex_to_rgba(current.card_title_color));
             card_title_size.set_value(current.card_title_size);
-            card_detail_color.set_rgba(&hex_to_rgba(current.card_detail_color));
             card_detail_size.set_value(current.card_detail_size);
+            detail_dimensions_color.set_rgba(&hex_to_rgba(current.detail_dimensions_color));
+            detail_colors_color.set_rgba(&hex_to_rgba(current.detail_colors_color));
+            detail_stitches_color.set_rgba(&hex_to_rgba(current.detail_stitches_color));
+            detail_time_color.set_rgba(&hex_to_rgba(current.detail_time_color));
+            detail_extension_color.set_rgba(&hex_to_rgba(current.detail_extension_color));
+            detail_value_color.set_rgba(&hex_to_rgba(current.detail_value_color));
             mode.set_selected(match current.mode {
                 CatalogMode::Client => 0,
                 CatalogMode::Internal => 1,
@@ -1366,8 +1396,23 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         (&card_title_color, |style: &mut Style, color| {
             style.card_title_color = color
         }),
-        (&card_detail_color, |style: &mut Style, color| {
-            style.card_detail_color = color
+        (&detail_dimensions_color, |style: &mut Style, color| {
+            style.detail_dimensions_color = color
+        }),
+        (&detail_colors_color, |style: &mut Style, color| {
+            style.detail_colors_color = color
+        }),
+        (&detail_stitches_color, |style: &mut Style, color| {
+            style.detail_stitches_color = color
+        }),
+        (&detail_time_color, |style: &mut Style, color| {
+            style.detail_time_color = color
+        }),
+        (&detail_value_color, |style: &mut Style, color| {
+            style.detail_value_color = color
+        }),
+        (&detail_extension_color, |style: &mut Style, color| {
+            style.detail_extension_color = color
         }),
     ] {
         let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
@@ -1794,12 +1839,19 @@ fn spin_row(
     (row, spin)
 }
 
-fn color_row(title: &str, color: u32) -> (adw::ActionRow, gtk::ColorDialogButton) {
+fn color_button(title: &str, color: u32) -> gtk::ColorDialogButton {
     let dialog = gtk::ColorDialog::new();
     dialog.set_with_alpha(false);
     let button = gtk::ColorDialogButton::new(Some(dialog));
     button.set_rgba(&hex_to_rgba(color));
     button.set_valign(gtk::Align::Center);
+    button.set_tooltip_text(Some(title));
+    button.update_property(&[gtk::accessible::Property::Label(title)]);
+    button
+}
+
+fn color_row(title: &str, color: u32) -> (adw::ActionRow, gtk::ColorDialogButton) {
+    let button = color_button(title, color);
     let row = adw::ActionRow::builder()
         .title(title)
         .activatable_widget(&button)

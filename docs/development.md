@@ -1331,9 +1331,12 @@ Catalog title and description are now separate editable fields. The description
 controls the subtitle line below the title, replacing the automatic
 mode/count/page summary when filled; when empty, the automatic summary remains.
 Title and description have independent size and color controls, and matrix
-cards expose independent title/detail label sizes and colors. Presets
-initialize these colors from their coordinated text palette. Grid card metrics
-recalculate to fit custom label sizes.
+cards expose independent title/detail label sizes and colors. Each displayed
+characteristic—dimensions, color count, stitch count, estimated time, price and
+file extension—also has its own color, selectable next to its visibility switch
+in the Exibição tab and applied across grid cards, list rows and single-design
+pages. Presets initialize these colors from their coordinated text palette.
+Grid card metrics recalculate to fit custom label sizes.
 
 The studio sidebar is split into five focused tabs—Catálogo, Preços, Exibição,
 Textos and Aparência—keeping related settings together and reducing long
