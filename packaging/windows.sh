@@ -77,7 +77,7 @@ if [[ -d "$prefix/etc/fonts" ]]; then
         -e "s|$prefix_win|@APPDIR@|g" \
         -e "s|$prefix|@APPDIR@|g" {} +
     if ! grep -q 'Windows/Fonts' "$stage/etc/fonts/fonts.conf"; then
-        perl -0pi -e 's|</fontconfig>|<dir>C:/Windows/Fonts</dir></fontconfig>|' \
+        sed -i 's|</fontconfig>|<dir>C:/Windows/Fonts</dir></fontconfig>|' \
             "$stage/etc/fonts/fonts.conf"
     fi
 fi

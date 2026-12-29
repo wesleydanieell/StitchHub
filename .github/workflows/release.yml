@@ -123,6 +123,7 @@ jobs:
             org.freedesktop.Sdk.Extension.rust-stable//25.08
       - name: Build Flatpak bundle
         run: |
+          mkdir -p dist
           flatpak-builder --user --force-clean --disable-rofiles-fuse \
             --repo=build/flatpak-repo build/flatpak-build \
             packaging/flatpak/io.github.stitchhub.StitchHub.yml

@@ -42,6 +42,7 @@ pub(crate) fn sweep<T: Send>(
     found
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn neighbours(networks: &[String], json: &str) -> Vec<Ipv4Addr> {
     let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(json) else {
         return vec![];

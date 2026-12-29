@@ -60,9 +60,11 @@ def ensure_rpath(path: Path, rpath: str) -> None:
     )
 
 
-def resolve_dependency(binary: Path, dependency: str, app: Path) -> Path | None:
+def resolve_dependency(
+    binary: Path, origin: Path, dependency: str, app: Path
+) -> Path | None:
     executable_dir = str(app / "Contents/MacOS")
-    loader_dir = str(binary.parent)
+    loader_dir = str(origin.parent)
     if dependency.startswith("@rpath/"):
         suffix = dependency[len("@rpath/") :]
         for rpath in rpaths(binary):
@@ -96,27 +98,33 @@ def rpath_for(path: Path, app: Path, frameworks: Path) -> str:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("usage: bundle_libs.py <StitchHub.app>", file=sys.stderr)
+    if len(sys.argv) not in (2, 3):
+        print("usage: bundle_libs.py <StitchHub.app> [prefix]", file=sys.stderr)
         return 2
     app = Path(sys.argv[1]).resolve()
+    prefix = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else None
     frameworks = app / "Contents/Frameworks"
     resources = app / "Contents/Resources"
     executable = app / "Contents/MacOS/stitchhub"
     frameworks.mkdir(parents=True, exist_ok=True)
 
-    queue: list[Path] = [executable]
+    queue: list[tuple[Path, Path]] = [(executable, executable)]
     if (resources / "lib").is_dir():
         for root, _, files in os.walk(resources / "lib"):
             for name in files:
                 candidate = Path(root) / name
-                if is_macho(candidate):
-                    queue.append(candidate)
+                if not is_macho(candidate):
+                    continue
+                relative = candidate.relative_to(resources)
+                origin = prefix / relative if prefix else candidate
+                if not origin.exists():
+                    origin = candidate
+                queue.append((candidate, origin))
 
     processed: list[Path] = []
     seen_binaries: set[Path] = set()
     while queue:
-        binary = queue.pop(0)
+        binary, origin = queue.pop(0)
         binary = binary.resolve()
         if binary in seen_binaries:
             continue
@@ -126,7 +134,7 @@ def main() -> int:
         for dependency in dependencies(binary):
             if dependency.startswith(SYSTEM_PREFIXES):
                 continue
-            source = resolve_dependency(binary, dependency, app)
+            source = resolve_dependency(binary, origin, dependency, app)
             if source is None:
                 continue
             source = source.resolve()
@@ -137,10 +145,31 @@ def main() -> int:
             if not target.exists():
                 shutil.copy2(source, target, follow_symlinks=True)
                 run(["install_name_tool", "-id", f"@rpath/{base}", str(target)])
-                queue.append(target)
+                queue.append((target, source))
             run(["install_name_tool", "-change", dependency, f"@rpath/{base}", str(binary)])
 
         ensure_rpath(binary, rpath_for(binary, app, frameworks))
+
+    unresolved: list[str] = []
+    for binary in processed:
+        for dependency in dependencies(binary):
+            if dependency.startswith(SYSTEM_PREFIXES):
+                continue
+            if dependency.startswith("@rpath/"):
+                name = dependency[len("@rpath/") :]
+                if not (frameworks / name).exists():
+                    unresolved.append(f"{binary.name}: {dependency}")
+            elif dependency.startswith(("@loader_path/", "@executable_path/")):
+                resolved = resolve_dependency(binary, binary, dependency, app)
+                if resolved is None:
+                    unresolved.append(f"{binary.name}: {dependency}")
+            else:
+                unresolved.append(f"{binary.name}: {dependency}")
+    if unresolved:
+        print("Unresolved macOS bundle dependencies:", file=sys.stderr)
+        for item in unresolved:
+            print(f"  {item}", file=sys.stderr)
+        return 1
 
     for binary in processed:
         subprocess.run(

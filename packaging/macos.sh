@@ -80,7 +80,7 @@ fi
 cp LICENSE "$resources/licenses/LICENSE"
 cp licenses/pyembroidery-MIT.txt "$resources/licenses/pyembroidery-MIT.txt"
 
-python3 packaging/macos/bundle_libs.py "$app"
+python3 packaging/macos/bundle_libs.py "$app" "$prefix"
 codesign --force --deep --sign - "$app"
 
 dmg_root=build/dmg
