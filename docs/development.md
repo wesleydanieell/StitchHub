@@ -1235,26 +1235,31 @@ AI-assisted development.
 Libraries, current catalog views and multi-selections can be exported as a
 client-facing catalog. The export dialog follows the existing step-export
 workflow: a live page preview, page navigation, PDF/PNG/JPG formats, grid, list
-and one-design-per-page layouts, an editable catalog title, configurable
-filename, a compact selection toolbar with select-all/clear controls, background
-progress and cancellation. The preview keeps every matrix in place, marks
-selected cards with a check badge, dims excluded cards with an exclusion badge,
-outlines the focused matrix and reports its selected/excluded state and page in
-the status line. Images can be selected directly: click selects only that item,
-Ctrl+click toggles one item and Shift+click selects a range (Ctrl+Shift+click
-adds a range). Page Up/Page Down navigate pages and Ctrl+A/Ctrl+Shift+A
-select/clear all when a text field is not active. Decoded designs are cached in
-the document and excluded preview cards skip design loading, keeping page and
-selection updates responsive. The grid layout paginates across A4 pages and
-lets the user choose one to six columns; list and single-design layouts also
-paginate. Unsupported or invalid entries are omitted from the catalog, while
-recognized formats without a decoder appear as format placeholders. PDF output
-is vector-based, and image exports publish a numbered folder atomically without
-replacing existing results.
+and one-design-per-page layouts, an editable catalog title, a price per thousand
+stitches field, configurable filename, a compact toolbar to include or exclude
+all designs, background progress and cancellation. When a price is entered, each
+design receives a calculated Brazilian-real value based on its stitch count in
+grid, list, single-design and status views. The preview keeps every matrix in
+place, marks active designs with a green check badge, dims excluded designs with
+an exclusion badge, outlines the current selection and reports the focused
+design's value, state and page in the status line. Left click only selects a
+design (it never changes inclusion); Ctrl+click toggles selection; Shift+click
+selects an inclusive range from the reference item; Ctrl+Shift+click adds a
+range. Right click opens a menu to include or exclude the selected design or
+interval (or clear the selection). Page Up/Page Down navigate pages, Ctrl+A
+selects all items and Ctrl+Shift+A clears the item selection when a text field
+is not active. Decoded designs are cached in the document and excluded preview
+cards skip design loading, keeping page and selection updates responsive. The
+grid layout paginates across A4 pages and lets the user choose one to six
+columns; list and single-design layouts also paginate. Unsupported or invalid
+entries are omitted from the catalog, while recognized formats without a
+decoder appear as format placeholders. PDF output is vector-based, and image
+exports publish a numbered folder atomically without replacing existing
+results.
 
-121 tests, Clippy with warnings denied, formatting and locked builds passed. The
+122 tests, Clippy with warnings denied, formatting and locked builds passed. The
 automated catalog tests cover pagination, inclusion toggling, title changes,
-PDF page counts, PNG/JPG image sets, invalid names, duplicate destination
-protection and cancellation cleanup. The export dialog was not manually
-exercised in a GUI session; physical print output and very large library memory
-use were not measured.
+price parsing and value formatting, PDF page counts, PNG/JPG image sets, invalid
+names, duplicate destination protection and cancellation cleanup. The export
+dialog was not manually exercised in a GUI session; physical print output and
+very large library memory use were not measured.
