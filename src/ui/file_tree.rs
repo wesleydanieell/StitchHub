@@ -294,6 +294,19 @@ impl Ui {
                 super::file_actions::folder_menu(u, menu, pop, &path, collection.is_some());
                 if let Some(collection) = collection.as_ref() {
                     super::file_actions::menu_separator(menu);
+                    let (export_ui, export_collection) = (u.clone(), collection.clone());
+                    super::file_actions::menu_item(
+                        menu,
+                        pop,
+                        "document-save-as-symbolic",
+                        "Abrir estúdio do catálogo…",
+                        move || {
+                            export_ui.open_studio(super::library_export::Source::Collection {
+                                root: export_collection.path.clone(),
+                                name: export_collection.name.clone(),
+                            });
+                        },
+                    );
                     let (rename_ui, collection) = (u.clone(), collection.clone());
                     super::file_actions::menu_item(
                         menu,

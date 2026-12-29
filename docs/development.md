@@ -1229,3 +1229,65 @@ general performance guarantees. No physical-machine transfer was performed.
 GitHub-hosted CI and packaging have not yet been validated. A nonfatal GDK
 Vulkan swapchain warning was observed on this Wayland desktop.
 AI-assisted development.
+
+## Library catalog export and studio
+
+Libraries, current catalog views and multi-selections open the "Estúdio do
+catálogo" inside the main application window, with a back button returning to
+the catalog. Its layout keeps a central live preview with navigation and a
+right inspector with two tabs: "Catálogo" for title, price per thousand
+stitches, client/internal mode, format, layout, grid columns, card size and
+filename; and "Aparência" for ready-made presets and custom page/card
+backgrounds.
+
+The appearance tab offers twelve presets with coordinated vertical gradients,
+card and preview colors, text colors, title/body fonts and baked-in decorative
+compositions: Clássico, Rosa, Azul, Bege, Lavanda, Verde, Outono, Páscoa,
+Natal, Ano Novo, Marinho and Papel. The Ano Novo preset uses a midnight-blue
+gradient with a restrained gold composition (corner ornaments, crescent moon,
+stars and sparkles), avoiding noisy confetti. Users can also override page and
+card backgrounds with a solid color or a local image; PNGs with transparency,
+JPEGs and SVG files are loaded and composited over the chosen background color
+or preset gradient. The separate element/layer editor was removed to keep the
+studio focused.
+
+The Client mode omits technical stitch counts, while the Internal mode shows
+stitch counts, color counts and an estimated embroidery time alongside
+dimensions, values and control information. When a price per thousand stitches
+is entered, each design receives a calculated Brazilian-real value based on its
+stitch count. Grid layouts adapt their reserved detail lines to the mode and
+price, and Compact/Standard/Large card sizes let the user use page space
+efficiently. Unsupported or invalid entries are omitted, while recognized
+formats without a decoder appear as format placeholders. PDF output is
+vector-based, and image exports publish a numbered folder atomically without
+replacing existing results.
+
+The preview keeps every matrix in place, marks active designs with a green check
+badge, dims excluded designs with an exclusion badge, outlines the current
+selection and reports the focused design's value, state and page in the status
+line. Left click only selects a design (it never changes inclusion); Ctrl+click
+toggles selection; Shift+click selects an inclusive range from the reference
+item; Ctrl+Shift+click adds a range. Right click opens a menu to include or
+exclude the selected design or interval (or clear the selection). Page Up/Page
+Down navigate pages, Ctrl+A selects all items and Ctrl+Shift+A clears the item
+selection when a text field is not active. Selection badges, outlines and
+exclusion dimming are preview indicators only and are never rendered into final
+export files.
+
+Preview performance separates cached base-page textures from selection
+overlays. A base page (including preset decorations and custom backgrounds) is
+rendered once per generation/layout/page and reused; the next page is prefetched
+in the background after a render. Selection, inclusion and right-click actions
+only repaint lightweight card overlays over the cached page texture, without
+reloading designs or re-encoding the page. Decoded designs are cached per item;
+appearance, title, mode and price changes invalidate the base page cache
+deliberately.
+
+126 tests, Clippy with warnings denied, formatting and locked builds passed. The
+automated catalog tests cover pagination, inclusion toggling, client/internal
+modes, card densities, title changes, price parsing and value formatting,
+preview caching, preset rendering/export differences, SVG loading with
+transparency, PDF page counts, PNG/JPG image sets, invalid names, duplicate
+destination protection and cancellation cleanup. The studio was not manually
+exercised in a GUI session; physical print output and very large library memory
+use were not measured.

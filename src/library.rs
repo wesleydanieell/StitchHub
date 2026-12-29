@@ -13,7 +13,7 @@ const DECODER_VERSION: i64 = 7;
 pub(crate) static FAVORITE_PATHS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static SCAN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub path: std::path::PathBuf,
     pub width: u16,
