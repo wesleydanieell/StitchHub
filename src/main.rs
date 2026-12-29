@@ -8,6 +8,7 @@ mod file_ops;
 mod hoops;
 mod jef;
 mod library;
+mod library_export;
 mod palette_edit;
 mod pec;
 mod pes_colors;

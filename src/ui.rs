@@ -6,6 +6,7 @@ mod file_actions;
 mod file_tree;
 mod history;
 mod hoop_preview;
+mod library_export;
 mod machine_panel;
 mod navigation;
 mod planning_settings;
@@ -1115,6 +1116,32 @@ impl Ui {
         });
     }
 
+    fn export_catalog(&self) {
+        let source = self.state.borrow().source.clone();
+        let title = self.heading.text().to_string();
+        if self.search.text().is_empty()
+            && let Source::Fixed(Some(root)) = source
+        {
+            library_export::choose(
+                self.window.upcast_ref::<gtk::Window>(),
+                library_export::Source::Collection { root, name: title },
+            );
+            return;
+        }
+        let entries = {
+            let state = self.state.borrow();
+            state
+                .shown
+                .iter()
+                .filter_map(|&index| state.entries.get(index).cloned())
+                .collect()
+        };
+        library_export::choose(
+            self.window.upcast_ref::<gtk::Window>(),
+            library_export::Source::Entries { title, entries },
+        );
+    }
+
     fn export_pes(&self, source: PathBuf) {
         let dialog = adw::AlertDialog::new(
             Some("Exportar PES experimental?"),
@@ -2082,6 +2109,9 @@ fn build(app: &adw::Application) {
     let select_all = gtk::Button::with_label("Selecionar tudo");
     select_all.add_css_class("flat");
     menu.append(&select_all);
+    let export_catalog = gtk::Button::with_label("Exportar catálogo…");
+    export_catalog.add_css_class("flat");
+    menu.append(&export_catalog);
     let hoops = gtk::Button::with_label("Ver compatibilidade de bastidores");
     hoops.add_css_class("flat");
     menu.append(&hoops);
@@ -2604,6 +2634,14 @@ fn build(app: &adw::Application) {
         });
     }
     ui.window.add_controller(keys);
+    {
+        let u = ui.clone();
+        let pop = options.clone();
+        export_catalog.connect_clicked(move |_| {
+            pop.popdown();
+            u.export_catalog();
+        });
+    }
     {
         let u = ui.clone();
         let pop = options.clone();
