@@ -1291,3 +1291,28 @@ transparency, PDF page counts, PNG/JPG image sets, invalid names, duplicate
 destination protection and cancellation cleanup. The studio was not manually
 exercised in a GUI session; physical print output and very large library memory
 use were not measured.
+
+## Studio pricing, characteristics and measurement controls
+
+The "Catálogo" tab now groups catalog pricing separately from layout. Besides
+the price per thousand stitches, the studio exposes optional minimum and
+maximum prices that clamp every calculated design value, a switch to round each
+value to the nearest whole Brazilian real, and an optional average-price line
+in the catalog header calculated from the active designs after applying
+limits and rounding. Invalid values or a minimum above the maximum are marked
+in the fields and do not replace the last valid range.
+
+A new "Informações exibidas" group selects which characteristics are rendered
+in grid, list and single-design layouts: dimensions, color count, stitch count,
+estimated time, file extension and value. When enabled, the file extension is
+shown at the end of each matrix name (for example `matriz-01.pes`) instead of
+as a separate technical label. The selector is independent of the
+client/internal mode, but changing mode resets the selector to that mode's
+defaults only while the user has not customized it. The "Tamanho" group chooses
+millimeters or centimeters and optionally rounds dimensions to whole units in
+the selected unit.
+
+128 tests, Clippy with warnings denied, formatting and locked checks passed.
+The new studio controls were validated through catalog unit tests and
+rendering-preview comparisons; no manual GUI session or physical print was
+performed.

@@ -2,8 +2,8 @@ use super::{Outcome, label, result, work};
 use crate::{
     library::{Entry, Library},
     library_export::{
-        CardSize, CatalogMode, Document, ImageAsset, Layout, OutputFormat, Preset, Style, export,
-        page_size,
+        CardSize, CatalogFields, CatalogMode, Document, ImageAsset, Layout, MeasureUnit,
+        OutputFormat, Preset, Style, export, page_size,
     },
 };
 use adw::prelude::*;
@@ -212,10 +212,6 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         .text(document.title())
         .build();
     group.add(&title_row);
-    let price_row = adw::EntryRow::builder()
-        .title("Valor por mil pontos (R$)")
-        .build();
-    group.add(&price_row);
     let mode_row = adw::ActionRow::builder()
         .title("Modo do catálogo")
         .activatable_widget(&mode)
@@ -257,6 +253,81 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
     catalog_page.set_margin_start(6);
     catalog_page.set_margin_end(6);
     catalog_page.append(&group);
+
+    let pricing_group = adw::PreferencesGroup::builder()
+        .title("Preços")
+        .description("O preço de cada matriz é calculado pelos pontos e ajustado pelos limites e arredondamento.")
+        .build();
+    let price_row = adw::EntryRow::builder()
+        .title("Valor por mil pontos (R$)")
+        .build();
+    pricing_group.add(&price_row);
+    let min_price_row = adw::EntryRow::builder().title("Preço mínimo (R$)").build();
+    pricing_group.add(&min_price_row);
+    let max_price_row = adw::EntryRow::builder().title("Preço máximo (R$)").build();
+    pricing_group.add(&max_price_row);
+    let round_price_row = adw::SwitchRow::builder()
+        .title("Arredondar preço")
+        .subtitle("Arredonda cada valor para o real mais próximo")
+        .build();
+    pricing_group.add(&round_price_row);
+    let average_price_row = adw::SwitchRow::builder()
+        .title("Mostrar preço médio")
+        .subtitle("Exibe a média dos valores das matrizes ativas no catálogo")
+        .build();
+    pricing_group.add(&average_price_row);
+    catalog_page.append(&pricing_group);
+
+    let fields_group = adw::PreferencesGroup::builder()
+        .title("Informações exibidas")
+        .description("Escolha o que aparece em cada matriz do catálogo.")
+        .build();
+    let dimensions_switch = adw::SwitchRow::builder()
+        .title("Tamanho")
+        .subtitle("Dimensões da matriz")
+        .build();
+    let colors_switch = adw::SwitchRow::builder()
+        .title("Quantidade de cores")
+        .build();
+    let stitches_switch = adw::SwitchRow::builder()
+        .title("Quantidade de pontos")
+        .build();
+    let time_switch = adw::SwitchRow::builder().title("Tempo estimado").build();
+    let extension_switch = adw::SwitchRow::builder()
+        .title("Extensão do arquivo")
+        .subtitle("Exibe .pes, .jef etc. no final do nome da matriz")
+        .build();
+    let value_switch = adw::SwitchRow::builder()
+        .title("Valor")
+        .subtitle("Preço calculado de cada matriz")
+        .build();
+    for row in [
+        &dimensions_switch,
+        &colors_switch,
+        &stitches_switch,
+        &time_switch,
+        &extension_switch,
+        &value_switch,
+    ] {
+        fields_group.add(row);
+    }
+    catalog_page.append(&fields_group);
+
+    let size_group = adw::PreferencesGroup::builder().title("Tamanho").build();
+    let unit = gtk::DropDown::from_strings(&["Milímetros (mm)", "Centímetros (cm)"]);
+    unit.set_valign(gtk::Align::Center);
+    let unit_row = adw::ActionRow::builder()
+        .title("Unidade de medida")
+        .activatable_widget(&unit)
+        .build();
+    unit_row.add_suffix(&unit);
+    size_group.add(&unit_row);
+    let round_size_row = adw::SwitchRow::builder()
+        .title("Arredondar tamanho")
+        .subtitle("Sem casas decimais na unidade selecionada")
+        .build();
+    size_group.add(&round_size_row);
+    catalog_page.append(&size_group);
 
     let style = Rc::new(RefCell::new(document.style()));
     let updating = Rc::new(Cell::new(false));
@@ -706,11 +777,22 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         })
     };
     let sync_controls = {
+        let document = document.clone();
         let style = style.clone();
         let updating = updating.clone();
         let page_color = page_color.clone();
         let card_color = card_color.clone();
         let mode = mode.clone();
+        let unit = unit.clone();
+        let round_price_row = round_price_row.clone();
+        let average_price_row = average_price_row.clone();
+        let dimensions_switch = dimensions_switch.clone();
+        let colors_switch = colors_switch.clone();
+        let stitches_switch = stitches_switch.clone();
+        let time_switch = time_switch.clone();
+        let extension_switch = extension_switch.clone();
+        let value_switch = value_switch.clone();
+        let round_size_row = round_size_row.clone();
         let page_image_row = page_image_row.clone();
         let page_image_remove = page_image_remove.clone();
         let card_image_row = card_image_row.clone();
@@ -718,12 +800,27 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         Rc::new(move || {
             updating.set(true);
             let current = style.borrow().clone();
+            let options = document.options();
+            let fields = options.fields;
             page_color.set_rgba(&hex_to_rgba(current.page_background));
             card_color.set_rgba(&hex_to_rgba(current.card_background));
             mode.set_selected(match current.mode {
                 CatalogMode::Client => 0,
                 CatalogMode::Internal => 1,
             });
+            unit.set_selected(match options.unit {
+                MeasureUnit::Millimeters => 0,
+                MeasureUnit::Centimeters => 1,
+            });
+            round_price_row.set_active(options.round_price);
+            average_price_row.set_active(options.show_average_price);
+            dimensions_switch.set_active(fields.dimensions);
+            colors_switch.set_active(fields.colors);
+            stitches_switch.set_active(fields.stitches);
+            time_switch.set_active(fields.estimated_time);
+            extension_switch.set_active(fields.extension);
+            value_switch.set_active(fields.value);
+            round_size_row.set_active(options.round_size);
             page_image_row.set_subtitle(if current.page_image.is_some() {
                 "Imagem selecionada · PNG, JPG ou SVG"
             } else {
@@ -1012,8 +1109,126 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
     }
     {
         let (document, sync, refresh_base) = (document.clone(), sync.clone(), refresh_base.clone());
+        let min_row = min_price_row.clone();
+        let max_row = max_price_row.clone();
+        let apply_bounds = Rc::new(move || {
+            let min = parse_price(min_row.text().as_str());
+            let max = parse_price(max_row.text().as_str());
+            let range_valid = match (&min, &max) {
+                (Ok(Some(min)), Ok(Some(max))) => min <= max,
+                _ => true,
+            };
+            if min.is_ok() && range_valid {
+                min_row.remove_css_class("error");
+            } else {
+                min_row.add_css_class("error");
+            }
+            if max.is_ok() && range_valid {
+                max_row.remove_css_class("error");
+            } else {
+                max_row.add_css_class("error");
+            }
+            if let (Ok(min), Ok(max)) = (min, max)
+                && range_valid
+            {
+                document.set_price_range(min, max);
+                sync();
+                refresh_base();
+            }
+        });
+        let apply_min = apply_bounds.clone();
+        min_price_row.connect_changed(move |_| apply_min());
+        max_price_row.connect_changed(move |_| apply_bounds());
+    }
+    {
+        let (document, sync, refresh_base) = (document.clone(), sync.clone(), refresh_base.clone());
         title_row.connect_changed(move |row| {
             document.set_title(row.text().as_str());
+            sync();
+            refresh_base();
+        });
+    }
+    bind_switch(
+        &round_price_row,
+        updating.clone(),
+        {
+            let document = document.clone();
+            move |active| document.set_round_price(active)
+        },
+        sync_controls.clone(),
+        sync.clone(),
+        refresh_base.clone(),
+    );
+    bind_switch(
+        &average_price_row,
+        updating.clone(),
+        {
+            let document = document.clone();
+            move |active| document.set_show_average_price(active)
+        },
+        sync_controls.clone(),
+        sync.clone(),
+        refresh_base.clone(),
+    );
+    bind_switch(
+        &round_size_row,
+        updating.clone(),
+        {
+            let document = document.clone();
+            move |active| document.set_round_size(active)
+        },
+        sync_controls.clone(),
+        sync.clone(),
+        refresh_base.clone(),
+    );
+    for (row, apply) in [
+        (
+            &dimensions_switch,
+            (|fields: &mut CatalogFields, active| fields.dimensions = active)
+                as fn(&mut CatalogFields, bool),
+        ),
+        (&colors_switch, |fields: &mut CatalogFields, active| {
+            fields.colors = active
+        }),
+        (&stitches_switch, |fields: &mut CatalogFields, active| {
+            fields.stitches = active
+        }),
+        (&time_switch, |fields: &mut CatalogFields, active| {
+            fields.estimated_time = active
+        }),
+        (&extension_switch, |fields: &mut CatalogFields, active| {
+            fields.extension = active
+        }),
+        (&value_switch, |fields: &mut CatalogFields, active| {
+            fields.value = active
+        }),
+    ] {
+        bind_field_switch(
+            row,
+            updating.clone(),
+            document.clone(),
+            apply,
+            sync_controls.clone(),
+            sync.clone(),
+            refresh_base.clone(),
+        );
+    }
+    {
+        let (document, updating, sync, refresh_base) = (
+            document.clone(),
+            updating.clone(),
+            sync.clone(),
+            refresh_base.clone(),
+        );
+        unit.connect_selected_notify(move |dropdown| {
+            if updating.get() {
+                return;
+            }
+            document.set_unit(if dropdown.selected() == 1 {
+                MeasureUnit::Centimeters
+            } else {
+                MeasureUnit::Millimeters
+            });
             sync();
             refresh_base();
         });
@@ -1047,7 +1262,12 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         format.connect_selected_notify(move |_| describe());
     }
     {
-        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
+        let (style, updating, apply_style, sync_controls) = (
+            style.clone(),
+            updating.clone(),
+            apply_style.clone(),
+            sync_controls.clone(),
+        );
         mode.connect_selected_notify(move |dropdown| {
             if updating.get() {
                 return;
@@ -1057,6 +1277,7 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
                 _ => CatalogMode::Internal,
             };
             apply_style();
+            sync_controls();
         });
     }
     {
@@ -1204,6 +1425,56 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
             },
         );
     });
+}
+
+fn bind_switch<S, F, G>(
+    row: &adw::SwitchRow,
+    updating: Rc<Cell<bool>>,
+    apply: impl Fn(bool) + 'static,
+    sync_controls: Rc<S>,
+    sync: Rc<F>,
+    refresh_base: Rc<G>,
+) where
+    S: Fn() + 'static,
+    F: Fn() + 'static,
+    G: Fn() + 'static,
+{
+    row.connect_active_notify(move |row| {
+        if updating.get() {
+            return;
+        }
+        apply(row.is_active());
+        sync_controls();
+        sync();
+        refresh_base();
+    });
+}
+
+fn bind_field_switch<S, F, G>(
+    row: &adw::SwitchRow,
+    updating: Rc<Cell<bool>>,
+    document: Arc<Document>,
+    apply: fn(&mut CatalogFields, bool),
+    sync_controls: Rc<S>,
+    sync: Rc<F>,
+    refresh_base: Rc<G>,
+) where
+    S: Fn() + 'static,
+    F: Fn() + 'static,
+    G: Fn() + 'static,
+{
+    bind_switch(
+        row,
+        updating,
+        move |active| {
+            let mut fields = document.fields();
+            apply(&mut fields, active);
+            document.set_fields(fields);
+        },
+        sync_controls,
+        sync,
+        refresh_base,
+    );
 }
 
 fn hex_to_rgba(color: u32) -> gdk::RGBA {
