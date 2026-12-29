@@ -1291,3 +1291,83 @@ transparency, PDF page counts, PNG/JPG image sets, invalid names, duplicate
 destination protection and cancellation cleanup. The studio was not manually
 exercised in a GUI session; physical print output and very large library memory
 use were not measured.
+
+## Studio pricing, characteristics and measurement controls
+
+The "Catálogo" tab now groups catalog pricing separately from layout. Besides
+the price per thousand stitches, the studio exposes optional minimum and
+maximum prices that clamp every calculated design value, a switch to round each
+value to the nearest whole Brazilian real, and an optional average-price line
+in the catalog header calculated from the active designs after applying
+limits and rounding. Invalid values or a minimum above the maximum are marked
+in the fields and do not replace the last valid range.
+
+A new "Informações exibidas" group selects which characteristics are rendered
+in grid, list and single-design layouts: dimensions, color count, stitch count,
+estimated time, file extension and value. When enabled, the file extension is
+shown at the end of each matrix name (for example `matriz-01.pes`) instead of
+as a separate technical label. The selector is independent of the
+client/internal mode, but changing mode resets the selector to that mode's
+defaults only while the user has not customized it. The "Tamanho" group chooses
+millimeters or centimeters and optionally rounds dimensions to whole units in
+the selected unit.
+
+128 tests, Clippy with warnings denied, formatting and locked checks passed.
+The new studio controls were validated through catalog unit tests and
+rendering-preview comparisons; no manual GUI session or physical print was
+performed.
+
+## Studio pricing automation, typography and sidebar navigation
+
+The pricing page now supports an optional automatic per-thousand mode. When
+enabled, the catalog derives the marginal per-thousand rate from the active
+matrices' minimum/maximum stitch counts and the configured minimum/maximum
+prices, maps each active design between those extremes, and updates when
+inclusion or price limits change. The manual rate is preserved and restored
+when the automatic mode is disabled; a live summary shows either the calculated
+or manual rate. Invalid ranges are still rejected and highlighted.
+
+Catalog title and description are now separate editable fields. The description
+controls the subtitle line below the title, replacing the automatic
+mode/count/page summary when filled; when empty, the automatic summary remains.
+Title and description have independent size and color controls, and matrix
+cards expose independent title/detail label sizes and colors. Each displayed
+characteristic—dimensions, color count, stitch count, estimated time, price and
+file extension—also has its own color, selectable next to its visibility switch
+in the Exibição tab and applied across grid cards, list rows and single-design
+pages. Presets initialize these colors from their coordinated text palette.
+Grid card metrics recalculate to fit custom label sizes.
+
+The studio sidebar is split into five focused tabs—Catálogo, Preços, Exibição,
+Textos and Aparência—keeping related settings together and reducing long
+vertical scrolling. Pricing, visibility/units, header and card typography, and
+background/preset settings each have dedicated pages with concise hints.
+
+130 tests, Clippy with warnings denied, formatting and locked checks passed.
+The automatic pricing and typography changes are covered by catalog rendering
+and preview-cache tests; the reorganized sidebar was compiled and exercised
+only through the existing tests, without a manual GUI session.
+
+## Collapsible value controls and label templates
+
+Each visibility switch in the Exibição tab now exposes a collapsible settings
+popover instead of a standalone color button. The popover controls the
+individual color, font size and text template for dimensions, colors, stitches,
+estimated time, value and file extension. Sizes and colors are applied across
+grid cards, list rows and single-design pages; extension styling applies to the
+suffix appended to the matrix name.
+
+Labels now support named token templates. `price_label_template` is editable in
+the Preços tab and in the value popover, and real-time previews are shown for
+each template. Supported tokens are `{price}`, `{stitches}`, `{dimensions}`,
+`{width}`, `{height}`, `{colors}`, `{time}`, `{title}`, `{name}` and
+`{extension}`; `{{` and `}}` escape literal braces. Templates are rendered
+after the pricing engine, tokens that are unknown or empty are omitted safely,
+and whitespace is normalized. Templates are also available for the other
+characteristic labels, the extension suffix and the optional general card
+description line (`card_description`), including per-item live previews.
+
+131 tests, Clippy with warnings denied, formatting and locked checks passed.
+The template engine, safe fallback, extension templates, per-value sizes and
+live-preview helpers are covered by catalog tests; the new popover widgets were
+compiled but not exercised through a manual GUI session.

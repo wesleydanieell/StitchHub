@@ -2,8 +2,8 @@ use super::{Outcome, label, result, work};
 use crate::{
     library::{Entry, Library},
     library_export::{
-        CardSize, CatalogMode, Document, ImageAsset, Layout, OutputFormat, Preset, Style, export,
-        page_size,
+        CardSize, CatalogFields, CatalogMode, DetailKind, Document, ImageAsset, Layout,
+        MeasureUnit, OutputFormat, Preset, Style, TemplateField, export, page_size,
     },
 };
 use adw::prelude::*;
@@ -206,16 +206,30 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
     mode.set_valign(gtk::Align::Center);
     let description = label("", "dim-label");
     description.set_wrap(true);
-    let group = adw::PreferencesGroup::builder().title("Catálogo").build();
+    let catalog_page = sidebar_page();
+    let pricing_page = sidebar_page();
+    let fields_page = sidebar_page();
+    let text_page = sidebar_page();
+    let appearance_page = sidebar_page();
+    let group = adw::PreferencesGroup::builder()
+        .title("Estrutura do catálogo")
+        .description("Defina modo, formato, layout e arquivo de saída.")
+        .build();
     let title_row = adw::EntryRow::builder()
         .title("Título do catálogo")
         .text(document.title())
         .build();
-    group.add(&title_row);
-    let price_row = adw::EntryRow::builder()
-        .title("Valor por mil pontos (R$)")
+    let description_row = adw::EntryRow::builder()
+        .title("Descrição (texto abaixo do título)")
+        .text(document.description())
         .build();
-    group.add(&price_row);
+    let text_content_group = adw::PreferencesGroup::builder()
+        .title("Título e descrição")
+        .description("A descrição substitui o subtítulo automático abaixo do título; se vazia, exibe o resumo do catálogo.")
+        .build();
+    text_content_group.add(&title_row);
+    text_content_group.add(&description_row);
+    text_page.append(&text_content_group);
     let mode_row = adw::ActionRow::builder()
         .title("Modo do catálogo")
         .activatable_widget(&mode)
@@ -251,20 +265,261 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         .text(format!("{}-catalogo", slug(&document.title())))
         .build();
     group.add(&name_row);
-    let catalog_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    catalog_page.set_margin_top(10);
-    catalog_page.set_margin_bottom(12);
-    catalog_page.set_margin_start(6);
-    catalog_page.set_margin_end(6);
     catalog_page.append(&group);
+
+    let pricing_group = adw::PreferencesGroup::builder()
+        .title("Preços")
+        .description("O valor de cada matriz é calculado pelos pontos e ajustado pelos limites e arredondamento.")
+        .build();
+    let price_row = adw::EntryRow::builder()
+        .title("Valor por mil pontos (R$)")
+        .build();
+    pricing_group.add(&price_row);
+    let auto_price_row = adw::SwitchRow::builder()
+        .title("Calcular milheiro automaticamente")
+        .subtitle("Usa mínimo, máximo e os pontos das matrizes ativas")
+        .build();
+    pricing_group.add(&auto_price_row);
+    let min_price_row = adw::EntryRow::builder().title("Preço mínimo (R$)").build();
+    pricing_group.add(&min_price_row);
+    let max_price_row = adw::EntryRow::builder().title("Preço máximo (R$)").build();
+    pricing_group.add(&max_price_row);
+    let round_price_row = adw::SwitchRow::builder()
+        .title("Arredondar preço")
+        .subtitle("Arredonda cada valor para o real mais próximo")
+        .build();
+    pricing_group.add(&round_price_row);
+    let average_price_row = adw::SwitchRow::builder()
+        .title("Mostrar preço médio")
+        .subtitle("Exibe a média dos valores das matrizes ativas no catálogo")
+        .build();
+    pricing_group.add(&average_price_row);
+    pricing_page.append(&pricing_group);
+    let price_summary = label("", "dim-label");
+    price_summary.set_wrap(true);
+    price_summary.set_halign(gtk::Align::Start);
+    price_summary.set_margin_start(6);
+    price_summary.set_margin_end(6);
+    pricing_page.append(&price_summary);
+
+    let templates = document.templates();
+    let price_template_group = adw::PreferencesGroup::builder()
+        .title("Label do valor")
+        .description("Tokens: {price}, {stitches}, {dimensions}, {colors}, {time}, {title}, {extension}, {width}, {height}. Tokens vazios ou desconhecidos são omitidos.")
+        .build();
+    let price_template_row = adw::EntryRow::builder()
+        .title("Modelo price_label_template")
+        .text(templates.price.as_str())
+        .build();
+    price_template_group.add(&price_template_row);
+    pricing_page.append(&price_template_group);
+    let price_template_preview = label("", "dim-label");
+    price_template_preview.set_wrap(true);
+    price_template_preview.set_halign(gtk::Align::Start);
+    price_template_preview.set_margin_start(6);
+    price_template_preview.set_margin_end(6);
+    pricing_page.append(&price_template_preview);
+
+    let fields_group = adw::PreferencesGroup::builder()
+        .title("Informações exibidas")
+        .description(
+            "Ative cada informação e use o botão de ajustes para cor, tamanho e modelo do texto.",
+        )
+        .build();
+    let dimensions_switch = adw::SwitchRow::builder()
+        .title("Tamanho")
+        .subtitle("Dimensões da matriz")
+        .build();
+    let colors_switch = adw::SwitchRow::builder()
+        .title("Quantidade de cores")
+        .build();
+    let stitches_switch = adw::SwitchRow::builder()
+        .title("Quantidade de pontos")
+        .build();
+    let time_switch = adw::SwitchRow::builder().title("Tempo estimado").build();
+    let extension_switch = adw::SwitchRow::builder()
+        .title("Extensão do arquivo")
+        .subtitle("Exibe .pes, .jef etc. no final do nome da matriz")
+        .build();
+    let value_switch = adw::SwitchRow::builder()
+        .title("Valor")
+        .subtitle("Preço calculado de cada matriz")
+        .build();
+    for row in [
+        &dimensions_switch,
+        &colors_switch,
+        &stitches_switch,
+        &time_switch,
+        &extension_switch,
+        &value_switch,
+    ] {
+        fields_group.add(row);
+    }
+    fields_page.append(&fields_group);
+
+    let size_group = adw::PreferencesGroup::builder()
+        .title("Tamanho")
+        .description("Unidade e arredondamento das dimensões exibidas.")
+        .build();
+    let unit = gtk::DropDown::from_strings(&["Milímetros (mm)", "Centímetros (cm)"]);
+    unit.set_valign(gtk::Align::Center);
+    let unit_row = adw::ActionRow::builder()
+        .title("Unidade de medida")
+        .activatable_widget(&unit)
+        .build();
+    unit_row.add_suffix(&unit);
+    size_group.add(&unit_row);
+    let round_size_row = adw::SwitchRow::builder()
+        .title("Arredondar tamanho")
+        .subtitle("Sem casas decimais na unidade selecionada")
+        .build();
+    size_group.add(&round_size_row);
+    fields_page.append(&size_group);
 
     let style = Rc::new(RefCell::new(document.style()));
     let updating = Rc::new(Cell::new(false));
-    let appearance_page = gtk::Box::new(gtk::Orientation::Vertical, 16);
-    appearance_page.set_margin_top(10);
-    appearance_page.set_margin_bottom(12);
-    appearance_page.set_margin_start(6);
-    appearance_page.set_margin_end(6);
+
+    let header_group = adw::PreferencesGroup::builder()
+        .title("Cabeçalho do catálogo")
+        .description("Tamanho e cor do título e da descrição no topo das páginas.")
+        .build();
+    let (header_title_size_row, header_title_size) = spin_row(
+        "Tamanho do título",
+        12.,
+        32.,
+        0.5,
+        style.borrow().header_title_size,
+    );
+    header_group.add(&header_title_size_row);
+    let (header_title_color_row, header_title_color) =
+        color_row("Cor do título", style.borrow().header_title_color);
+    header_group.add(&header_title_color_row);
+    let (header_description_size_row, header_description_size) = spin_row(
+        "Tamanho da descrição",
+        7.,
+        20.,
+        0.5,
+        style.borrow().header_description_size,
+    );
+    header_group.add(&header_description_size_row);
+    let (header_description_color_row, header_description_color) =
+        color_row("Cor da descrição", style.borrow().header_description_color);
+    header_group.add(&header_description_color_row);
+    text_page.append(&header_group);
+
+    let card_labels_group = adw::PreferencesGroup::builder()
+        .title("Labels dos cards")
+        .description("Tamanho e cor dos textos dentro dos cards de matrizes.")
+        .build();
+    let (card_title_size_row, card_title_size) = spin_row(
+        "Tamanho do título do card",
+        7.,
+        20.,
+        0.5,
+        style.borrow().card_title_size,
+    );
+    card_labels_group.add(&card_title_size_row);
+    let (card_title_color_row, card_title_color) =
+        color_row("Cor do título do card", style.borrow().card_title_color);
+    card_labels_group.add(&card_title_color_row);
+    let (card_detail_size_row, card_detail_size) = spin_row(
+        "Tamanho dos detalhes do card",
+        5.5,
+        14.,
+        0.5,
+        style.borrow().card_detail_size,
+    );
+    card_labels_group.add(&card_detail_size_row);
+    text_page.append(&card_labels_group);
+
+    let card_description_group = adw::PreferencesGroup::builder()
+        .title("Descrição geral dos cards")
+        .description("Linha extra abaixo de cada matriz usando os mesmos tokens do label do valor.")
+        .build();
+    let card_description_row = adw::EntryRow::builder()
+        .title("Modelo da descrição dos cards")
+        .text(templates.card_description.as_str())
+        .build();
+    card_description_group.add(&card_description_row);
+    let card_description_preview = label("", "dim-label");
+    card_description_preview.set_wrap(true);
+    card_description_preview.set_halign(gtk::Align::Start);
+    card_description_preview.set_margin_start(6);
+    card_description_preview.set_margin_end(6);
+    text_page.append(&card_description_group);
+    text_page.append(&card_description_preview);
+
+    let detail_specs = [
+        (
+            DetailKind::Dimensions,
+            TemplateField::Dimensions,
+            "Tamanho",
+            "{dimensions}",
+            dimensions_switch.clone(),
+            18.,
+        ),
+        (
+            DetailKind::Colors,
+            TemplateField::Colors,
+            "Quantidade de cores",
+            "{colors} cores",
+            colors_switch.clone(),
+            18.,
+        ),
+        (
+            DetailKind::Stitches,
+            TemplateField::Stitches,
+            "Quantidade de pontos",
+            "{stitches} pontos",
+            stitches_switch.clone(),
+            18.,
+        ),
+        (
+            DetailKind::Time,
+            TemplateField::Time,
+            "Tempo estimado",
+            "Tempo est.: ~{time}",
+            time_switch.clone(),
+            18.,
+        ),
+        (
+            DetailKind::Extension,
+            TemplateField::Extension,
+            "Extensão do arquivo",
+            ".{extension}",
+            extension_switch.clone(),
+            26.,
+        ),
+        (
+            DetailKind::Value,
+            TemplateField::Price,
+            "Valor",
+            "Valor: {price}",
+            value_switch.clone(),
+            18.,
+        ),
+    ];
+    let detail_controls = Rc::new(
+        detail_specs
+            .into_iter()
+            .map(
+                |(kind, template_field, title, template_hint, row, max_size)| {
+                    let controls = detail_controls(
+                        kind,
+                        template_field,
+                        title,
+                        template_hint,
+                        style.borrow().detail_color(kind),
+                        style.borrow().detail_size(kind),
+                        max_size,
+                        templates.get(template_field),
+                    );
+                    row.add_suffix(&controls.button);
+                    controls
+                },
+            )
+            .collect::<Vec<_>>(),
+    );
 
     let preset_group = adw::PreferencesGroup::builder()
         .title("Predefinições")
@@ -304,23 +559,25 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
     stack.set_vexpand(true);
     stack.set_hhomogeneous(true);
     stack.set_vhomogeneous(false);
-    let catalog_scroll = gtk::ScrolledWindow::new();
-    catalog_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-    catalog_scroll.set_child(Some(&catalog_page));
-    let appearance_scroll = gtk::ScrolledWindow::new();
-    appearance_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-    appearance_scroll.set_child(Some(&appearance_page));
-    stack.add_titled(&catalog_scroll, Some("catalog"), "Catálogo");
-    stack.add_titled(&appearance_scroll, Some("appearance"), "Aparência");
+    for (name, title, page) in [
+        ("catalog", "Catálogo", &catalog_page),
+        ("pricing", "Preços", &pricing_page),
+        ("fields", "Exibição", &fields_page),
+        ("text", "Textos", &text_page),
+        ("appearance", "Aparência", &appearance_page),
+    ] {
+        stack.add_titled(&sidebar_scroll(page), Some(name), title);
+    }
     let switcher = gtk::StackSwitcher::new();
     switcher.set_stack(Some(&stack));
-    switcher.set_halign(gtk::Align::Center);
-    let side = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    side.set_margin_top(14);
-    side.set_margin_bottom(12);
+    switcher.set_hexpand(true);
+    switcher.set_halign(gtk::Align::Fill);
+    let side = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    side.set_margin_top(12);
+    side.set_margin_bottom(10);
     side.set_margin_start(10);
     side.set_margin_end(10);
-    side.set_width_request(345);
+    side.set_width_request(370);
     side.append(&switcher);
     side.append(&stack);
     side.append(&description);
@@ -705,12 +962,40 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
             }
         })
     };
+    let price_auto_active = Rc::new(Cell::new(false));
     let sync_controls = {
+        let document = document.clone();
         let style = style.clone();
         let updating = updating.clone();
         let page_color = page_color.clone();
         let card_color = card_color.clone();
+        let header_title_color = header_title_color.clone();
+        let header_title_size = header_title_size.clone();
+        let detail_controls = detail_controls.clone();
+        let price_template_row = price_template_row.clone();
+        let price_template_preview = price_template_preview.clone();
+        let card_description_row = card_description_row.clone();
+        let card_description_preview = card_description_preview.clone();
+        let header_description_color = header_description_color.clone();
+        let header_description_size = header_description_size.clone();
+        let card_title_color = card_title_color.clone();
+        let card_title_size = card_title_size.clone();
+        let card_detail_size = card_detail_size.clone();
         let mode = mode.clone();
+        let unit = unit.clone();
+        let price_row = price_row.clone();
+        let price_summary = price_summary.clone();
+        let price_auto_active = price_auto_active.clone();
+        let auto_price_row = auto_price_row.clone();
+        let round_price_row = round_price_row.clone();
+        let average_price_row = average_price_row.clone();
+        let dimensions_switch = dimensions_switch.clone();
+        let colors_switch = colors_switch.clone();
+        let stitches_switch = stitches_switch.clone();
+        let time_switch = time_switch.clone();
+        let extension_switch = extension_switch.clone();
+        let value_switch = value_switch.clone();
+        let round_size_row = round_size_row.clone();
         let page_image_row = page_image_row.clone();
         let page_image_remove = page_image_remove.clone();
         let card_image_row = card_image_row.clone();
@@ -718,12 +1003,116 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         Rc::new(move || {
             updating.set(true);
             let current = style.borrow().clone();
+            let options = document.options();
+            let fields = options.fields;
             page_color.set_rgba(&hex_to_rgba(current.page_background));
             card_color.set_rgba(&hex_to_rgba(current.card_background));
+            header_title_color.set_rgba(&hex_to_rgba(current.header_title_color));
+            header_title_size.set_value(current.header_title_size);
+            header_description_color.set_rgba(&hex_to_rgba(current.header_description_color));
+            header_description_size.set_value(current.header_description_size);
+            card_title_color.set_rgba(&hex_to_rgba(current.card_title_color));
+            card_title_size.set_value(current.card_title_size);
+            card_detail_size.set_value(current.card_detail_size);
+            let templates = document.templates();
+            for controls in detail_controls.iter() {
+                controls
+                    .color
+                    .set_rgba(&hex_to_rgba(current.detail_color(controls.kind)));
+                controls.size.set_value(current.detail_size(controls.kind));
+                let template = templates.get(controls.template_field);
+                if controls.template.text().as_str() != template {
+                    controls.template.set_text(template);
+                }
+                let preview = document.preview_template(template);
+                controls.preview.set_text(&format!(
+                    "Prévia: {}",
+                    if preview.is_empty() { "—" } else { &preview }
+                ));
+            }
+            let price_template = templates.get(TemplateField::Price);
+            if price_template_row.text().as_str() != price_template {
+                price_template_row.set_text(price_template);
+            }
+            let price_preview = document.preview_template(price_template);
+            price_template_preview.set_text(&format!(
+                "Prévia: {}",
+                if price_preview.is_empty() {
+                    "—"
+                } else {
+                    &price_preview
+                }
+            ));
+            let card_description = templates.get(TemplateField::CardDescription);
+            if card_description_row.text().as_str() != card_description {
+                card_description_row.set_text(card_description);
+            }
+            let description_preview = document.preview_template(card_description);
+            card_description_preview.set_text(&format!(
+                "Prévia: {}",
+                if description_preview.is_empty() {
+                    "—"
+                } else {
+                    &description_preview
+                }
+            ));
             mode.set_selected(match current.mode {
                 CatalogMode::Client => 0,
                 CatalogMode::Internal => 1,
             });
+            unit.set_selected(match options.unit {
+                MeasureUnit::Millimeters => 0,
+                MeasureUnit::Centimeters => 1,
+            });
+            auto_price_row.set_active(options.auto_price_per_thousand);
+            let was_auto = price_auto_active.replace(options.auto_price_per_thousand);
+            if options.auto_price_per_thousand {
+                let computed = document
+                    .effective_price_per_thousand()
+                    .map(format_price_input)
+                    .unwrap_or_default();
+                if price_row.text().as_str() != computed {
+                    price_row.set_text(&computed);
+                }
+                price_row.remove_css_class("error");
+                price_row.set_editable(false);
+            } else {
+                price_row.set_editable(true);
+                if was_auto {
+                    let manual = document
+                        .price_per_thousand()
+                        .map(format_price_input)
+                        .unwrap_or_default();
+                    price_row.set_text(&manual);
+                }
+            }
+            let summary = if options.auto_price_per_thousand {
+                match document.effective_price_per_thousand() {
+                    Some(rate) => format!(
+                        "Milheiro calculado: R$ {} por mil pontos.",
+                        format_price_input(rate)
+                    ),
+                    None => "Informe preço mínimo e máximo e tenha matrizes ativas com pontos diferentes para calcular o milheiro.".into(),
+                }
+            } else {
+                match document.price_per_thousand() {
+                    Some(rate) => format!(
+                        "Milheiro manual: R$ {} por mil pontos.",
+                        format_price_input(rate)
+                    ),
+                    None => "Informe o valor por mil pontos ou ative o cálculo automático.".into(),
+                }
+            };
+            price_summary.set_text(&summary);
+            round_price_row.set_active(options.round_price);
+            average_price_row.set_active(options.show_average_price);
+            dimensions_switch.set_active(fields.dimensions);
+            colors_switch.set_active(fields.colors);
+            stitches_switch.set_active(fields.stitches);
+            time_switch.set_active(fields.estimated_time);
+            extension_switch.set_active(fields.extension);
+            value_switch.set_active(fields.value);
+            round_size_row.set_active(options.round_size);
             page_image_row.set_subtitle(if current.page_image.is_some() {
                 "Imagem selecionada · PNG, JPG ou SVG"
             } else {
@@ -741,17 +1130,31 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
     };
 
     {
-        let (document, sync) = (document.clone(), sync.clone());
+        let (document, sync_controls, sync, refresh_base) = (
+            document.clone(),
+            sync_controls.clone(),
+            sync.clone(),
+            refresh_base.clone(),
+        );
         include_all.connect_clicked(move |_| {
             document.set_all_included(true);
+            sync_controls();
             sync();
+            refresh_base();
         });
     }
     {
-        let (document, sync) = (document.clone(), sync.clone());
+        let (document, sync_controls, sync, refresh_base) = (
+            document.clone(),
+            sync_controls.clone(),
+            sync.clone(),
+            refresh_base.clone(),
+        );
         exclude_all.connect_clicked(move |_| {
             document.set_all_included(false);
+            sync_controls();
             sync();
+            refresh_base();
         });
     }
     {
@@ -830,14 +1233,26 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
     {
         let gesture = gtk::GestureClick::new();
         gesture.set_button(3);
-        let (document, selected_layout, area_weak, index, anchor, selected_items, sync) = (
+        let (
+            document,
+            selected_layout,
+            area_weak,
+            index,
+            anchor,
+            selected_items,
+            sync_controls,
+            sync,
+            refresh_base,
+        ) = (
             document.clone(),
             selected_layout.clone(),
             overlay_area.downgrade(),
             index.downgrade(),
             anchor.clone(),
             selected_items.clone(),
+            sync_controls.clone(),
             sync.clone(),
+            refresh_base.clone(),
         );
         gesture.connect_pressed(move |_, _, x, y| {
             let (Some(layout), Some(area), Some(index)) =
@@ -885,7 +1300,12 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
                 "Incluir no catálogo".into()
             };
             let targets_include = targets.clone();
-            let (include_doc, include_sync) = (document.clone(), sync.clone());
+            let (include_doc, include_controls, include_sync, include_refresh) = (
+                document.clone(),
+                sync_controls.clone(),
+                sync.clone(),
+                refresh_base.clone(),
+            );
             super::file_actions::menu_item(
                 &menu,
                 &pop,
@@ -895,7 +1315,9 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
                     for &index in &targets_include {
                         include_doc.set_included(index, true);
                     }
+                    include_controls();
                     include_sync();
+                    include_refresh();
                 },
             );
             let exclude_label = if targets.len() > 1 {
@@ -904,7 +1326,12 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
                 "Excluir do catálogo".into()
             };
             let targets_exclude = targets.clone();
-            let (exclude_doc, exclude_sync) = (document.clone(), sync.clone());
+            let (exclude_doc, exclude_controls, exclude_sync, exclude_refresh) = (
+                document.clone(),
+                sync_controls.clone(),
+                sync.clone(),
+                refresh_base.clone(),
+            );
             super::file_actions::menu_item(
                 &menu,
                 &pop,
@@ -914,7 +1341,9 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
                     for &index in &targets_exclude {
                         exclude_doc.set_included(index, false);
                     }
+                    exclude_controls();
                     exclude_sync();
+                    exclude_refresh();
                 },
             );
             super::file_actions::menu_separator(&menu);
@@ -999,21 +1428,337 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         window.add_controller(keys);
     }
     {
-        let (document, sync, refresh_base) = (document.clone(), sync.clone(), refresh_base.clone());
-        price_row.connect_changed(move |row| match parse_price(row.text().as_str()) {
-            Ok(price) => {
-                row.remove_css_class("error");
-                document.set_price_per_thousand(price);
+        let (document, updating, sync_controls, sync, refresh_base) = (
+            document.clone(),
+            updating.clone(),
+            sync_controls.clone(),
+            sync.clone(),
+            refresh_base.clone(),
+        );
+        price_row.connect_changed(move |row| {
+            if updating.get() {
+                return;
+            }
+            match parse_price(row.text().as_str()) {
+                Ok(price) => {
+                    row.remove_css_class("error");
+                    document.set_price_per_thousand(price);
+                    sync_controls();
+                    sync();
+                    refresh_base();
+                }
+                Err(()) => row.add_css_class("error"),
+            }
+        });
+    }
+    {
+        let (document, sync_controls, sync, refresh_base) = (
+            document.clone(),
+            sync_controls.clone(),
+            sync.clone(),
+            refresh_base.clone(),
+        );
+        let min_row = min_price_row.clone();
+        let max_row = max_price_row.clone();
+        let apply_bounds = Rc::new(move || {
+            let min = parse_price(min_row.text().as_str());
+            let max = parse_price(max_row.text().as_str());
+            let range_valid = match (&min, &max) {
+                (Ok(Some(min)), Ok(Some(max))) => min <= max,
+                _ => true,
+            };
+            if min.is_ok() && range_valid {
+                min_row.remove_css_class("error");
+            } else {
+                min_row.add_css_class("error");
+            }
+            if max.is_ok() && range_valid {
+                max_row.remove_css_class("error");
+            } else {
+                max_row.add_css_class("error");
+            }
+            if let (Ok(min), Ok(max)) = (min, max)
+                && range_valid
+            {
+                document.set_price_range(min, max);
+                sync_controls();
                 sync();
                 refresh_base();
             }
-            Err(()) => row.add_css_class("error"),
         });
+        let apply_min = apply_bounds.clone();
+        min_price_row.connect_changed(move |_| apply_min());
+        max_price_row.connect_changed(move |_| apply_bounds());
     }
     {
         let (document, sync, refresh_base) = (document.clone(), sync.clone(), refresh_base.clone());
         title_row.connect_changed(move |row| {
             document.set_title(row.text().as_str());
+            sync();
+            refresh_base();
+        });
+    }
+    {
+        let (document, sync, refresh_base) = (document.clone(), sync.clone(), refresh_base.clone());
+        description_row.connect_changed(move |row| {
+            document.set_description(row.text().as_str());
+            sync();
+            refresh_base();
+        });
+    }
+    for (button, apply) in [
+        (
+            &header_title_color,
+            (|style: &mut Style, color| style.header_title_color = color) as fn(&mut Style, u32),
+        ),
+        (&header_description_color, |style: &mut Style, color| {
+            style.header_description_color = color
+        }),
+        (&card_title_color, |style: &mut Style, color| {
+            style.card_title_color = color
+        }),
+    ] {
+        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
+        button.connect_rgba_notify(move |button| {
+            if updating.get() {
+                return;
+            }
+            apply(&mut style.borrow_mut(), color_to_hex(&button.rgba()));
+            apply_style();
+        });
+    }
+    for (spin, apply) in [
+        (
+            &header_title_size,
+            (|style: &mut Style, size| style.header_title_size = size) as fn(&mut Style, f64),
+        ),
+        (&header_description_size, |style: &mut Style, size| {
+            style.header_description_size = size
+        }),
+        (&card_title_size, |style: &mut Style, size| {
+            style.card_title_size = size
+        }),
+        (&card_detail_size, |style: &mut Style, size| {
+            style.card_detail_size = size
+        }),
+    ] {
+        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
+        spin.connect_value_changed(move |spin| {
+            if updating.get() {
+                return;
+            }
+            apply(&mut style.borrow_mut(), spin.value());
+            apply_style();
+        });
+    }
+    for controls in detail_controls.iter() {
+        {
+            let (style, updating, apply_style) =
+                (style.clone(), updating.clone(), apply_style.clone());
+            let kind = controls.kind;
+            controls.color.connect_rgba_notify(move |button| {
+                if updating.get() {
+                    return;
+                }
+                style
+                    .borrow_mut()
+                    .set_detail_color(kind, color_to_hex(&button.rgba()));
+                apply_style();
+            });
+        }
+        {
+            let (style, updating, apply_style) =
+                (style.clone(), updating.clone(), apply_style.clone());
+            let kind = controls.kind;
+            controls.size.connect_value_changed(move |spin| {
+                if updating.get() {
+                    return;
+                }
+                style.borrow_mut().set_detail_size(kind, spin.value());
+                apply_style();
+            });
+        }
+        {
+            let (document, updating, sync_controls, sync, refresh_base) = (
+                document.clone(),
+                updating.clone(),
+                sync_controls.clone(),
+                sync.clone(),
+                refresh_base.clone(),
+            );
+            let field = controls.template_field;
+            let preview = controls.preview.clone();
+            controls.template.connect_changed(move |entry| {
+                if updating.get() {
+                    return;
+                }
+                let template = entry.text().to_string();
+                document.set_template(field, &template);
+                let rendered = document.preview_template(&template);
+                preview.set_text(&format!(
+                    "Prévia: {}",
+                    if rendered.is_empty() {
+                        "—"
+                    } else {
+                        &rendered
+                    }
+                ));
+                sync_controls();
+                sync();
+                refresh_base();
+            });
+        }
+    }
+    {
+        let (document, updating, sync_controls, sync, refresh_base) = (
+            document.clone(),
+            updating.clone(),
+            sync_controls.clone(),
+            sync.clone(),
+            refresh_base.clone(),
+        );
+        let preview = price_template_preview.clone();
+        price_template_row.connect_changed(move |row| {
+            if updating.get() {
+                return;
+            }
+            let template = row.text().to_string();
+            document.set_template(TemplateField::Price, &template);
+            let rendered = document.preview_template(&template);
+            preview.set_text(&format!(
+                "Prévia: {}",
+                if rendered.is_empty() {
+                    "—"
+                } else {
+                    &rendered
+                }
+            ));
+            sync_controls();
+            sync();
+            refresh_base();
+        });
+    }
+    {
+        let (document, updating, sync_controls, sync, refresh_base) = (
+            document.clone(),
+            updating.clone(),
+            sync_controls.clone(),
+            sync.clone(),
+            refresh_base.clone(),
+        );
+        let preview = card_description_preview.clone();
+        card_description_row.connect_changed(move |row| {
+            if updating.get() {
+                return;
+            }
+            let template = row.text().to_string();
+            document.set_template(TemplateField::CardDescription, &template);
+            let rendered = document.preview_template(&template);
+            preview.set_text(&format!(
+                "Prévia: {}",
+                if rendered.is_empty() {
+                    "—"
+                } else {
+                    &rendered
+                }
+            ));
+            sync_controls();
+            sync();
+            refresh_base();
+        });
+    }
+    bind_switch(
+        &auto_price_row,
+        updating.clone(),
+        {
+            let document = document.clone();
+            move |active| document.set_auto_price_per_thousand(active)
+        },
+        sync_controls.clone(),
+        sync.clone(),
+        refresh_base.clone(),
+    );
+    bind_switch(
+        &round_price_row,
+        updating.clone(),
+        {
+            let document = document.clone();
+            move |active| document.set_round_price(active)
+        },
+        sync_controls.clone(),
+        sync.clone(),
+        refresh_base.clone(),
+    );
+    bind_switch(
+        &average_price_row,
+        updating.clone(),
+        {
+            let document = document.clone();
+            move |active| document.set_show_average_price(active)
+        },
+        sync_controls.clone(),
+        sync.clone(),
+        refresh_base.clone(),
+    );
+    bind_switch(
+        &round_size_row,
+        updating.clone(),
+        {
+            let document = document.clone();
+            move |active| document.set_round_size(active)
+        },
+        sync_controls.clone(),
+        sync.clone(),
+        refresh_base.clone(),
+    );
+    for (row, apply) in [
+        (
+            &dimensions_switch,
+            (|fields: &mut CatalogFields, active| fields.dimensions = active)
+                as fn(&mut CatalogFields, bool),
+        ),
+        (&colors_switch, |fields: &mut CatalogFields, active| {
+            fields.colors = active
+        }),
+        (&stitches_switch, |fields: &mut CatalogFields, active| {
+            fields.stitches = active
+        }),
+        (&time_switch, |fields: &mut CatalogFields, active| {
+            fields.estimated_time = active
+        }),
+        (&extension_switch, |fields: &mut CatalogFields, active| {
+            fields.extension = active
+        }),
+        (&value_switch, |fields: &mut CatalogFields, active| {
+            fields.value = active
+        }),
+    ] {
+        bind_field_switch(
+            row,
+            updating.clone(),
+            document.clone(),
+            apply,
+            sync_controls.clone(),
+            sync.clone(),
+            refresh_base.clone(),
+        );
+    }
+    {
+        let (document, updating, sync, refresh_base) = (
+            document.clone(),
+            updating.clone(),
+            sync.clone(),
+            refresh_base.clone(),
+        );
+        unit.connect_selected_notify(move |dropdown| {
+            if updating.get() {
+                return;
+            }
+            document.set_unit(if dropdown.selected() == 1 {
+                MeasureUnit::Centimeters
+            } else {
+                MeasureUnit::Millimeters
+            });
             sync();
             refresh_base();
         });
@@ -1047,7 +1792,12 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         format.connect_selected_notify(move |_| describe());
     }
     {
-        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
+        let (style, updating, apply_style, sync_controls) = (
+            style.clone(),
+            updating.clone(),
+            apply_style.clone(),
+            sync_controls.clone(),
+        );
         mode.connect_selected_notify(move |dropdown| {
             if updating.get() {
                 return;
@@ -1057,6 +1807,7 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
                 _ => CatalogMode::Internal,
             };
             apply_style();
+            sync_controls();
         });
     }
     {
@@ -1206,6 +1957,56 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
     });
 }
 
+fn bind_switch<S, F, G>(
+    row: &adw::SwitchRow,
+    updating: Rc<Cell<bool>>,
+    apply: impl Fn(bool) + 'static,
+    sync_controls: Rc<S>,
+    sync: Rc<F>,
+    refresh_base: Rc<G>,
+) where
+    S: Fn() + 'static,
+    F: Fn() + 'static,
+    G: Fn() + 'static,
+{
+    row.connect_active_notify(move |row| {
+        if updating.get() {
+            return;
+        }
+        apply(row.is_active());
+        sync_controls();
+        sync();
+        refresh_base();
+    });
+}
+
+fn bind_field_switch<S, F, G>(
+    row: &adw::SwitchRow,
+    updating: Rc<Cell<bool>>,
+    document: Arc<Document>,
+    apply: fn(&mut CatalogFields, bool),
+    sync_controls: Rc<S>,
+    sync: Rc<F>,
+    refresh_base: Rc<G>,
+) where
+    S: Fn() + 'static,
+    F: Fn() + 'static,
+    G: Fn() + 'static,
+{
+    bind_switch(
+        row,
+        updating,
+        move |active| {
+            let mut fields = document.fields();
+            apply(&mut fields, active);
+            document.set_fields(fields);
+        },
+        sync_controls,
+        sync,
+        refresh_base,
+    );
+}
+
 fn hex_to_rgba(color: u32) -> gdk::RGBA {
     gdk::RGBA::new(
         f64::from((color >> 16) & 255) as f32 / 255.,
@@ -1221,12 +2022,147 @@ fn color_to_hex(color: &gdk::RGBA) -> u32 {
         | (color.blue() * 255.).round().clamp(0., 255.) as u32
 }
 
-fn color_row(title: &str, color: u32) -> (adw::ActionRow, gtk::ColorDialogButton) {
+#[derive(Clone)]
+struct DetailControls {
+    kind: DetailKind,
+    template_field: TemplateField,
+    button: gtk::MenuButton,
+    color: gtk::ColorDialogButton,
+    size: gtk::SpinButton,
+    template: gtk::Entry,
+    preview: gtk::Label,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn detail_controls(
+    kind: DetailKind,
+    template_field: TemplateField,
+    title: &str,
+    template_hint: &str,
+    color_value: u32,
+    size_value: f64,
+    max_size: f64,
+    template_value: &str,
+) -> DetailControls {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.append(&label(title, "heading"));
+
+    let color_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let color_label = label("Cor", "dim-label");
+    color_label.set_hexpand(true);
+    color_label.set_halign(gtk::Align::Start);
+    let color = color_button(&format!("Cor de {title}"), color_value);
+    color_line.append(&color_label);
+    color_line.append(&color);
+    content.append(&color_line);
+
+    let size_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let size_label = label("Tamanho", "dim-label");
+    size_label.set_hexpand(true);
+    size_label.set_halign(gtk::Align::Start);
+    let size = gtk::SpinButton::with_range(6., max_size, 0.5);
+    size.set_digits(1);
+    size.set_value(size_value);
+    size.set_valign(gtk::Align::Center);
+    size.update_property(&[gtk::accessible::Property::Label(&format!(
+        "Tamanho de {title}"
+    ))]);
+    size_line.append(&size_label);
+    size_line.append(&size);
+    content.append(&size_line);
+
+    let template_label = label("Modelo do texto", "dim-label");
+    template_label.set_halign(gtk::Align::Start);
+    content.append(&template_label);
+    let template = gtk::Entry::builder()
+        .text(template_value)
+        .placeholder_text(template_hint)
+        .hexpand(true)
+        .build();
+    template.update_property(&[gtk::accessible::Property::Label(&format!(
+        "Modelo de texto para {title}"
+    ))]);
+    content.append(&template);
+    let preview = label("", "dim-label");
+    preview.set_wrap(true);
+    preview.set_halign(gtk::Align::Start);
+    content.append(&preview);
+
+    let popover = gtk::Popover::new();
+    popover.set_child(Some(&content));
+    let button = gtk::MenuButton::new();
+    button.set_icon_name("emblem-system-symbolic");
+    button.add_css_class("flat");
+    button.set_valign(gtk::Align::Center);
+    button.set_tooltip_text(Some("Cor, tamanho e modelo do texto"));
+    button.update_property(&[gtk::accessible::Property::Label(&format!(
+        "Personalizar {title}"
+    ))]);
+    button.set_popover(Some(&popover));
+    DetailControls {
+        kind,
+        template_field,
+        button,
+        color,
+        size,
+        template,
+        preview,
+    }
+}
+
+fn sidebar_page() -> gtk::Box {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    page.set_margin_top(10);
+    page.set_margin_bottom(14);
+    page.set_margin_start(6);
+    page.set_margin_end(6);
+    page
+}
+
+fn sidebar_scroll(page: &gtk::Box) -> gtk::ScrolledWindow {
+    let scroll = gtk::ScrolledWindow::new();
+    scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroll.set_child(Some(page));
+    scroll
+}
+
+fn spin_row(
+    title: &str,
+    min: f64,
+    max: f64,
+    step: f64,
+    value: f64,
+) -> (adw::ActionRow, gtk::SpinButton) {
+    let spin = gtk::SpinButton::with_range(min, max, step);
+    spin.set_digits(1);
+    spin.set_value(value);
+    spin.set_valign(gtk::Align::Center);
+    spin.update_property(&[gtk::accessible::Property::Label(title)]);
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .activatable_widget(&spin)
+        .build();
+    row.add_suffix(&spin);
+    (row, spin)
+}
+
+fn color_button(title: &str, color: u32) -> gtk::ColorDialogButton {
     let dialog = gtk::ColorDialog::new();
     dialog.set_with_alpha(false);
     let button = gtk::ColorDialogButton::new(Some(dialog));
     button.set_rgba(&hex_to_rgba(color));
     button.set_valign(gtk::Align::Center);
+    button.set_tooltip_text(Some(title));
+    button.update_property(&[gtk::accessible::Property::Label(title)]);
+    button
+}
+
+fn color_row(title: &str, color: u32) -> (adw::ActionRow, gtk::ColorDialogButton) {
+    let button = color_button(title, color);
     let row = adw::ActionRow::builder()
         .title(title)
         .activatable_widget(&button)
@@ -1327,6 +2263,10 @@ fn load_image_asset(path: &Path) -> Result<ImageAsset, String> {
         height,
         rgba: Arc::new(rgba),
     })
+}
+
+fn format_price_input(value: f64) -> String {
+    format!("{value:.2}").replace('.', ",")
 }
 
 fn parse_price(text: &str) -> Result<Option<f64>, ()> {

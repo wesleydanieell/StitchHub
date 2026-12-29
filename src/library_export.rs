@@ -16,7 +16,7 @@ const WIDTH: i32 = 595;
 const HEIGHT: i32 = 842;
 const RESOLUTION: i32 = 2;
 const PAGE_MARGIN: f64 = 32.;
-const CONTENT_TOP: f64 = 78.;
+const CONTENT_TOP: f64 = 80.;
 const CONTENT_BOTTOM: f64 = 806.;
 const GRID_GAP: f64 = 12.;
 const LIST_ROW_HEIGHT: f64 = 70.;
@@ -61,6 +61,166 @@ pub(crate) enum CardSize {
 pub(crate) enum CatalogMode {
     Client,
     Internal,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TemplateField {
+    Price,
+    Dimensions,
+    Colors,
+    Stitches,
+    Time,
+    Extension,
+    CardDescription,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct LabelTemplates {
+    pub price: String,
+    pub dimensions: String,
+    pub colors: String,
+    pub stitches: String,
+    pub time: String,
+    pub extension: String,
+    pub card_description: String,
+}
+
+impl Default for LabelTemplates {
+    fn default() -> Self {
+        Self {
+            price: "Valor: {price}".into(),
+            dimensions: "{dimensions}".into(),
+            colors: "{colors} cores".into(),
+            stitches: "{stitches} pontos".into(),
+            time: "Tempo est.: ~{time}".into(),
+            extension: ".{extension}".into(),
+            card_description: String::new(),
+        }
+    }
+}
+
+impl LabelTemplates {
+    pub(crate) fn get(&self, field: TemplateField) -> &str {
+        match field {
+            TemplateField::Price => &self.price,
+            TemplateField::Dimensions => &self.dimensions,
+            TemplateField::Colors => &self.colors,
+            TemplateField::Stitches => &self.stitches,
+            TemplateField::Time => &self.time,
+            TemplateField::Extension => &self.extension,
+            TemplateField::CardDescription => &self.card_description,
+        }
+    }
+
+    pub(crate) fn set(&mut self, field: TemplateField, value: &str) {
+        match field {
+            TemplateField::Price => self.price = value.to_owned(),
+            TemplateField::Dimensions => self.dimensions = value.to_owned(),
+            TemplateField::Colors => self.colors = value.to_owned(),
+            TemplateField::Stitches => self.stitches = value.to_owned(),
+            TemplateField::Time => self.time = value.to_owned(),
+            TemplateField::Extension => self.extension = value.to_owned(),
+            TemplateField::CardDescription => self.card_description = value.to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MeasureUnit {
+    Millimeters,
+    Centimeters,
+}
+
+impl MeasureUnit {
+    fn divisor(self) -> f64 {
+        match self {
+            Self::Millimeters => 10.,
+            Self::Centimeters => 100.,
+        }
+    }
+
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Millimeters => "mm",
+            Self::Centimeters => "cm",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct CatalogFields {
+    pub dimensions: bool,
+    pub colors: bool,
+    pub stitches: bool,
+    pub estimated_time: bool,
+    pub extension: bool,
+    pub value: bool,
+}
+
+impl CatalogFields {
+    pub(crate) fn defaults_for(mode: CatalogMode) -> Self {
+        match mode {
+            CatalogMode::Client => Self {
+                dimensions: true,
+                colors: true,
+                stitches: false,
+                estimated_time: false,
+                extension: false,
+                value: true,
+            },
+            CatalogMode::Internal => Self {
+                dimensions: true,
+                colors: true,
+                stitches: true,
+                estimated_time: true,
+                extension: false,
+                value: true,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct CatalogOptions {
+    pub fields: CatalogFields,
+    pub unit: MeasureUnit,
+    pub round_size: bool,
+    pub round_price: bool,
+    pub show_average_price: bool,
+    pub auto_price_per_thousand: bool,
+    pub min_price: Option<f64>,
+    pub max_price: Option<f64>,
+}
+
+impl Default for CatalogOptions {
+    fn default() -> Self {
+        Self {
+            fields: CatalogFields::defaults_for(CatalogMode::Client),
+            unit: MeasureUnit::Millimeters,
+            round_size: false,
+            round_price: false,
+            show_average_price: false,
+            auto_price_per_thousand: false,
+            min_price: None,
+            max_price: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DetailKind {
+    Dimensions,
+    Colors,
+    Stitches,
+    Time,
+    Value,
+    Extension,
+    Auxiliary,
+}
+
+struct DetailLine {
+    kind: DetailKind,
+    text: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -161,10 +321,62 @@ pub(crate) struct Style {
     pub accent_color: u32,
     pub title_font: String,
     pub body_font: String,
+    pub header_title_size: f64,
+    pub header_title_color: u32,
+    pub header_description_size: f64,
+    pub header_description_color: u32,
+    pub card_title_size: f64,
+    pub card_title_color: u32,
+    pub card_detail_size: f64,
+    pub card_detail_color: u32,
+    pub detail_dimensions_color: u32,
+    pub detail_colors_color: u32,
+    pub detail_stitches_color: u32,
+    pub detail_time_color: u32,
+    pub detail_value_color: u32,
+    pub detail_extension_color: u32,
+    pub detail_dimensions_size: f64,
+    pub detail_colors_size: f64,
+    pub detail_stitches_size: f64,
+    pub detail_time_size: f64,
+    pub detail_value_size: f64,
+    pub detail_extension_size: f64,
     pub elements: Vec<DecorElement>,
 }
 
 impl Style {
+    pub(crate) fn detail_color(&self, kind: DetailKind) -> u32 {
+        detail_color(self, kind)
+    }
+
+    pub(crate) fn set_detail_color(&mut self, kind: DetailKind, color: u32) {
+        match kind {
+            DetailKind::Dimensions => self.detail_dimensions_color = color,
+            DetailKind::Colors => self.detail_colors_color = color,
+            DetailKind::Stitches => self.detail_stitches_color = color,
+            DetailKind::Time => self.detail_time_color = color,
+            DetailKind::Value => self.detail_value_color = color,
+            DetailKind::Extension => self.detail_extension_color = color,
+            DetailKind::Auxiliary => self.card_detail_color = color,
+        }
+    }
+
+    pub(crate) fn detail_size(&self, kind: DetailKind) -> f64 {
+        detail_size(self, kind)
+    }
+
+    pub(crate) fn set_detail_size(&mut self, kind: DetailKind, size: f64) {
+        match kind {
+            DetailKind::Dimensions => self.detail_dimensions_size = size,
+            DetailKind::Colors => self.detail_colors_size = size,
+            DetailKind::Stitches => self.detail_stitches_size = size,
+            DetailKind::Time => self.detail_time_size = size,
+            DetailKind::Value => self.detail_value_size = size,
+            DetailKind::Extension => self.detail_extension_size = size,
+            DetailKind::Auxiliary => self.card_detail_size = size,
+        }
+    }
+
     pub(crate) fn same_base(&self, other: &Self) -> bool {
         self.mode == other.mode
             && self.page_background == other.page_background
@@ -179,6 +391,26 @@ impl Style {
             && self.accent_color == other.accent_color
             && self.title_font == other.title_font
             && self.body_font == other.body_font
+            && self.header_title_size == other.header_title_size
+            && self.header_title_color == other.header_title_color
+            && self.header_description_size == other.header_description_size
+            && self.header_description_color == other.header_description_color
+            && self.card_title_size == other.card_title_size
+            && self.card_title_color == other.card_title_color
+            && self.card_detail_size == other.card_detail_size
+            && self.card_detail_color == other.card_detail_color
+            && self.detail_dimensions_color == other.detail_dimensions_color
+            && self.detail_colors_color == other.detail_colors_color
+            && self.detail_stitches_color == other.detail_stitches_color
+            && self.detail_time_color == other.detail_time_color
+            && self.detail_value_color == other.detail_value_color
+            && self.detail_extension_color == other.detail_extension_color
+            && self.detail_dimensions_size == other.detail_dimensions_size
+            && self.detail_colors_size == other.detail_colors_size
+            && self.detail_stitches_size == other.detail_stitches_size
+            && self.detail_time_size == other.detail_time_size
+            && self.detail_value_size == other.detail_value_size
+            && self.detail_extension_size == other.detail_extension_size
     }
 }
 
@@ -197,6 +429,26 @@ impl Default for Style {
             accent_color: 0x3584e4,
             title_font: "Sans".into(),
             body_font: "Sans".into(),
+            header_title_size: 20.,
+            header_title_color: 0x1f252b,
+            header_description_size: 10.,
+            header_description_color: 0x5e6670,
+            card_title_size: 11.,
+            card_title_color: 0x1f252b,
+            card_detail_size: 9.,
+            card_detail_color: 0x5e6670,
+            detail_dimensions_color: 0x5e6670,
+            detail_colors_color: 0x5e6670,
+            detail_stitches_color: 0x5e6670,
+            detail_time_color: 0x5e6670,
+            detail_value_color: 0x5e6670,
+            detail_extension_color: 0x1f252b,
+            detail_dimensions_size: 9.,
+            detail_colors_size: 9.,
+            detail_stitches_size: 9.,
+            detail_time_size: 9.,
+            detail_value_size: 9.,
+            detail_extension_size: 11.,
             elements: Vec::new(),
         }
     }
@@ -1211,6 +1463,16 @@ impl Preset {
             }
         }
         style.elements = elements;
+        style.header_title_color = style.text_color;
+        style.header_description_color = style.muted_color;
+        style.card_title_color = style.text_color;
+        style.card_detail_color = style.muted_color;
+        style.detail_dimensions_color = style.muted_color;
+        style.detail_colors_color = style.muted_color;
+        style.detail_stitches_color = style.muted_color;
+        style.detail_time_color = style.muted_color;
+        style.detail_value_color = style.muted_color;
+        style.detail_extension_color = style.text_color;
         style
     }
 }
@@ -1254,12 +1516,28 @@ impl Item {
             .into_owned()
     }
 
+    fn stem(&self) -> String {
+        self.path
+            .file_stem()
+            .unwrap_or(self.path.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    }
+
     fn extension(&self) -> String {
         self.path
             .extension()
             .and_then(|ext| ext.to_str())
             .unwrap_or("")
             .to_uppercase()
+    }
+
+    fn extension_raw(&self) -> String {
+        self.path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_owned()
     }
 
     fn load_design(&self) -> Option<&Design> {
@@ -1282,9 +1560,12 @@ struct PreviewKey {
 
 pub(crate) struct Document {
     title: Mutex<String>,
+    description: Mutex<String>,
     items: Vec<Item>,
     included: Mutex<Vec<bool>>,
     price_per_thousand: Mutex<Option<f64>>,
+    options: Mutex<CatalogOptions>,
+    templates: Mutex<LabelTemplates>,
     style: Mutex<Style>,
     generation: Mutex<u64>,
     preview_cache: Mutex<HashMap<PreviewKey, Arc<Vec<u8>>>>,
@@ -1308,9 +1589,12 @@ impl Document {
             } else {
                 title
             }),
+            description: Mutex::new(String::new()),
             items,
             included: Mutex::new(included),
             price_per_thousand: Mutex::new(None),
+            options: Mutex::new(CatalogOptions::default()),
+            templates: Mutex::new(LabelTemplates::default()),
             style: Mutex::new(Style::default()),
             generation: Mutex::new(0),
             preview_cache: Mutex::new(HashMap::new()),
@@ -1325,17 +1609,126 @@ impl Document {
     }
 
     pub(crate) fn set_style(&self, style: Style) -> bool {
+        let mut mode_change = None;
         let changed = if let Ok(mut current) = self.style.lock() {
             let changed = !current.same_base(&style);
+            if current.mode != style.mode {
+                mode_change = Some((current.mode, style.mode));
+            }
             *current = style;
             changed
         } else {
             true
         };
+        if let Some((old_mode, new_mode)) = mode_change
+            && let Ok(mut options) = self.options.lock()
+            && options.fields == CatalogFields::defaults_for(old_mode)
+        {
+            options.fields = CatalogFields::defaults_for(new_mode);
+        }
         if changed {
             self.invalidate_preview();
         }
         changed
+    }
+
+    pub(crate) fn options(&self) -> CatalogOptions {
+        self.options
+            .lock()
+            .map(|options| *options)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn fields(&self) -> CatalogFields {
+        self.options().fields
+    }
+
+    pub(crate) fn templates(&self) -> LabelTemplates {
+        self.templates
+            .lock()
+            .map(|templates| templates.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_template(&self, field: TemplateField, template: &str) {
+        let changed = if let Ok(mut current) = self.templates.lock() {
+            let mut next = current.clone();
+            next.set(field, template);
+            let changed = next != *current;
+            *current = next;
+            changed
+        } else {
+            false
+        };
+        if changed {
+            self.invalidate_preview();
+        }
+    }
+
+    pub(crate) fn preview_template(&self, template: &str) -> String {
+        let index = self.included_indices().into_iter().next().unwrap_or(0);
+        self.items
+            .get(index)
+            .map(|item| self.render_template(template, item))
+            .unwrap_or_default()
+    }
+
+    fn update_options(&self, update: impl FnOnce(&mut CatalogOptions)) {
+        let changed = if let Ok(mut options) = self.options.lock() {
+            let mut next = *options;
+            update(&mut next);
+            next.min_price = next
+                .min_price
+                .filter(|value| value.is_finite() && *value >= 0.);
+            next.max_price = next
+                .max_price
+                .filter(|value| value.is_finite() && *value >= 0.);
+            if let (Some(min), Some(max)) = (next.min_price, next.max_price)
+                && min > max
+            {
+                next.min_price = Some(max);
+                next.max_price = Some(min);
+            }
+            let changed = next != *options;
+            *options = next;
+            changed
+        } else {
+            false
+        };
+        if changed {
+            self.invalidate_preview();
+        }
+    }
+
+    pub(crate) fn set_fields(&self, fields: CatalogFields) {
+        self.update_options(|options| options.fields = fields);
+    }
+
+    pub(crate) fn set_unit(&self, unit: MeasureUnit) {
+        self.update_options(|options| options.unit = unit);
+    }
+
+    pub(crate) fn set_round_size(&self, round_size: bool) {
+        self.update_options(|options| options.round_size = round_size);
+    }
+
+    pub(crate) fn set_round_price(&self, round_price: bool) {
+        self.update_options(|options| options.round_price = round_price);
+    }
+
+    pub(crate) fn set_auto_price_per_thousand(&self, automatic: bool) {
+        self.update_options(|options| options.auto_price_per_thousand = automatic);
+    }
+
+    pub(crate) fn set_show_average_price(&self, show: bool) {
+        self.update_options(|options| options.show_average_price = show);
+    }
+
+    pub(crate) fn set_price_range(&self, min: Option<f64>, max: Option<f64>) {
+        self.update_options(|options| {
+            options.min_price = min;
+            options.max_price = max;
+        });
     }
 
     fn invalidate_preview(&self) {
@@ -1374,7 +1767,7 @@ impl Document {
             .zip(included)
             .map(|(item, included)| Summary {
                 title: item.title(),
-                detail: summary_detail(item),
+                detail: self.summary_detail(item),
                 included,
                 value: self.item_value_label(item),
             })
@@ -1385,7 +1778,7 @@ impl Document {
         let item = self.items.get(index)?;
         Some(Summary {
             title: item.title(),
-            detail: summary_detail(item),
+            detail: self.summary_detail(item),
             included: self.is_included(index),
             value: self.item_value_label(item),
         })
@@ -1402,13 +1795,225 @@ impl Document {
         *self.price_per_thousand.lock().ok()?
     }
 
+    fn included_stitch_range(&self) -> Option<(usize, usize)> {
+        let included = self.included_indices();
+        let mut range: Option<(usize, usize)> = None;
+        for index in included {
+            let stitches = self.items[index].stitches;
+            range = Some(match range {
+                Some((min, max)) => (min.min(stitches), max.max(stitches)),
+                None => (stitches, stitches),
+            });
+        }
+        range
+    }
+
+    pub(crate) fn auto_price_per_thousand(&self) -> Option<f64> {
+        let options = self.options();
+        if !options.auto_price_per_thousand {
+            return None;
+        }
+        let (min_stitches, max_stitches) = self.included_stitch_range()?;
+        let min_price = options.min_price?;
+        let max_price = options.max_price?;
+        debug_assert!(max_stitches >= min_stitches);
+        let spread = (max_stitches - min_stitches) as f64;
+        (spread > 0.).then_some((max_price - min_price) / (spread / 1000.))
+    }
+
+    pub(crate) fn effective_price_per_thousand(&self) -> Option<f64> {
+        if self.options().auto_price_per_thousand {
+            self.auto_price_per_thousand()
+        } else {
+            self.price_per_thousand()
+        }
+    }
+
     fn item_value(&self, item: &Item) -> Option<f64> {
-        let price = self.price_per_thousand()?;
-        Some(item.stitches as f64 / 1000.0 * price)
+        let options = self.options();
+        let raw = if options.auto_price_per_thousand {
+            let (min_stitches, max_stitches) = self.included_stitch_range()?;
+            let min_price = options.min_price?;
+            let max_price = options.max_price?;
+            if max_stitches > min_stitches {
+                let span = (max_stitches - min_stitches) as f64;
+                let position = item.stitches as f64 - min_stitches as f64;
+                min_price + (max_price - min_price) * (position / span)
+            } else {
+                min_price
+            }
+        } else {
+            let price = self.price_per_thousand()?;
+            item.stitches as f64 / 1000.0 * price
+        };
+        let mut value = raw;
+        let (min, max) = match (options.min_price, options.max_price) {
+            (Some(min), Some(max)) if min > max => (Some(max), Some(min)),
+            (min, max) => (min, max),
+        };
+        if let Some(max) = max {
+            value = value.min(max);
+        }
+        if let Some(min) = min {
+            value = value.max(min);
+        }
+        if options.round_price {
+            value = value.round();
+        }
+        if let Some(max) = max {
+            value = value.min(max);
+        }
+        if let Some(min) = min {
+            value = value.max(min);
+        }
+        Some(value)
     }
 
     fn item_value_label(&self, item: &Item) -> Option<String> {
         self.item_value(item).map(format_brl)
+    }
+
+    pub(crate) fn average_price(&self) -> Option<f64> {
+        let included = self.included_indices();
+        let mut sum = 0.;
+        let mut count = 0usize;
+        for index in included {
+            if let Some(value) = self.item_value(&self.items[index]) {
+                sum += value;
+                count += 1;
+            }
+        }
+        (count > 0).then_some(sum / count as f64)
+    }
+
+    fn format_dimensions(&self, item: &Item) -> String {
+        format_dimensions(item.width, item.height, self.options())
+    }
+
+    #[cfg(test)]
+    #[cfg(test)]
+    fn display_title(&self, item: &Item) -> String {
+        if self.options().fields.extension {
+            format!("{}{}", item.stem(), self.extension_suffix(item))
+        } else {
+            item.stem()
+        }
+    }
+
+    fn extension_suffix(&self, item: &Item) -> String {
+        if !self.options().fields.extension {
+            return String::new();
+        }
+        let template = self.templates().extension;
+        self.render_template(&template, item)
+    }
+
+    fn token_value(&self, name: &str, item: &Item) -> Option<String> {
+        match name {
+            "title" => Some(item.title()),
+            "name" => Some(item.stem()),
+            "extension" => Some(item.extension_raw()),
+            "dimensions" => Some(self.format_dimensions(item)),
+            "width" => Some(format_measure(item.width, self.options())),
+            "height" => Some(format_measure(item.height, self.options())),
+            "colors" => Some(item.colors.to_string()),
+            "stitches" => Some(item.stitches.to_string()),
+            "time" => {
+                let seconds = crate::timing::Timing::REFERENCE.estimate(item.stitches, item.colors);
+                Some(crate::timing::duration(seconds))
+            }
+            "price" => self.item_value_label(item),
+            _ => None,
+        }
+    }
+
+    fn render_template(&self, template: &str, item: &Item) -> String {
+        render_template_with(template, |key| self.token_value(key, item))
+    }
+
+    fn item_detail_lines(&self, item: &Item) -> Vec<DetailLine> {
+        let fields = self.options().fields;
+        let templates = self.templates();
+        let mut lines = Vec::new();
+        if !item.has_preview {
+            lines.push(DetailLine {
+                kind: DetailKind::Auxiliary,
+                text: "Sem prévia".into(),
+            });
+        } else {
+            if fields.dimensions {
+                let text = self.render_template(&templates.dimensions, item);
+                if !text.is_empty() {
+                    lines.push(DetailLine {
+                        kind: DetailKind::Dimensions,
+                        text,
+                    });
+                }
+            }
+            if fields.stitches {
+                let text = self.render_template(&templates.stitches, item);
+                if !text.is_empty() {
+                    lines.push(DetailLine {
+                        kind: DetailKind::Stitches,
+                        text,
+                    });
+                }
+            }
+            if fields.colors {
+                let text = self.render_template(&templates.colors, item);
+                if !text.is_empty() {
+                    lines.push(DetailLine {
+                        kind: DetailKind::Colors,
+                        text,
+                    });
+                }
+            }
+            if fields.estimated_time {
+                let text = self.render_template(&templates.time, item);
+                if !text.is_empty() {
+                    lines.push(DetailLine {
+                        kind: DetailKind::Time,
+                        text,
+                    });
+                }
+            }
+        }
+        if fields.value && self.item_value_label(item).is_some() {
+            let text = self.render_template(&templates.price, item);
+            if !text.is_empty() {
+                lines.push(DetailLine {
+                    kind: DetailKind::Value,
+                    text,
+                });
+            }
+        }
+        if !templates.card_description.trim().is_empty() {
+            let text = self.render_template(&templates.card_description, item);
+            if !text.is_empty() {
+                lines.push(DetailLine {
+                    kind: DetailKind::Auxiliary,
+                    text,
+                });
+            }
+        }
+        lines
+    }
+
+    fn metadata_lines(&self, item: &Item) -> Vec<String> {
+        self.item_detail_lines(item)
+            .into_iter()
+            .filter(|line| line.kind != DetailKind::Value)
+            .map(|line| line.text)
+            .collect()
+    }
+
+    fn summary_detail(&self, item: &Item) -> String {
+        let lines = self.metadata_lines(item);
+        if lines.is_empty() {
+            item.title()
+        } else {
+            lines.join(" · ")
+        }
     }
 
     pub(crate) fn page_of(&self, layout: Layout, index: usize) -> Option<usize> {
@@ -1425,33 +2030,111 @@ impl Document {
     }
 
     pub(crate) fn set_included(&self, index: usize, included: bool) {
-        if let Ok(mut flags) = self.included.lock()
+        let changed = if let Ok(mut flags) = self.included.lock()
             && let Some(flag) = flags.get_mut(index)
         {
+            let changed = *flag != included;
             *flag = included;
+            changed
+        } else {
+            false
+        };
+        if changed {
+            self.invalidate_preview();
         }
     }
 
     pub(crate) fn set_all_included(&self, included: bool) {
-        if let Ok(mut flags) = self.included.lock() {
+        let changed = if let Ok(mut flags) = self.included.lock() {
+            let changed = flags.iter().any(|flag| *flag != included);
             flags.fill(included);
+            changed
+        } else {
+            false
+        };
+        if changed {
+            self.invalidate_preview();
+        }
+    }
+
+    fn price_available(&self, options: &CatalogOptions) -> bool {
+        if options.auto_price_per_thousand {
+            options.min_price.is_some()
+                && options.max_price.is_some()
+                && self.included_stitch_range().is_some()
+        } else {
+            self.price_per_thousand().is_some()
         }
     }
 
     fn detail_lines(&self) -> usize {
-        let base = match self.style().mode {
-            CatalogMode::Client => 2,
-            CatalogMode::Internal => 3,
-        };
-        base + usize::from(self.price_per_thousand().is_some())
+        let options = self.options();
+        let fields = options.fields;
+        let templates = self.templates();
+        let has = |template: &str| !template.trim().is_empty();
+        let value =
+            usize::from(fields.value && self.price_available(&options) && has(&templates.price));
+        let description = usize::from(has(&templates.card_description));
+        let preview_lines = usize::from(fields.dimensions && has(&templates.dimensions))
+            + usize::from(fields.stitches && has(&templates.stitches))
+            + usize::from(fields.colors && has(&templates.colors))
+            + usize::from(fields.estimated_time && has(&templates.time))
+            + value
+            + description;
+        let placeholder_lines = 1 + value + description;
+        preview_lines.max(placeholder_lines).max(1)
+    }
+
+    fn grid_title_size(&self, style: &Style) -> f64 {
+        if self.options().fields.extension {
+            style.card_title_size.max(style.detail_extension_size)
+        } else {
+            style.card_title_size
+        }
+    }
+
+    fn max_detail_size(&self, style: &Style) -> f64 {
+        let options = self.options();
+        let fields = options.fields;
+        let mut size = style.card_detail_size;
+        if fields.dimensions {
+            size = size.max(style.detail_dimensions_size);
+        }
+        if fields.colors {
+            size = size.max(style.detail_colors_size);
+        }
+        if fields.stitches {
+            size = size.max(style.detail_stitches_size);
+        }
+        if fields.estimated_time {
+            size = size.max(style.detail_time_size);
+        }
+        if fields.value && self.price_available(&options) {
+            size = size.max(style.detail_value_size);
+        }
+        size
     }
 
     fn grid_metrics(&self, columns: usize, card_size: CardSize) -> GridMetrics {
-        grid_metrics(columns, card_size, self.detail_lines())
+        let style = self.style();
+        grid_metrics(
+            columns,
+            card_size,
+            self.detail_lines(),
+            self.grid_title_size(&style),
+            self.max_detail_size(&style),
+        )
     }
 
     fn page_count_for(&self, items: usize, layout: Layout) -> usize {
-        page_count_for(items, layout, self.detail_lines())
+        let style = self.style();
+        page_count_for(
+            items,
+            layout,
+            self.detail_lines(),
+            self.grid_title_size(&style),
+            self.max_detail_size(&style),
+        )
     }
 
     pub(crate) fn is_included(&self, index: usize) -> bool {
@@ -1477,6 +2160,20 @@ impl Document {
             } else {
                 title.to_owned()
             };
+        }
+        self.invalidate_preview();
+    }
+
+    pub(crate) fn description(&self) -> String {
+        self.description
+            .lock()
+            .map(|description| description.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_description(&self, description: &str) {
+        if let Ok(mut current) = self.description.lock() {
+            *current = description.trim().to_owned();
         }
         self.invalidate_preview();
     }
@@ -1771,127 +2468,21 @@ impl Document {
         }
     }
 
+    #[cfg(test)]
     fn item_lines(&self, item: &Item) -> Vec<String> {
-        let style = self.style();
-        let mut lines = match style.mode {
-            CatalogMode::Client => {
-                if item.has_preview {
-                    vec![
-                        format!(
-                            "{:.1} × {:.1} mm",
-                            f64::from(item.width) / 10.,
-                            f64::from(item.height) / 10.
-                        ),
-                        format!("{} cores", item.colors),
-                    ]
-                } else {
-                    vec![format!("Formato {}", item.extension())]
-                }
-            }
-            CatalogMode::Internal => {
-                if item.has_preview {
-                    let seconds =
-                        crate::timing::Timing::REFERENCE.estimate(item.stitches, item.colors);
-                    vec![
-                        format!(
-                            "{:.1} × {:.1} mm",
-                            f64::from(item.width) / 10.,
-                            f64::from(item.height) / 10.
-                        ),
-                        format!("{} pontos · {} cores", item.stitches, item.colors),
-                        format!("Tempo est.: ~{}", crate::timing::duration(seconds)),
-                    ]
-                } else {
-                    vec![format!("Formato {}", item.extension()), "Sem prévia".into()]
-                }
-            }
-        };
-        if let Some(value) = self.item_value_label(item) {
-            lines.push(format!("Valor: {value}"));
-        }
-        lines
+        self.item_detail_lines(item)
+            .into_iter()
+            .map(|line| line.text)
+            .collect()
     }
 
+    #[cfg(test)]
     fn list_lines(&self, item: &Item) -> (String, String) {
-        let style = self.style();
-        if !item.has_preview {
-            let value = self
-                .item_value_label(item)
-                .map(|value| format!(" · Valor: {value}"))
-                .unwrap_or_default();
-            return (
-                format!("Formato {}", item.extension()),
-                format!("Sem prévia{value}"),
-            );
-        }
-        let dimensions = format!(
-            "{:.1} × {:.1} mm",
-            f64::from(item.width) / 10.,
-            f64::from(item.height) / 10.
-        );
-        let value = self
-            .item_value_label(item)
-            .map(|value| format!(" · Valor: {value}"))
-            .unwrap_or_default();
-        match style.mode {
-            CatalogMode::Client => (dimensions, format!("{} cores{value}", item.colors)),
-            CatalogMode::Internal => {
-                let seconds = crate::timing::Timing::REFERENCE.estimate(item.stitches, item.colors);
-                (
-                    format!(
-                        "{dimensions} · {} pontos · {} cores",
-                        item.stitches, item.colors
-                    ),
-                    format!("Tempo est.: ~{}{value}", crate::timing::duration(seconds)),
-                )
-            }
-        }
-    }
-
-    fn single_details(&self, item: &Item, position: usize, total: usize) -> String {
-        let style = self.style();
-        if !item.has_preview {
-            return match style.mode {
-                CatalogMode::Client => {
-                    format!(
-                        "Formato {} · Matriz {} de {}",
-                        item.extension(),
-                        position + 1,
-                        total
-                    )
-                }
-                CatalogMode::Internal => format!(
-                    "Sem prévia · formato {} · Matriz {} de {}",
-                    item.extension(),
-                    position + 1,
-                    total
-                ),
-            };
-        }
-        let dimensions = format!(
-            "{:.1} × {:.1} mm",
-            f64::from(item.width) / 10.,
-            f64::from(item.height) / 10.
-        );
-        match style.mode {
-            CatalogMode::Client => format!(
-                "{dimensions} · {} cores · Matriz {} de {}",
-                item.colors,
-                position + 1,
-                total
-            ),
-            CatalogMode::Internal => {
-                let seconds = crate::timing::Timing::REFERENCE.estimate(item.stitches, item.colors);
-                format!(
-                    "{dimensions} · {} pontos · {} cores · Tempo est.: ~{} · Matriz {} de {}",
-                    item.stitches,
-                    item.colors,
-                    crate::timing::duration(seconds),
-                    position + 1,
-                    total
-                )
-            }
-        }
+        let lines = self.item_lines(item);
+        let mut lines = lines.into_iter();
+        let first = lines.next().unwrap_or_default();
+        let rest = lines.collect::<Vec<_>>().join(" · ");
+        (first, rest)
     }
 
     fn draw_page(
@@ -1981,13 +2572,14 @@ impl Document {
         total: usize,
         pages: usize,
     ) -> Result<()> {
-        select_font(cr, &style.title_font, 20., true);
-        set_color(cr, style.text_color, 1.);
-        let title = fit_text(cr, &sanitize(title), f64::from(WIDTH) - 2. * PAGE_MARGIN);
-        cr.move_to(PAGE_MARGIN, 37.);
+        let width = f64::from(WIDTH) - 2. * PAGE_MARGIN;
+        select_font(cr, &style.title_font, style.header_title_size, true);
+        set_color(cr, style.header_title_color, 1.);
+        let title = fit_text(cr, &sanitize(title), width);
+        cr.move_to(PAGE_MARGIN, 33.);
         cr.show_text(&title)?;
-        select_font(cr, &style.body_font, 10., false);
-        set_color(cr, style.muted_color, 1.);
+        select_font(cr, &style.body_font, style.header_description_size, false);
+        set_color(cr, style.header_description_color, 1.);
         let count = if selected == total {
             format!("{total} {}", if total == 1 { "matriz" } else { "matrizes" })
         } else {
@@ -1997,17 +2589,82 @@ impl Document {
             CatalogMode::Client => "Catálogo de matrizes",
             CatalogMode::Internal => "Catálogo interno",
         };
-        let subtitle = format!(
-            "{kind} · {count} · {pages} {}",
-            if pages == 1 { "página" } else { "páginas" }
-        );
-        cr.move_to(PAGE_MARGIN, 55.);
+        let options = self.options();
+        let average = (options.show_average_price)
+            .then(|| self.average_price().map(format_brl))
+            .flatten()
+            .map(|value| format!(" · Preço médio: {value}"))
+            .unwrap_or_default();
+        let description = sanitize(&self.description());
+        let custom = description.trim();
+        let subtitle = if custom.is_empty() {
+            format!(
+                "{kind} · {count}{average} · {pages} {}",
+                if pages == 1 { "página" } else { "páginas" }
+            )
+        } else {
+            format!("{custom}{average}")
+        };
+        let subtitle = fit_text(cr, &subtitle, width);
+        cr.move_to(PAGE_MARGIN, 56.);
         cr.show_text(&subtitle)?;
         set_color(cr, style.muted_color, 0.35);
         cr.set_line_width(0.8);
-        cr.move_to(PAGE_MARGIN, 66.);
-        cr.line_to(f64::from(WIDTH) - PAGE_MARGIN, 66.);
+        cr.move_to(PAGE_MARGIN, 67.);
+        cr.line_to(f64::from(WIDTH) - PAGE_MARGIN, 67.);
         cr.stroke()?;
+        Ok(())
+    }
+
+    fn draw_title(&self, cr: &Context, item: &Item, placement: TitlePlacement<'_>) -> Result<()> {
+        let TitlePlacement {
+            x,
+            y,
+            max_width,
+            family,
+            size,
+            color,
+            extension_color,
+            extension_size,
+        } = placement;
+        if !self.options().fields.extension {
+            select_font(cr, family, size, true);
+            set_color(cr, color, 1.);
+            let title = fit_text(cr, &sanitize(&item.stem()), max_width);
+            cr.move_to(x, y);
+            cr.show_text(&title)?;
+            return Ok(());
+        }
+        let stem = sanitize(&item.stem());
+        let suffix = self.extension_suffix(item);
+        select_font(cr, family, size, true);
+        if suffix.is_empty() {
+            set_color(cr, color, 1.);
+            let title = fit_text(cr, &stem, max_width);
+            cr.move_to(x, y);
+            cr.show_text(&title)?;
+            return Ok(());
+        }
+        select_font(cr, family, extension_size, true);
+        let suffix_width = cr.text_extents(&suffix)?.x_advance();
+        if suffix_width + 6. >= max_width {
+            select_font(cr, family, size, true);
+            set_color(cr, color, 1.);
+            let title = fit_text(cr, &format!("{stem}{suffix}"), max_width);
+            cr.move_to(x, y);
+            cr.show_text(&title)?;
+            return Ok(());
+        }
+        select_font(cr, family, size, true);
+        let stem = fit_text(cr, &stem, max_width - suffix_width);
+        set_color(cr, color, 1.);
+        cr.move_to(x, y);
+        cr.show_text(&stem)?;
+        let stem_width = cr.text_extents(&stem)?.x_advance();
+        select_font(cr, family, extension_size, true);
+        set_color(cr, extension_color, 1.);
+        cr.move_to(x + stem_width, y);
+        cr.show_text(&suffix)?;
         Ok(())
     }
 
@@ -2085,26 +2742,28 @@ impl Document {
         let text_x = x + pad + 1.;
         let text_width = (metrics.card_width - 2. * pad - 2.).max(10.);
         let title_y = y + pad + metrics.preview_height + 9. + metrics.title_size;
-        select_font(cr, &theme.title_font, metrics.title_size, true);
-        set_color(cr, theme.text_color, 1.);
-        let title = fit_text(cr, &sanitize(&item.title()), text_width);
-        cr.move_to(text_x, title_y);
-        cr.show_text(&title)?;
+        self.draw_title(
+            cr,
+            item,
+            TitlePlacement {
+                x: text_x,
+                y: title_y,
+                max_width: text_width,
+                family: &theme.title_font,
+                size: theme.card_title_size.clamp(6., 24.),
+                color: theme.card_title_color,
+                extension_color: theme.detail_extension_color,
+                extension_size: theme.detail_extension_size.clamp(6., 24.),
+            },
+        )?;
 
-        let lines = self.item_lines(item);
+        let lines = self.item_detail_lines(item);
         for (line_index, line) in lines.iter().take(metrics.detail_lines).enumerate() {
-            let value_line = line.starts_with("Valor:");
-            select_font(cr, &theme.body_font, metrics.detail_size, value_line);
-            set_color(
-                cr,
-                if value_line {
-                    theme.text_color
-                } else {
-                    theme.muted_color
-                },
-                1.,
-            );
-            let fitted = fit_text(cr, &sanitize(line), text_width);
+            let value_line = line.kind == DetailKind::Value;
+            let line_size = detail_size(theme, line.kind).clamp(5., 18.);
+            select_font(cr, &theme.body_font, line_size, value_line);
+            set_color(cr, detail_color(theme, line.kind), 1.);
+            let fitted = fit_text(cr, &sanitize(&line.text), text_width);
             cr.move_to(
                 text_x,
                 title_y + metrics.detail_size * (1.35 + line_index as f64 * 1.25),
@@ -2169,25 +2828,51 @@ impl Document {
 
             let text_x = PAGE_MARGIN + 66.;
             let text_width = (width - 66. - 56.).max(10.);
-            let (line1, line2) = self.list_lines(item);
+            let lines = self.item_detail_lines(item);
 
-            select_font(ctx.cr, &theme.title_font, 11.5, true);
-            set_color(ctx.cr, theme.text_color, 1.);
-            let title = fit_text(ctx.cr, &sanitize(&item.title()), text_width);
-            ctx.cr.move_to(text_x, y + 22.);
-            ctx.cr.show_text(&title)?;
+            let title_size = theme.card_title_size.clamp(8., 16.);
+            self.draw_title(
+                ctx.cr,
+                item,
+                TitlePlacement {
+                    x: text_x,
+                    y: y + 22.,
+                    max_width: text_width,
+                    family: &theme.title_font,
+                    size: title_size,
+                    color: theme.card_title_color,
+                    extension_color: theme.detail_extension_color,
+                    extension_size: theme.detail_extension_size.clamp(6., 24.),
+                },
+            )?;
 
-            select_font(ctx.cr, &theme.body_font, 9., false);
-            set_color(ctx.cr, theme.muted_color, 1.);
-            let first = fit_text(ctx.cr, &sanitize(&line1), text_width);
-            ctx.cr.move_to(text_x, y + 38.);
-            ctx.cr.show_text(&first)?;
-            let second = fit_text(ctx.cr, &sanitize(&line2), text_width);
-            ctx.cr.move_to(text_x, y + 54.);
-            ctx.cr.show_text(&second)?;
+            let detail_text = DetailTextStyle {
+                style: theme,
+                family: &theme.body_font,
+                offset: 0.,
+                min_size: 6.5,
+                max_size: 13.,
+            };
+            if let Some(first) = lines.first() {
+                draw_detail_segments(
+                    ctx.cr,
+                    detail_text,
+                    &[(first.kind, first.text.as_str())],
+                    text_x,
+                    y + 38.,
+                    text_width,
+                )?;
+            }
+            if lines.len() > 1 {
+                let rest = lines[1..]
+                    .iter()
+                    .map(|line| (line.kind, line.text.as_str()))
+                    .collect::<Vec<_>>();
+                draw_detail_segments(ctx.cr, detail_text, &rest, text_x, y + 54., text_width)?;
+            }
 
             select_font(ctx.cr, &theme.body_font, 8.5, false);
-            set_color(ctx.cr, theme.muted_color, 0.8);
+            set_color(ctx.cr, detail_color(theme, DetailKind::Auxiliary), 0.8);
             let number = format!("#{:03}", position + 1);
             let number_width = ctx.cr.text_extents(&number)?.x_advance();
             ctx.cr
@@ -2236,23 +2921,56 @@ impl Document {
         let item = &self.items[index];
         let theme = ctx.style;
         let width = f64::from(WIDTH) - 2. * PAGE_MARGIN;
-        select_font(ctx.cr, &theme.title_font, 17., true);
-        set_color(ctx.cr, theme.text_color, 1.);
-        let title = fit_text(ctx.cr, &sanitize(&item.title()), width);
-        ctx.cr.move_to(PAGE_MARGIN, 104.);
-        ctx.cr.show_text(&title)?;
+        let title_size = (theme.card_title_size + 5.5).clamp(14., 26.);
+        self.draw_title(
+            ctx.cr,
+            item,
+            TitlePlacement {
+                x: PAGE_MARGIN,
+                y: 104.,
+                max_width: width,
+                family: &theme.title_font,
+                size: title_size,
+                color: theme.card_title_color,
+                extension_color: theme.detail_extension_color,
+                extension_size: (theme.detail_extension_size
+                    + (title_size - theme.card_title_size))
+                    .clamp(8., 32.),
+            },
+        )?;
 
-        select_font(ctx.cr, &theme.body_font, 10., false);
-        set_color(ctx.cr, theme.muted_color, 1.);
-        let details = self.single_details(item, ctx.page, ctx.entries.len());
-        let details = fit_text(ctx.cr, &details, width);
-        ctx.cr.move_to(PAGE_MARGIN, 124.);
-        ctx.cr.show_text(&details)?;
-        if let Some(value) = self.item_value_label(item) {
-            select_font(ctx.cr, &theme.body_font, 11., true);
-            set_color(ctx.cr, theme.text_color, 1.);
+        let lines = self.item_detail_lines(item);
+        let position = format!("Matriz {} de {}", ctx.page + 1, ctx.entries.len());
+        let mut metadata = lines
+            .iter()
+            .filter(|line| line.kind != DetailKind::Value)
+            .map(|line| (line.kind, line.text.as_str()))
+            .collect::<Vec<_>>();
+        metadata.push((DetailKind::Auxiliary, position.as_str()));
+        draw_detail_segments(
+            ctx.cr,
+            DetailTextStyle {
+                style: theme,
+                family: &theme.body_font,
+                offset: 1.,
+                min_size: 7.5,
+                max_size: 15.,
+            },
+            &metadata,
+            PAGE_MARGIN,
+            124.,
+            width,
+        )?;
+        if let Some(value) = lines.iter().find(|line| line.kind == DetailKind::Value) {
+            select_font(
+                ctx.cr,
+                &theme.body_font,
+                (detail_size(theme, DetailKind::Value) + 2.).clamp(9., 16.),
+                true,
+            );
+            set_color(ctx.cr, detail_color(theme, DetailKind::Value), 1.);
             ctx.cr.move_to(PAGE_MARGIN, 143.);
-            ctx.cr.show_text(&format!("Valor: {value}"))?;
+            ctx.cr.show_text(&sanitize(&value.text))?;
         }
 
         let design = item.load_design();
@@ -2294,7 +3012,9 @@ impl Document {
             }
         }
 
-        if let Some(design) = design {
+        if self.options().fields.colors
+            && let Some(design) = design
+        {
             let mut colors = design
                 .paths
                 .iter()
@@ -2343,7 +3063,14 @@ impl Document {
         cr.clip();
         match design {
             Some(design) => draw_design(cr, design, x, y, width, height),
-            None => draw_placeholder(cr, item, x, y, width, height, style.muted_color)?,
+            None => {
+                let label = if self.options().fields.extension && !item.extension().is_empty() {
+                    item.extension()
+                } else {
+                    "MATRIZ".into()
+                };
+                draw_placeholder(cr, &label, x, y, width, height, style.muted_color)?;
+            }
         }
         cr.restore()?;
         Ok(())
@@ -2400,7 +3127,13 @@ struct GridMetrics {
     detail_lines: usize,
 }
 
-fn grid_metrics(columns: usize, card_size: CardSize, detail_lines: usize) -> GridMetrics {
+fn grid_metrics(
+    columns: usize,
+    card_size: CardSize,
+    detail_lines: usize,
+    title_size: f64,
+    detail_size: f64,
+) -> GridMetrics {
     let columns = columns.clamp(1, 6);
     let detail_lines = detail_lines.max(1);
     let pad = 8.;
@@ -2413,8 +3146,8 @@ fn grid_metrics(columns: usize, card_size: CardSize, detail_lines: usize) -> Gri
         CardSize::Large => 1.28,
     };
     let preview_height = (preview_width * factor).max(8.);
-    let title_size = (card_width * 0.072).clamp(8.5, 11.5);
-    let detail_size = (title_size * 0.82).clamp(7., 9.5);
+    let title_size = title_size.clamp(6., 24.);
+    let detail_size = detail_size.clamp(5., 18.);
     let span = 1.35 + (detail_lines - 1) as f64 * 1.25 + 0.35;
     let text_height = title_size + detail_size * span;
     let card_height = pad + preview_height + 9. + text_height + pad;
@@ -2442,16 +3175,22 @@ fn list_metrics() -> ListMetrics {
     ListMetrics { rows }
 }
 
-fn page_count_for(items: usize, layout: Layout, detail_lines: usize) -> usize {
+fn page_count_for(
+    items: usize,
+    layout: Layout,
+    detail_lines: usize,
+    title_size: f64,
+    detail_size: f64,
+) -> usize {
     if items == 0 {
         return 0;
     }
     match layout {
         Layout::Single => items,
         Layout::List => items.div_ceil(list_metrics().rows),
-        Layout::Grid { columns, card_size } => {
-            items.div_ceil(grid_metrics(columns, card_size, detail_lines).per_page)
-        }
+        Layout::Grid { columns, card_size } => items.div_ceil(
+            grid_metrics(columns, card_size, detail_lines, title_size, detail_size).per_page,
+        ),
     }
 }
 
@@ -2469,31 +3208,84 @@ fn format_brl(value: f64) -> String {
     format!("R$ {grouped},{:02}", cents % 100)
 }
 
-fn item_details(item: &Item) -> (String, String) {
-    if item.has_preview {
-        (
-            format!(
-                "{:.1} × {:.1} mm",
-                f64::from(item.width) / 10.,
-                f64::from(item.height) / 10.
-            ),
-            format!("{} pontos · {} cores", item.stitches, item.colors),
-        )
+fn format_measure(value: u16, options: CatalogOptions) -> String {
+    let value = f64::from(value) / options.unit.divisor();
+    let suffix = options.unit.suffix();
+    if options.round_size {
+        format!("{value:.0} {suffix}")
     } else {
-        (
-            format!("Formato {}", item.extension()),
-            "Prévia não disponível".into(),
-        )
+        format!("{value:.1} {suffix}")
     }
 }
 
-fn summary_detail(item: &Item) -> String {
-    let (dimensions, metrics) = item_details(item);
-    if item.has_preview {
-        format!("{dimensions} · {metrics}")
+fn format_dimensions(width: u16, height: u16, options: CatalogOptions) -> String {
+    let divisor = options.unit.divisor();
+    let width = f64::from(width) / divisor;
+    let height = f64::from(height) / divisor;
+    let suffix = options.unit.suffix();
+    if options.round_size {
+        format!("{width:.0} × {height:.0} {suffix}")
     } else {
-        format!("{metrics} · {dimensions}")
+        format!("{width:.1} × {height:.1} {suffix}")
     }
+}
+
+fn render_template_with(template: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let mut raw = String::new();
+    let mut characters = template.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '{' if characters.peek() == Some(&'{') => {
+                characters.next();
+                raw.push('{');
+            }
+            '}' if characters.peek() == Some(&'}') => {
+                characters.next();
+                raw.push('}');
+            }
+            '{' => {
+                let mut name = String::new();
+                let mut closed = false;
+                for next in characters.by_ref() {
+                    if next == '}' {
+                        closed = true;
+                        break;
+                    }
+                    name.push(next);
+                }
+                if closed {
+                    let key = name.trim().to_ascii_lowercase();
+                    if let Some(value) = lookup(&key)
+                        && !value.is_empty()
+                    {
+                        raw.push_str(&value);
+                    }
+                } else {
+                    raw.push('{');
+                    raw.push_str(&name);
+                }
+            }
+            '}' => raw.push('}'),
+            other => raw.push(other),
+        }
+    }
+    let mut normalized = String::new();
+    let mut previous_space = false;
+    for character in raw.chars() {
+        if character.is_whitespace() {
+            if !previous_space && !normalized.is_empty() {
+                normalized.push(' ');
+                previous_space = true;
+            }
+        } else {
+            normalized.push(character);
+            previous_space = false;
+        }
+    }
+    while normalized.ends_with(' ') {
+        normalized.pop();
+    }
+    normalized
 }
 
 fn draw_focus_ring(
@@ -2795,6 +3587,89 @@ fn set_color(cr: &Context, color: u32, alpha: f64) {
     );
 }
 
+fn detail_color(style: &Style, kind: DetailKind) -> u32 {
+    match kind {
+        DetailKind::Dimensions => style.detail_dimensions_color,
+        DetailKind::Colors => style.detail_colors_color,
+        DetailKind::Stitches => style.detail_stitches_color,
+        DetailKind::Time => style.detail_time_color,
+        DetailKind::Value => style.detail_value_color,
+        DetailKind::Extension => style.detail_extension_color,
+        DetailKind::Auxiliary => style.card_detail_color,
+    }
+}
+
+fn detail_size(style: &Style, kind: DetailKind) -> f64 {
+    match kind {
+        DetailKind::Dimensions => style.detail_dimensions_size,
+        DetailKind::Colors => style.detail_colors_size,
+        DetailKind::Stitches => style.detail_stitches_size,
+        DetailKind::Time => style.detail_time_size,
+        DetailKind::Value => style.detail_value_size,
+        DetailKind::Extension => style.detail_extension_size,
+        DetailKind::Auxiliary => style.card_detail_size,
+    }
+}
+
+struct TitlePlacement<'a> {
+    x: f64,
+    y: f64,
+    max_width: f64,
+    family: &'a str,
+    size: f64,
+    color: u32,
+    extension_color: u32,
+    extension_size: f64,
+}
+
+#[derive(Clone, Copy)]
+struct DetailTextStyle<'a> {
+    style: &'a Style,
+    family: &'a str,
+    offset: f64,
+    min_size: f64,
+    max_size: f64,
+}
+
+fn draw_detail_segments(
+    cr: &Context,
+    text_style: DetailTextStyle<'_>,
+    segments: &[(DetailKind, &str)],
+    x: f64,
+    y: f64,
+    max_width: f64,
+) -> Result<()> {
+    let DetailTextStyle {
+        style,
+        family,
+        offset,
+        min_size,
+        max_size,
+    } = text_style;
+    let mut cursor = x;
+    for (index, (kind, text)) in segments.iter().enumerate() {
+        let remaining = max_width - (cursor - x);
+        if remaining <= 0. {
+            break;
+        }
+        let size = (detail_size(style, *kind) + offset).clamp(min_size, max_size);
+        select_font(cr, family, size, *kind == DetailKind::Value);
+        set_color(cr, detail_color(style, *kind), 1.);
+        let prefix = if index == 0 { "" } else { " · " };
+        let rendered = fit_text(cr, &sanitize(&format!("{prefix}{text}")), remaining);
+        if rendered.is_empty() {
+            break;
+        }
+        cr.move_to(cursor, y);
+        cr.show_text(&rendered)?;
+        cursor += cr.text_extents(&rendered)?.x_advance();
+        if rendered.ends_with('…') {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn select_font(cr: &Context, family: &str, size: f64, bold: bool) {
     cr.select_font_face(
         family,
@@ -3002,26 +3877,21 @@ fn draw_design(cr: &Context, design: &Design, x: f64, y: f64, width: f64, height
 
 fn draw_placeholder(
     cr: &Context,
-    item: &Item,
+    label: &str,
     x: f64,
     y: f64,
     width: f64,
     height: f64,
     color: u32,
 ) -> Result<()> {
-    let label = if item.extension().is_empty() {
-        "MATRIZ".to_string()
-    } else {
-        item.extension()
-    };
     set_color(cr, color, 1.);
     select_font(cr, "Sans", (height * 0.16).clamp(9., 30.), true);
-    let extents = cr.text_extents(&label)?;
+    let extents = cr.text_extents(label)?;
     cr.move_to(
         x + (width - extents.x_advance()) / 2.,
         y + (height + extents.height()) / 2.,
     );
-    cr.show_text(&label)?;
+    cr.show_text(label)?;
     Ok(())
 }
 
@@ -3229,6 +4099,19 @@ mod tests {
                 Entry::read(path)
             })
             .collect()
+    }
+
+    fn write_design_steps(folder: &Path, name: &str, steps: usize) -> PathBuf {
+        let mut builder = Builder::new(0x112233, DecodeMode::Simulation);
+        for step in 0..steps {
+            let dx = if step % 2 == 0 { 40 } else { -40 };
+            let dy = if step % 3 == 0 { 10 } else { 0 };
+            builder.push(Command::Stitch, dx, dy, 0).unwrap();
+        }
+        let design = builder.finish(0).unwrap();
+        let path = folder.join(name);
+        fs::write(&path, crate::pes_writer::encode(&design).unwrap()).unwrap();
+        path
     }
 
     #[test]
@@ -3577,6 +4460,323 @@ mod tests {
             false,
         ));
         assert!(document.set_style(extra));
+    }
+
+    #[test]
+    fn price_options_round_clamp_and_average_values() {
+        let source = tempfile::tempdir().unwrap();
+        let document = Document::new("Preços", entries(source.path(), 3)).unwrap();
+        let item = &document.items[0];
+        let raw = item.stitches as f64;
+        assert!(raw > 0.);
+        document.set_price_per_thousand(Some(1000.));
+        assert_eq!(document.item_value(item), Some(raw));
+
+        document.set_round_price(true);
+        assert_eq!(document.item_value(item), Some(raw.round()));
+        document.set_price_range(Some(raw + 10.), None);
+        assert_eq!(document.item_value(item), Some(raw + 10.));
+        document.set_price_range(None, Some(raw + 20.));
+        assert_eq!(document.item_value(item), Some(raw.round()));
+        document.set_price_range(Some(500.), Some(100.));
+        assert_eq!(document.options().min_price, Some(100.));
+        assert_eq!(document.options().max_price, Some(500.));
+        assert_eq!(document.item_value(item), Some(100.));
+        document.set_round_price(false);
+        assert_eq!(document.average_price(), Some(100.));
+        document.set_show_average_price(true);
+        let layout = Layout::Single;
+        let with_average = document.preview_base(layout, 0).unwrap();
+        document.set_show_average_price(false);
+        let without_average = document.preview_base(layout, 0).unwrap();
+        assert_ne!(with_average.as_ref(), without_average.as_ref());
+    }
+
+    #[test]
+    fn automatic_per_thousand_price_derives_from_min_max_and_stitch_range() {
+        let source = tempfile::tempdir().unwrap();
+        let entries = [10usize, 20, 30]
+            .into_iter()
+            .map(|steps| {
+                let path = write_design_steps(source.path(), &format!("passos-{steps}.pes"), steps);
+                Entry::read(path)
+            })
+            .collect::<Vec<_>>();
+        let document = Document::new("Automático", entries).unwrap();
+        let stitches = document
+            .items
+            .iter()
+            .map(|item| item.stitches)
+            .collect::<Vec<_>>();
+        let min_stitches = *stitches.iter().min().unwrap();
+        let max_stitches = *stitches.iter().max().unwrap();
+        assert!(max_stitches > min_stitches);
+        document.set_price_range(Some(10.), Some(30.));
+        document.set_auto_price_per_thousand(true);
+        let expected_rate = 20. / ((max_stitches - min_stitches) as f64 / 1000.);
+        assert_eq!(document.auto_price_per_thousand(), Some(expected_rate));
+        assert_eq!(document.effective_price_per_thousand(), Some(expected_rate));
+        for (item, &stitches) in document.items.iter().zip(&stitches) {
+            let expected = 10.
+                + 20. * (stitches as f64 - min_stitches as f64)
+                    / (max_stitches - min_stitches) as f64;
+            assert!((document.item_value(item).unwrap() - expected).abs() < 1e-9);
+        }
+        let lines = document.item_lines(&document.items[0]);
+        assert!(lines.iter().any(|line| line.starts_with("Valor:")));
+        assert!(
+            document.detail_lines() >= lines.len(),
+            "automatic prices must reserve the value line in grid cards"
+        );
+        document.set_included(2, false);
+        let active_range = document
+            .items
+            .iter()
+            .zip(document.included_flags())
+            .filter(|(_, included)| *included)
+            .map(|(item, _)| item.stitches)
+            .collect::<Vec<_>>();
+        let active_min = *active_range.iter().min().unwrap();
+        let active_max = *active_range.iter().max().unwrap();
+        assert_eq!(
+            document.auto_price_per_thousand(),
+            Some(20. / ((active_max - active_min) as f64 / 1000.))
+        );
+        document.set_auto_price_per_thousand(false);
+        document.set_price_per_thousand(Some(50.));
+        assert_eq!(
+            document.effective_price_per_thousand(),
+            Some(50.),
+            "manual rate remains active when automatic mode is off"
+        );
+    }
+
+    #[test]
+    fn catalog_fields_units_and_size_rounding_change_rendered_details() {
+        let source = tempfile::tempdir().unwrap();
+        let document = Document::new("Características", entries(source.path(), 2)).unwrap();
+        document.set_price_per_thousand(Some(100.));
+        document.set_fields(CatalogFields {
+            dimensions: false,
+            colors: false,
+            stitches: true,
+            estimated_time: false,
+            extension: true,
+            value: true,
+        });
+        let lines = document.item_lines(&document.items[0]).join(" | ");
+        assert!(!lines.contains("mm"));
+        assert!(!lines.contains("cores"));
+        assert!(lines.contains("pontos"));
+        assert!(!lines.contains("Formato PES"));
+        assert!(lines.contains("Valor:"));
+        assert_eq!(document.display_title(&document.items[0]), "matriz-00.pes");
+        document.set_fields(CatalogFields {
+            extension: false,
+            ..document.fields()
+        });
+        assert!(
+            !document
+                .item_lines(&document.items[0])
+                .join(" | ")
+                .contains("Formato PES")
+        );
+        assert_eq!(document.display_title(&document.items[0]), "matriz-00");
+        document.set_fields(CatalogFields {
+            extension: true,
+            ..document.fields()
+        });
+
+        let unrounded_mm = format_dimensions(200, 350, CatalogOptions::default());
+        assert_eq!(unrounded_mm, "20.0 × 35.0 mm");
+        let rounded_mm = format_dimensions(
+            200,
+            350,
+            CatalogOptions {
+                round_size: true,
+                ..CatalogOptions::default()
+            },
+        );
+        assert_eq!(rounded_mm, "20 × 35 mm");
+        let cm = CatalogOptions {
+            unit: MeasureUnit::Centimeters,
+            ..CatalogOptions::default()
+        };
+        assert_eq!(format_dimensions(200, 350, cm), "2.0 × 3.5 cm");
+        assert_eq!(
+            format_dimensions(
+                200,
+                350,
+                CatalogOptions {
+                    unit: MeasureUnit::Centimeters,
+                    round_size: true,
+                    ..CatalogOptions::default()
+                }
+            ),
+            "2 × 4 cm"
+        );
+        document.set_fields(CatalogFields {
+            dimensions: true,
+            colors: false,
+            stitches: true,
+            estimated_time: false,
+            extension: true,
+            value: true,
+        });
+        document.set_unit(MeasureUnit::Centimeters);
+        document.set_round_size(true);
+        let cm_lines = document.item_lines(&document.items[0]).join(" | ");
+        assert!(cm_lines.contains("cm"));
+        assert!(!cm_lines.contains("mm"));
+
+        document.set_fields(CatalogFields::defaults_for(CatalogMode::Client));
+        let mut styled = document.style();
+        styled.mode = CatalogMode::Internal;
+        document.set_style(styled);
+        assert_eq!(
+            document.fields(),
+            CatalogFields::defaults_for(CatalogMode::Internal)
+        );
+        document.set_fields(CatalogFields {
+            dimensions: true,
+            colors: false,
+            stitches: true,
+            estimated_time: false,
+            extension: false,
+            value: true,
+        });
+        let mut styled = document.style();
+        styled.mode = CatalogMode::Client;
+        document.set_style(styled);
+        assert!(!document.fields().colors);
+        assert!(document.fields().stitches);
+    }
+
+    #[test]
+    fn label_templates_apply_tokens_after_pricing_and_fallback_safely() {
+        let source = tempfile::tempdir().unwrap();
+        let document = Document::new("Modelos", entries(source.path(), 2)).unwrap();
+        document.set_price_per_thousand(Some(100.));
+        let item = &document.items[0];
+        let price = document.item_value_label(item).unwrap();
+        document.set_template(
+            TemplateField::Price,
+            "{price} · {stitches} pontos · {dimensions}",
+        );
+        let lines = document.item_lines(item);
+        let value_line = lines
+            .iter()
+            .find(|line| line.contains(&price))
+            .expect("price template must apply after price calculation");
+        assert!(value_line.contains(&format!("{} pontos", item.stitches)));
+        assert!(value_line.contains("mm"));
+
+        assert_eq!(
+            document.preview_template("A {{literal}} {desconhecido} {colors}"),
+            format!("A {{literal}} {}", item.colors)
+        );
+        assert_eq!(
+            document.preview_template("Valor: {price}"),
+            format!("Valor: {price}")
+        );
+
+        document.set_template(TemplateField::Colors, "");
+        assert!(
+            !document
+                .item_lines(item)
+                .iter()
+                .any(|line| line.contains("cores"))
+        );
+        document.set_template(TemplateField::Dimensions, "{width} por {height}");
+        let lines = document.item_lines(item);
+        assert!(lines.iter().any(|line| line.contains("mm por")));
+        document.set_template(TemplateField::CardDescription, "Sob encomenda · {stitches}");
+        let lines = document.item_lines(item);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("Sob encomenda · "))
+        );
+        document.set_template(TemplateField::CardDescription, "");
+        assert!(
+            !document
+                .item_lines(item)
+                .iter()
+                .any(|line| line.starts_with("Sob encomenda"))
+        );
+        let mut fields = document.fields();
+        fields.extension = true;
+        document.set_fields(fields);
+        document.set_template(TemplateField::Extension, "[{extension}]");
+        assert_eq!(document.display_title(item), "matriz-00[pes]");
+        let preview = document.preview_template("{unknown}{price}");
+        assert_eq!(preview, price);
+    }
+
+    #[test]
+    fn catalog_description_and_text_styles_customize_rendering() {
+        let source = tempfile::tempdir().unwrap();
+        let document = Document::new("Textos", entries(source.path(), 4)).unwrap();
+        let layout = Layout::Grid {
+            columns: 2,
+            card_size: CardSize::Standard,
+        };
+        let base_pages = document.page_count(layout);
+        let base = document.preview_base(layout, 0).unwrap();
+        document.set_description("  Bordados personalizados  ");
+        assert_eq!(document.description(), "Bordados personalizados");
+        let with_description = document.preview_base(layout, 0).unwrap();
+        assert!(!Arc::ptr_eq(&base, &with_description));
+
+        let mut style = document.style();
+        style.header_title_size = 24.;
+        style.header_title_color = 0xaa2233;
+        style.header_description_size = 12.;
+        style.header_description_color = 0x227744;
+        style.card_title_size = 15.;
+        style.card_title_color = 0x2244aa;
+        style.card_detail_size = 11.;
+        style.card_detail_color = 0x664422;
+        style.detail_dimensions_color = 0x116688;
+        style.detail_colors_color = 0x883311;
+        style.detail_stitches_color = 0x336611;
+        style.detail_time_color = 0x661188;
+        style.detail_value_color = 0xaa2244;
+        style.detail_extension_color = 0x2288aa;
+        style.detail_dimensions_size = 10.;
+        style.detail_colors_size = 10.;
+        style.detail_stitches_size = 10.;
+        style.detail_time_size = 10.;
+        style.detail_value_size = 11.;
+        style.detail_extension_size = 12.;
+        assert!(document.set_style(style));
+        let styled = document.preview_base(layout, 0).unwrap();
+        assert!(!Arc::ptr_eq(&with_description, &styled));
+        assert!(document.page_count(layout) >= base_pages);
+
+        let mut recolored = document.style();
+        recolored.detail_value_color = 0x006600;
+        assert!(document.set_style(recolored));
+        let value_recolored = document.preview_base(layout, 0).unwrap();
+        assert!(!Arc::ptr_eq(&styled, &value_recolored));
+
+        let mut resized = document.style();
+        resized.detail_value_size = 14.;
+        assert!(document.set_style(resized));
+        let value_resized = document.preview_base(layout, 0).unwrap();
+        assert!(!Arc::ptr_eq(&value_recolored, &value_resized));
+
+        let preset = Preset::Pink.style(CatalogMode::Client);
+        assert_eq!(preset.header_title_color, preset.text_color);
+        assert_eq!(preset.header_description_color, preset.muted_color);
+        assert_eq!(preset.card_title_color, preset.text_color);
+        assert_eq!(preset.card_detail_color, preset.muted_color);
+        assert_eq!(preset.detail_dimensions_color, preset.muted_color);
+        assert_eq!(preset.detail_colors_color, preset.muted_color);
+        assert_eq!(preset.detail_stitches_color, preset.muted_color);
+        assert_eq!(preset.detail_time_color, preset.muted_color);
+        assert_eq!(preset.detail_value_color, preset.muted_color);
+        assert_eq!(preset.detail_extension_color, preset.text_color);
     }
 
     #[test]
