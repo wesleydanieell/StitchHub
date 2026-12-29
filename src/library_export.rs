@@ -6,7 +6,7 @@ use std::{
     fs::File,
     io::Write,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -56,7 +56,6 @@ pub(crate) struct Summary {
     pub included: bool,
 }
 
-#[derive(Clone)]
 struct Item {
     path: PathBuf,
     width: u16,
@@ -64,6 +63,7 @@ struct Item {
     stitches: usize,
     colors: usize,
     has_preview: bool,
+    design: OnceLock<Option<Design>>,
 }
 
 impl Item {
@@ -75,6 +75,7 @@ impl Item {
             stitches: entry.stitches,
             colors: entry.colors,
             has_preview: entry.has_preview && entry.error.is_none(),
+            design: OnceLock::new(),
         }
     }
 
@@ -94,10 +95,14 @@ impl Item {
             .to_uppercase()
     }
 
-    fn load_design(&self) -> Option<Design> {
-        self.has_preview
-            .then(|| Design::read(&self.path).ok())
-            .flatten()
+    fn load_design(&self) -> Option<&Design> {
+        self.design
+            .get_or_init(|| {
+                self.has_preview
+                    .then(|| Design::read(&self.path).ok())
+                    .flatten()
+            })
+            .as_ref()
     }
 }
 
@@ -138,12 +143,16 @@ impl Document {
         self.included_indices().len()
     }
 
-    pub(crate) fn summaries(&self) -> Vec<Summary> {
-        let included = self
-            .included
+    fn included_flags(&self) -> Vec<bool> {
+        self.included
             .lock()
             .map(|flags| flags.clone())
-            .unwrap_or_else(|_| vec![true; self.items.len()]);
+            .unwrap_or_else(|_| vec![true; self.items.len()])
+    }
+
+    #[cfg(test)]
+    pub(crate) fn summaries(&self) -> Vec<Summary> {
+        let included = self.included_flags();
         self.items
             .iter()
             .zip(included)
@@ -153,6 +162,26 @@ impl Document {
                 included,
             })
             .collect()
+    }
+
+    pub(crate) fn summary(&self, index: usize) -> Option<Summary> {
+        let item = self.items.get(index)?;
+        Some(Summary {
+            title: item.title(),
+            detail: summary_detail(item),
+            included: self.is_included(index),
+        })
+    }
+
+    pub(crate) fn page_of(&self, layout: Layout, index: usize) -> Option<usize> {
+        if index >= self.items.len() {
+            return None;
+        }
+        Some(match layout {
+            Layout::Single => index,
+            Layout::List => index / list_metrics().rows,
+            Layout::Grid { columns } => index / grid_metrics(columns).per_page,
+        })
     }
 
     pub(crate) fn set_included(&self, index: usize, included: bool) {
@@ -214,18 +243,27 @@ impl Document {
         page_count_for(self.items.len(), layout)
     }
 
+    #[cfg(test)]
     pub(crate) fn preview(&self, layout: Layout, page: usize) -> Result<Vec<u8>> {
+        self.preview_focused(layout, page, None)
+    }
+
+    pub(crate) fn preview_focused(
+        &self,
+        layout: Layout,
+        page: usize,
+        focus: Option<usize>,
+    ) -> Result<Vec<u8>> {
         if page >= self.preview_page_count(layout) {
             return Err("Página do catálogo fora do intervalo.".into());
         }
         let entries = self
-            .items
-            .iter()
+            .included_flags()
+            .into_iter()
             .enumerate()
-            .map(|(index, _)| (index, self.is_included(index)))
             .collect::<Vec<_>>();
-        let surface = self.raster(1.5, |cr| {
-            self.draw_page(cr, layout, page, &entries, &mut |_| true)
+        let surface = self.raster(1.25, |cr| {
+            self.draw_page(cr, layout, page, &entries, focus, &mut |_| true)
         })?;
         let mut png = Vec::new();
         surface.write_to_png(&mut png)?;
@@ -288,6 +326,7 @@ impl Document {
         layout: Layout,
         page: usize,
         entries: &[(usize, bool)],
+        focus: Option<usize>,
         on_item: &mut impl FnMut(usize) -> bool,
     ) -> Result<()> {
         let pages = page_count_for(entries.len(), layout);
@@ -297,15 +336,22 @@ impl Document {
         self.draw_header(cr, &title, selected, entries.len(), pages)?;
         match layout {
             Layout::Grid { columns } => {
-                self.draw_grid(cr, columns, page, entries, on_item)?;
+                self.draw_grid(cr, columns, page, entries, focus, on_item)?;
             }
-            Layout::List => self.draw_list(cr, page, entries, on_item)?,
+            Layout::List => self.draw_list(cr, page, entries, focus, on_item)?,
             Layout::Single => {
                 if !on_item(page) {
                     return Err("Exportação cancelada".into());
                 }
                 let (index, included) = entries[page];
-                self.draw_single(cr, &self.items[index], page, entries.len(), included)?;
+                self.draw_single(
+                    cr,
+                    &self.items[index],
+                    page,
+                    entries.len(),
+                    included,
+                    focus == Some(index),
+                )?;
             }
         }
         self.draw_footer(cr, page, pages)?;
@@ -373,6 +419,7 @@ impl Document {
         columns: usize,
         page: usize,
         entries: &[(usize, bool)],
+        focus: Option<usize>,
         on_item: &mut impl FnMut(usize) -> bool,
     ) -> Result<()> {
         let metrics = grid_metrics(columns);
@@ -388,7 +435,17 @@ impl Document {
             let row = slot / metrics.columns;
             let x = PAGE_MARGIN + column as f64 * (metrics.card_width + GRID_GAP);
             let y = CONTENT_TOP + row as f64 * (metrics.card_height + GRID_GAP);
-            self.draw_grid_card(cr, item, included, x, y, &metrics)?;
+            self.draw_grid_card(
+                cr,
+                item,
+                CardStyle {
+                    included,
+                    focused: focus == Some(index),
+                },
+                x,
+                y,
+                &metrics,
+            )?;
         }
         Ok(())
     }
@@ -397,11 +454,12 @@ impl Document {
         &self,
         cr: &Context,
         item: &Item,
-        included: bool,
+        style: CardStyle,
         x: f64,
         y: f64,
         metrics: &GridMetrics,
     ) -> Result<()> {
+        let CardStyle { included, focused } = style;
         cr.set_source_rgb(1., 1., 1.);
         rounded_rectangle(cr, x, y, metrics.card_width, metrics.card_height, 8.);
         cr.fill_preserve()?;
@@ -412,7 +470,8 @@ impl Document {
         let pad = 8.;
         let preview = (metrics.card_width - 2. * pad).max(8.);
         let preview_rect = (x + pad, y + pad, preview, preview);
-        self.draw_art(cr, item, preview_rect)?;
+        let design = included.then(|| item.load_design()).flatten();
+        self.draw_art_loaded(cr, item, design, preview_rect)?;
 
         let text_x = x + pad + 1.;
         let text_width = (metrics.card_width - 2. * pad - 2.).max(10.);
@@ -444,6 +503,10 @@ impl Document {
                 "Excluída",
             )?;
         }
+        draw_selection_badge(cr, x + metrics.card_width - 13., y + 13., 7.5, included)?;
+        if focused {
+            draw_focus_ring(cr, x, y, metrics.card_width, metrics.card_height, 8., 2.8)?;
+        }
         Ok(())
     }
 
@@ -452,6 +515,7 @@ impl Document {
         cr: &Context,
         page: usize,
         entries: &[(usize, bool)],
+        focus: Option<usize>,
         on_item: &mut impl FnMut(usize) -> bool,
     ) -> Result<()> {
         let metrics = list_metrics();
@@ -473,7 +537,8 @@ impl Document {
             cr.stroke()?;
 
             let thumb = 48.;
-            self.draw_art(cr, item, (PAGE_MARGIN + 8., y + 8., thumb, thumb))?;
+            let design = included.then(|| item.load_design()).flatten();
+            self.draw_art_loaded(cr, item, design, (PAGE_MARGIN + 8., y + 8., thumb, thumb))?;
 
             let text_x = PAGE_MARGIN + 66.;
             let text_width = (width - 66. - 56.).max(10.);
@@ -500,6 +565,16 @@ impl Document {
             if !included {
                 draw_excluded_overlay(cr, PAGE_MARGIN, y, width, LIST_ROW_HEIGHT, "Excluída")?;
             }
+            draw_selection_badge(
+                cr,
+                f64::from(WIDTH) - PAGE_MARGIN - 48.,
+                y + LIST_ROW_HEIGHT / 2.,
+                7.5,
+                included,
+            )?;
+            if focus == Some(index) {
+                draw_focus_ring(cr, PAGE_MARGIN, y, width, LIST_ROW_HEIGHT, 8., 2.8)?;
+            }
         }
         Ok(())
     }
@@ -511,6 +586,7 @@ impl Document {
         position: usize,
         total: usize,
         included: bool,
+        focused: bool,
     ) -> Result<()> {
         let width = f64::from(WIDTH) - 2. * PAGE_MARGIN;
         cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
@@ -544,9 +620,9 @@ impl Document {
         cr.move_to(PAGE_MARGIN, 124.);
         cr.show_text(&details)?;
 
-        let design = item.load_design();
+        let design = included.then(|| item.load_design()).flatten();
         let art_rect = (PAGE_MARGIN, 142., width, 520.);
-        self.draw_art_loaded(cr, item, design.as_ref(), art_rect)?;
+        self.draw_art_loaded(cr, item, design, art_rect)?;
         if !included {
             draw_excluded_overlay(
                 cr,
@@ -557,8 +633,18 @@ impl Document {
                 "Matriz excluída",
             )?;
         }
+        draw_selection_badge(
+            cr,
+            art_rect.0 + art_rect.2 - 18.,
+            art_rect.1 + 18.,
+            10.,
+            included,
+        )?;
+        if focused {
+            draw_focus_ring(cr, art_rect.0, art_rect.1, art_rect.2, art_rect.3, 5., 3.0)?;
+        }
 
-        if let Some(design) = design.as_ref() {
+        if let Some(design) = design {
             let mut colors = design
                 .paths
                 .iter()
@@ -584,11 +670,6 @@ impl Document {
             }
         }
         Ok(())
-    }
-
-    fn draw_art(&self, cr: &Context, item: &Item, rect: (f64, f64, f64, f64)) -> Result<()> {
-        let design = item.load_design();
-        self.draw_art_loaded(cr, item, design.as_ref(), rect)
     }
 
     fn draw_art_loaded(
@@ -625,6 +706,12 @@ impl Document {
         draw(&cr)?;
         Ok(surface)
     }
+}
+
+#[derive(Clone, Copy)]
+struct CardStyle {
+    included: bool,
+    focused: bool,
 }
 
 struct GridMetrics {
@@ -704,6 +791,55 @@ fn summary_detail(item: &Item) -> String {
     } else {
         format!("{metrics} · {dimensions}")
     }
+}
+
+fn draw_focus_ring(
+    cr: &Context,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    radius: f64,
+    line_width: f64,
+) -> Result<()> {
+    cr.set_source_rgb(0.208, 0.518, 0.894);
+    cr.set_line_width(line_width);
+    rounded_rectangle(cr, x, y, width, height, radius);
+    cr.stroke()?;
+    Ok(())
+}
+
+fn draw_selection_badge(cr: &Context, cx: f64, cy: f64, radius: f64, included: bool) -> Result<()> {
+    cr.new_sub_path();
+    cr.arc(cx, cy, radius, 0., 2. * PI);
+    cr.close_path();
+    if included {
+        cr.set_source_rgb(0.137, 0.506, 0.310);
+        cr.fill()?;
+        cr.set_source_rgb(1., 1., 1.);
+        cr.set_line_width((radius * 0.32).max(1.));
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+        cr.move_to(cx - radius * 0.42, cy + radius * 0.02);
+        cr.line_to(cx - radius * 0.12, cy + radius * 0.32);
+        cr.line_to(cx + radius * 0.46, cy - radius * 0.30);
+        cr.stroke()?;
+    } else {
+        cr.set_source_rgb(1., 1., 1.);
+        cr.fill_preserve()?;
+        cr.set_source_rgb(0.700, 0.227, 0.227);
+        cr.set_line_width((radius * 0.28).max(1.));
+        cr.stroke()?;
+        cr.set_line_width((radius * 0.26).max(1.));
+        cr.set_line_cap(cairo::LineCap::Round);
+        let arm = radius * 0.38;
+        cr.move_to(cx - arm, cy - arm);
+        cr.line_to(cx + arm, cy + arm);
+        cr.move_to(cx + arm, cy - arm);
+        cr.line_to(cx - arm, cy + arm);
+        cr.stroke()?;
+    }
+    Ok(())
 }
 
 fn draw_excluded_overlay(
@@ -883,7 +1019,7 @@ pub(crate) fn export(
             {
                 let cr = Context::new(&surface)?;
                 for page in 0..pages {
-                    document.draw_page(&cr, layout, page, &active, &mut on_item)?;
+                    document.draw_page(&cr, layout, page, &active, None, &mut on_item)?;
                     cr.show_page()?;
                 }
             }
@@ -913,7 +1049,7 @@ pub(crate) fn export(
                     format.extension()
                 ));
                 let surface = document.raster(f64::from(RESOLUTION), |cr| {
-                    document.draw_page(cr, layout, page, &active, &mut on_item)
+                    document.draw_page(cr, layout, page, &active, None, &mut on_item)
                 })?;
                 write_image(surface, format, File::create(path)?)?;
             }
@@ -1084,6 +1220,12 @@ mod tests {
         let preview_excluded = document.preview(Layout::Single, 1).unwrap();
         assert!(preview_excluded.starts_with(b"\x89PNG"));
         assert_ne!(preview_all, preview_excluded);
+        let preview_focused = document
+            .preview_focused(Layout::Single, 1, Some(1))
+            .unwrap();
+        assert_ne!(preview_excluded, preview_focused);
+        assert_eq!(document.page_of(Layout::Single, 1), Some(1));
+        assert!(!document.summary(1).unwrap().included);
         assert_eq!(document.hit_test(Layout::Single, 1, 300., 400.), Some(1));
         assert_eq!(document.hit_test(Layout::Single, 3, 300., 400.), None);
         let grid_two = Layout::Grid { columns: 2 };
