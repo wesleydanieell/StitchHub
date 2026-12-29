@@ -33,8 +33,10 @@ Brother Design Database Transfer workflow, not an official Brother product.
   client-facing or internal catalog, set a price per thousand stitches with
   optional rounding, minimum/maximum limits, automatic per-thousand calculation
   from min/max and average price display, edit the catalog title, description
-  and card label sizes/colors, choose individual colors for displayed values
-  such as size, colors, stitches, time, price and extension, select which
+  and card label sizes/colors, configure each displayed value (size, colors,
+  stitches, time, price and extension) through collapsible color/size/text
+  controls, customize labels and card descriptions with named tokens such as
+  `{price}`, `{stitches}` and `{dimensions}` with live preview, select which
   characteristics appear, choose mm or cm
   with optional size rounding, pick card density, use focused sidebar tabs for
   catalog, pricing, visibility, text and appearance settings, apply 12
