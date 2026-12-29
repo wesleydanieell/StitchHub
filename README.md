@@ -27,6 +27,9 @@ Brother Design Database Transfer workflow, not an official Brother product.
   navigation history.
 - **Preview and inspection:** inspect stitch geometry, dimensions, stitch counts,
   color blocks and embedded thread colors in supported formats.
+- **Catalog export:** export a registered library or the current catalog view as a
+  client-ready PDF or numbered PNG/JPG images in grid, list or one-design-per-page
+  layouts.
 - **Hoop planning:** compare hoop compatibility and rotation, choose standard
   or custom sizes, and estimate embroidery time for a selected machine profile.
 - **Stitch simulation:** play, pause and step through the stitch sequence, change

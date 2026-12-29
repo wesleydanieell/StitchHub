@@ -1229,3 +1229,21 @@ general performance guarantees. No physical-machine transfer was performed.
 GitHub-hosted CI and packaging have not yet been validated. A nonfatal GDK
 Vulkan swapchain warning was observed on this Wayland desktop.
 AI-assisted development.
+
+## Library catalog export
+
+Libraries and current catalog views can be exported as a client-facing catalog.
+The export dialog follows the existing step-export workflow: a live page preview,
+page navigation, PDF/PNG/JPG formats, grid, list and one-design-per-page layouts,
+configurable title and filename, background progress and cancellation. The grid
+layout paginates across A4 pages and lets the user choose one to six columns;
+list and single-design layouts also paginate. Unsupported or invalid entries are
+omitted from the catalog, while recognized formats without a decoder appear as
+format placeholders. PDF output is vector-based, and image exports publish a
+numbered folder atomically without replacing existing results.
+
+120 tests, Clippy with warnings denied, formatting and locked builds passed. The
+automated catalog tests cover pagination, PDF page counts, PNG/JPG image sets,
+title changes, invalid names, duplicate destination protection and cancellation
+cleanup. The export dialog was not manually exercised in a GUI session; physical
+print output and very large library memory use were not measured.
