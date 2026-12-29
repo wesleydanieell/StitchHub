@@ -1327,12 +1327,13 @@ inclusion or price limits change. The manual rate is preserved and restored
 when the automatic mode is disabled; a live summary shows either the calculated
 or manual rate. Invalid ranges are still rejected and highlighted.
 
-Catalog title and description are now separate editable fields. The title and
-description have independent size and color controls, and matrix cards expose
-independent title/detail label sizes and colors. Presets initialize these
-colors from their coordinated text palette. Rendered headers reserve space for
-the description and metadata, and grid card metrics recalculate to fit custom
-label sizes.
+Catalog title and description are now separate editable fields. The description
+controls the subtitle line below the title, replacing the automatic
+mode/count/page summary when filled; when empty, the automatic summary remains.
+Title and description have independent size and color controls, and matrix
+cards expose independent title/detail label sizes and colors. Presets
+initialize these colors from their coordinated text palette. Grid card metrics
+recalculate to fit custom label sizes.
 
 The studio sidebar is split into five focused tabs—Catálogo, Preços, Exibição,
 Textos and Aparência—keeping related settings together and reducing long

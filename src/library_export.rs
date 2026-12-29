@@ -16,7 +16,7 @@ const WIDTH: i32 = 595;
 const HEIGHT: i32 = 842;
 const RESOLUTION: i32 = 2;
 const PAGE_MARGIN: f64 = 32.;
-const CONTENT_TOP: f64 = 90.;
+const CONTENT_TOP: f64 = 80.;
 const CONTENT_BOTTOM: f64 = 806.;
 const GRID_GAP: f64 = 12.;
 const LIST_ROW_HEIGHT: f64 = 70.;
@@ -2266,20 +2266,10 @@ impl Document {
         select_font(cr, &style.title_font, style.header_title_size, true);
         set_color(cr, style.header_title_color, 1.);
         let title = fit_text(cr, &sanitize(title), width);
-        cr.move_to(PAGE_MARGIN, 32.);
+        cr.move_to(PAGE_MARGIN, 33.);
         cr.show_text(&title)?;
-        let description = sanitize(&self.description());
-        let description = description.trim();
-        let has_description = !description.is_empty();
-        if has_description {
-            select_font(cr, &style.body_font, style.header_description_size, false);
-            set_color(cr, style.header_description_color, 1.);
-            let description = fit_text(cr, description, width);
-            cr.move_to(PAGE_MARGIN, 56.);
-            cr.show_text(&description)?;
-        }
-        select_font(cr, &style.body_font, 9., false);
-        set_color(cr, style.muted_color, 1.);
+        select_font(cr, &style.body_font, style.header_description_size, false);
+        set_color(cr, style.header_description_color, 1.);
         let count = if selected == total {
             format!("{total} {}", if total == 1 { "matriz" } else { "matrizes" })
         } else {
@@ -2295,19 +2285,23 @@ impl Document {
             .flatten()
             .map(|value| format!(" · Preço médio: {value}"))
             .unwrap_or_default();
-        let subtitle = format!(
-            "{kind} · {count}{average} · {pages} {}",
-            if pages == 1 { "página" } else { "páginas" }
-        );
+        let description = sanitize(&self.description());
+        let custom = description.trim();
+        let subtitle = if custom.is_empty() {
+            format!(
+                "{kind} · {count}{average} · {pages} {}",
+                if pages == 1 { "página" } else { "páginas" }
+            )
+        } else {
+            format!("{custom}{average}")
+        };
         let subtitle = fit_text(cr, &subtitle, width);
-        let meta_y = if has_description { 76. } else { 54. };
-        let divider_y = if has_description { 84. } else { 66. };
-        cr.move_to(PAGE_MARGIN, meta_y);
+        cr.move_to(PAGE_MARGIN, 56.);
         cr.show_text(&subtitle)?;
         set_color(cr, style.muted_color, 0.35);
         cr.set_line_width(0.8);
-        cr.move_to(PAGE_MARGIN, divider_y);
-        cr.line_to(f64::from(WIDTH) - PAGE_MARGIN, divider_y);
+        cr.move_to(PAGE_MARGIN, 67.);
+        cr.line_to(f64::from(WIDTH) - PAGE_MARGIN, 67.);
         cr.stroke()?;
         Ok(())
     }

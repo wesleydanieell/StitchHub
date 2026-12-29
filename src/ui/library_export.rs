@@ -220,12 +220,12 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         .text(document.title())
         .build();
     let description_row = adw::EntryRow::builder()
-        .title("Descrição do catálogo")
+        .title("Descrição (texto abaixo do título)")
         .text(document.description())
         .build();
     let text_content_group = adw::PreferencesGroup::builder()
         .title("Título e descrição")
-        .description("Textos exibidos no cabeçalho do catálogo.")
+        .description("A descrição substitui o subtítulo automático abaixo do título; se vazia, exibe o resumo do catálogo.")
         .build();
     text_content_group.add(&title_row);
     text_content_group.add(&description_row);
