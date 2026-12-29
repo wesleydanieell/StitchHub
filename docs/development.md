@@ -1230,27 +1230,37 @@ GitHub-hosted CI and packaging have not yet been validated. A nonfatal GDK
 Vulkan swapchain warning was observed on this Wayland desktop.
 AI-assisted development.
 
-## Library catalog export
+## Library catalog export and studio
 
-Libraries, current catalog views and multi-selections can be exported as a
-catalog. The export dialog has two control tabs: "Catálogo" for title, price per
-thousand stitches, client/internal mode, format, layout, grid columns, card size
-and filename; and "Aparência" for presets (Clássico, Rosa, Azul, Bege, Natal and
-Ano Novo), page and card colors or background images, preview background, text
-and accent colors, title/body fonts and decorative motifs (frame, corners,
-stars, confetti, snowflakes or floral). Appearance changes are applied live to
-the preview and to the exported PDF/PNG/JPG files.
+Libraries, current catalog views and multi-selections open in a dedicated
+"Estúdio do catálogo" window. Its layout has a left layers panel, a central live
+preview with navigation and a right inspector with three tabs: "Catálogo" for
+title, price per thousand stitches, client/internal mode, format, layout, grid
+columns, card size and filename; "Página" for presets (Clássico, Rosa, Azul,
+Bege, Natal and Ano Novo), page/card background colors or images, preview
+background, text and accent colors and title/body fonts; and "Elemento" for
+editing the selected decoration.
+
+The layers panel lists the page background layer, the catalog content layer and
+every decorative element layer. Elements can be added from thirteen vector
+kinds (stars, sparkles, snowflakes, flowers, hearts, leaves, circles, confetti,
+ribbons, gifts, trees, moons and decorative corners), selected, duplicated,
+removed, reordered up/down, toggled above or behind the content and placed by
+dragging directly in the preview or with X/Y, size, rotation, opacity and color
+controls plus quick-position presets. Element-only changes update the preview
+overlay without invalidating the cached base page. Presets seed coordinated
+colors, fonts and decorative element layouts.
 
 The Client mode omits technical stitch counts, while the Internal mode shows
 stitch counts, color counts and an estimated embroidery time alongside
 dimensions, values and control information. When a price per thousand stitches
 is entered, each design receives a calculated Brazilian-real value based on its
 stitch count. Grid layouts adapt their reserved detail lines to the mode and
-price: omitting client details frees room for more rows, and an explicit card
-size control offers Compact, Standard and Large densities to use the page space.
-Unsupported or invalid entries are omitted, while recognized formats without a
-decoder appear as format placeholders. PDF output is vector-based, and image
-exports publish a numbered folder atomically without replacing existing results.
+price, and Compact/Standard/Large card sizes let the user use page space
+efficiently. Unsupported or invalid entries are omitted, while recognized
+formats without a decoder appear as format placeholders. PDF output is
+vector-based, and image exports publish a numbered folder atomically without
+replacing existing results.
 
 The preview keeps every matrix in place, marks active designs with a green check
 badge, dims excluded designs with an exclusion badge, outlines the current
@@ -1264,19 +1274,18 @@ selection when a text field is not active. Selection badges, outlines and
 exclusion dimming are preview indicators only and are never rendered into final
 export files.
 
-Preview performance separates cached base-page textures from selection
-overlays. A base page is rendered once per generation/layout/page and reused;
-the next page is prefetched in the background after a render. Selection,
-inclusion and right-click actions only repaint lightweight Cairo overlays over
-the cached page texture, without reloading designs or re-encoding the page.
-Decoded designs are cached per item and style/title/price changes invalidate the
-base page cache deliberately. Page Up/Page Down and navigation buttons reuse the
-same cache, keeping page changes fluid.
+Preview performance separates cached base-page textures from selection and
+decoration overlays. A base page is rendered once per generation/layout/page and
+reused; the next page is prefetched in the background after a render. Selection,
+inclusion, right-click and decoration placement actions only repaint lightweight
+Cairo overlays over the cached page texture, without reloading designs or
+re-encoding the page. Decoded designs are cached per item; base appearance,
+title, mode and price changes invalidate the base page cache deliberately.
 
-124 tests, Clippy with warnings denied, formatting and locked builds passed. The
+125 tests, Clippy with warnings denied, formatting and locked builds passed. The
 automated catalog tests cover pagination, inclusion toggling, client/internal
 modes, card densities, title changes, price parsing and value formatting,
-preview caching, PDF page counts, PNG/JPG image sets, invalid names, duplicate
-destination protection and cancellation cleanup. The export dialog was not
-manually exercised in a GUI session; physical print output and very large
-library memory use were not measured.
+preview caching, movable decoration elements, PDF page counts, PNG/JPG image
+sets, invalid names, duplicate destination protection and cancellation cleanup.
+The studio was not manually exercised in a GUI session; physical print output
+and very large library memory use were not measured.
