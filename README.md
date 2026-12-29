@@ -31,12 +31,15 @@ Brother Design Database Transfer workflow, not an official Brother product.
   the current catalog view or a multi-selection. Export PDF or numbered
   PNG/JPG images in grid, list or one-design-per-page layouts, choose a
   client-facing or internal catalog, set a price per thousand stitches with
-  optional rounding, minimum/maximum limits and average price display, select
-  which characteristics appear (size, colors, stitches, estimated time, file
-  extension and value), choose mm or cm with optional size rounding, pick card
-  density and title, apply 12 coordinated presets, customize page and card
-  backgrounds with solid colors or images (including transparent PNGs and
-  SVGs), and manage inclusion with preview selection and right-click actions.
+  optional rounding, minimum/maximum limits, automatic per-thousand calculation
+  from min/max and average price display, edit the catalog title, description
+  and card label sizes/colors, select which characteristics appear (size,
+  colors, stitches, estimated time, file extension and value), choose mm or cm
+  with optional size rounding, pick card density, use focused sidebar tabs for
+  catalog, pricing, visibility, text and appearance settings, apply 12
+  coordinated presets, customize page and card backgrounds with solid colors
+  or images (including transparent PNGs and SVGs), and manage inclusion with
+  preview selection and right-click actions.
 - **Hoop planning:** compare hoop compatibility and rotation, choose standard
   or custom sizes, and estimate embroidery time for a selected machine profile.
 - **Stitch simulation:** play, pause and step through the stitch sequence, change

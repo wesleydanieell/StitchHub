@@ -1316,3 +1316,30 @@ the selected unit.
 The new studio controls were validated through catalog unit tests and
 rendering-preview comparisons; no manual GUI session or physical print was
 performed.
+
+## Studio pricing automation, typography and sidebar navigation
+
+The pricing page now supports an optional automatic per-thousand mode. When
+enabled, the catalog derives the marginal per-thousand rate from the active
+matrices' minimum/maximum stitch counts and the configured minimum/maximum
+prices, maps each active design between those extremes, and updates when
+inclusion or price limits change. The manual rate is preserved and restored
+when the automatic mode is disabled; a live summary shows either the calculated
+or manual rate. Invalid ranges are still rejected and highlighted.
+
+Catalog title and description are now separate editable fields. The title and
+description have independent size and color controls, and matrix cards expose
+independent title/detail label sizes and colors. Presets initialize these
+colors from their coordinated text palette. Rendered headers reserve space for
+the description and metadata, and grid card metrics recalculate to fit custom
+label sizes.
+
+The studio sidebar is split into five focused tabs—Catálogo, Preços, Exibição,
+Textos and Aparência—keeping related settings together and reducing long
+vertical scrolling. Pricing, visibility/units, header and card typography, and
+background/preset settings each have dedicated pages with concise hints.
+
+130 tests, Clippy with warnings denied, formatting and locked checks passed.
+The automatic pricing and typography changes are covered by catalog rendering
+and preview-cache tests; the reorganized sidebar was compiled and exercised
+only through the existing tests, without a manual GUI session.
