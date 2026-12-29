@@ -299,7 +299,7 @@ impl Ui {
                         menu,
                         pop,
                         "document-save-as-symbolic",
-                        "Exportar catálogo…",
+                        "Abrir estúdio do catálogo…",
                         move || {
                             super::library_export::choose(
                                 export_ui.window.upcast_ref::<gtk::Window>(),

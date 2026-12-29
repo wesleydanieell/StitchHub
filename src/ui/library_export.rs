@@ -2,8 +2,8 @@ use super::{Outcome, label, result, work};
 use crate::{
     library::{Entry, Library},
     library_export::{
-        CardSize, CatalogMode, Decoration, Document, ImageAsset, Layout, OutputFormat, Preset,
-        Style, export, page_size,
+        CardSize, CatalogMode, DecorElement, DecorKind, Document, ImageAsset, Layout, OutputFormat,
+        Preset, Style, export, page_size,
     },
 };
 use adw::prelude::*;
@@ -20,6 +20,8 @@ use std::{
     time::Duration,
 };
 
+type LayerRefresh = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+
 #[derive(Clone)]
 pub(super) enum Source {
     Collection { root: PathBuf, name: String },
@@ -29,11 +31,11 @@ pub(super) enum Source {
 
 pub(super) fn choose(window: &gtk::Window, source: Source) {
     let preview = adw::Window::builder()
-        .title("Exportar catálogo")
+        .title("Estúdio do catálogo")
         .transient_for(window)
         .modal(true)
-        .default_width(1040)
-        .default_height(760)
+        .default_width(1280)
+        .default_height(820)
         .build();
     let base = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let header = adw::HeaderBar::new();
@@ -175,8 +177,6 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     navigation.append(&total_label);
     navigation.append(&next);
     pane.append(&navigation);
-    body.append(&pane);
-    body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
 
     let format = gtk::DropDown::from_strings(&["PDF", "PNG", "JPG"]);
     let layout = gtk::DropDown::from_strings(&[
@@ -241,9 +241,16 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         .text(format!("{}-catalogo", slug(&document.title())))
         .build();
     group.add(&name_row);
+    let catalog_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    catalog_page.set_margin_top(10);
+    catalog_page.set_margin_bottom(12);
+    catalog_page.set_margin_start(6);
+    catalog_page.set_margin_end(6);
+    catalog_page.append(&group);
 
     let style = Rc::new(RefCell::new(document.style()));
     let updating = Rc::new(Cell::new(false));
+    let updating_element = Rc::new(Cell::new(false));
     let appearance_page = gtk::Box::new(gtk::Orientation::Vertical, 16);
     appearance_page.set_margin_top(10);
     appearance_page.set_margin_bottom(12);
@@ -262,7 +269,7 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     preset.set_valign(gtk::Align::Center);
     let preset_row = adw::ActionRow::builder()
         .title("Estilo pronto")
-        .subtitle("Aplicar tema e decoração")
+        .subtitle("Aplicar tema, elementos e posições")
         .activatable_widget(&preset)
         .build();
     preset_row.add_suffix(&preset);
@@ -318,24 +325,89 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     text_group.add(&body_font_row);
     appearance_page.append(&text_group);
 
-    let decoration_group = adw::PreferencesGroup::builder().title("Decoração").build();
-    let decoration = gtk::DropDown::from_strings(&DECORATIONS.map(|(_, label)| label));
-    decoration.set_valign(gtk::Align::Center);
-    decoration.set_selected(decoration_index(style.borrow().decoration));
-    let decoration_row = adw::ActionRow::builder()
-        .title("Elementos decorativos")
-        .activatable_widget(&decoration)
+    let element_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    element_page.set_margin_top(10);
+    element_page.set_margin_bottom(12);
+    element_page.set_margin_start(6);
+    element_page.set_margin_end(6);
+    let element_hint = label(
+        "Selecione uma decoração na pré-visualização ou na lista de camadas para editar, ou adicione uma nova.",
+        "dim-label",
+    );
+    element_hint.set_wrap(true);
+    element_page.append(&element_hint);
+    let element_group = adw::PreferencesGroup::builder()
+        .title("Elemento selecionado")
         .build();
-    decoration_row.add_suffix(&decoration);
-    decoration_group.add(&decoration_row);
-    appearance_page.append(&decoration_group);
-
-    let catalog_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    catalog_page.set_margin_top(10);
-    catalog_page.set_margin_bottom(12);
-    catalog_page.set_margin_start(6);
-    catalog_page.set_margin_end(6);
-    catalog_page.append(&group);
+    let element_kind = gtk::DropDown::from_strings(&DecorKind::ALL.map(|kind| kind.label()));
+    element_kind.set_valign(gtk::Align::Center);
+    let element_kind_row = adw::ActionRow::builder()
+        .title("Tipo")
+        .activatable_widget(&element_kind)
+        .build();
+    element_kind_row.add_suffix(&element_kind);
+    element_group.add(&element_kind_row);
+    let element_x = gtk::SpinButton::with_range(0., page_size().0, 1.);
+    let element_y = gtk::SpinButton::with_range(0., page_size().1, 1.);
+    let element_size = gtk::SpinButton::with_range(8., 180., 2.);
+    let element_rotation = gtk::SpinButton::with_range(0., 360., 5.);
+    let element_opacity = gtk::SpinButton::with_range(0., 100., 5.);
+    for spin in [
+        &element_x,
+        &element_y,
+        &element_size,
+        &element_rotation,
+        &element_opacity,
+    ] {
+        spin.set_valign(gtk::Align::Center);
+        spin.set_digits(0);
+    }
+    for (title, spin) in [
+        ("Posição X", &element_x),
+        ("Posição Y", &element_y),
+        ("Tamanho", &element_size),
+        ("Rotação (graus)", &element_rotation),
+        ("Opacidade (%)", &element_opacity),
+    ] {
+        let row = adw::ActionRow::builder()
+            .title(title)
+            .activatable_widget(spin)
+            .build();
+        row.add_suffix(spin);
+        element_group.add(&row);
+    }
+    let (element_color_row, element_color) = color_row("Cor do elemento", 0x3584e4);
+    element_group.add(&element_color_row);
+    let element_above = adw::SwitchRow::builder()
+        .title("Sobre o conteúdo")
+        .subtitle("Desligado: fica atrás dos cards e textos")
+        .build();
+    element_group.add(&element_above);
+    element_page.append(&element_group);
+    let quick_group = adw::PreferencesGroup::builder()
+        .title("Posição rápida")
+        .build();
+    let quick_buttons = gtk::FlowBox::new();
+    quick_buttons.set_selection_mode(gtk::SelectionMode::None);
+    quick_buttons.set_max_children_per_line(3);
+    quick_buttons.set_homogeneous(true);
+    quick_buttons.set_column_spacing(6);
+    quick_buttons.set_row_spacing(6);
+    let mut quick_actions = Vec::new();
+    for (label_text, x_fraction, y_fraction) in [
+        ("Centro", 0.5, 0.5),
+        ("Topo esquerdo", 0.09, 0.07),
+        ("Topo direito", 0.91, 0.07),
+        ("Inferior esquerdo", 0.09, 0.93),
+        ("Inferior direito", 0.91, 0.93),
+    ] {
+        let button = gtk::Button::with_label(label_text);
+        button.add_css_class("flat");
+        quick_buttons.append(&button);
+        quick_actions.push((button, x_fraction, y_fraction));
+    }
+    quick_group.add(&quick_buttons);
+    element_page.append(&quick_group);
 
     let stack = gtk::Stack::new();
     stack.set_transition_type(gtk::StackTransitionType::Crossfade);
@@ -349,8 +421,12 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     let appearance_scroll = gtk::ScrolledWindow::new();
     appearance_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     appearance_scroll.set_child(Some(&appearance_page));
+    let element_scroll = gtk::ScrolledWindow::new();
+    element_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    element_scroll.set_child(Some(&element_page));
     stack.add_titled(&catalog_scroll, Some("catalog"), "Catálogo");
-    stack.add_titled(&appearance_scroll, Some("appearance"), "Aparência");
+    stack.add_titled(&appearance_scroll, Some("appearance"), "Página");
+    stack.add_titled(&element_scroll, Some("element"), "Elemento");
     let switcher = gtk::StackSwitcher::new();
     switcher.set_stack(Some(&stack));
     switcher.set_halign(gtk::Align::Center);
@@ -363,6 +439,49 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     side.append(&switcher);
     side.append(&stack);
     side.append(&description);
+
+    let layers_panel = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    layers_panel.set_width_request(245);
+    layers_panel.set_margin_top(14);
+    layers_panel.set_margin_bottom(12);
+    layers_panel.set_margin_start(10);
+    layers_panel.set_margin_end(10);
+    let layers_title = label("Camadas", "title-4");
+    layers_panel.append(&layers_title);
+    let layers_list = gtk::ListBox::new();
+    layers_list.set_selection_mode(gtk::SelectionMode::None);
+    layers_list.add_css_class("boxed-list");
+    let layers_scroll = super::scroll(&layers_list);
+    layers_panel.append(&layers_scroll);
+    let add_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let add_kind = gtk::DropDown::from_strings(&DecorKind::ALL.map(|kind| kind.label()));
+    add_kind.set_hexpand(true);
+    add_kind.set_valign(gtk::Align::Center);
+    let add_element = super::icon("list-add-symbolic", "Adicionar elemento");
+    add_row.append(&add_kind);
+    add_row.append(&add_element);
+    layers_panel.append(&add_row);
+    let layer_actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    layer_actions.set_halign(gtk::Align::Center);
+    let duplicate_element = super::icon("edit-copy-symbolic", "Duplicar elemento");
+    let remove_element = super::icon("edit-delete-symbolic", "Remover elemento");
+    let raise_element = super::icon("go-up-symbolic", "Subir camada");
+    let lower_element = super::icon("go-down-symbolic", "Descer camada");
+    for button in [
+        &duplicate_element,
+        &remove_element,
+        &raise_element,
+        &lower_element,
+    ] {
+        button.add_css_class("flat");
+        layer_actions.append(button);
+    }
+    layers_panel.append(&layer_actions);
+
+    body.append(&pane);
+    body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    body.append(&layers_panel);
+    body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
     body.append(&side);
 
     let selected_layout = {
@@ -451,16 +570,18 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     let request = Rc::new(Cell::new(0u64));
     let selected_items = Rc::new(RefCell::new(HashSet::<usize>::new()));
     let anchor = Rc::new(Cell::new(None::<usize>));
+    let selected_element = Rc::new(Cell::new(None::<usize>));
     let preview_page = Rc::new(Cell::new(0usize));
     let preview_layout = Rc::new(Cell::new(default_layout));
     let texture_cache = Rc::new(RefCell::new(
         HashMap::<(u64, Layout, usize), gdk::Texture>::new(),
     ));
     {
-        let (document, selected_items, anchor, preview_page, preview_layout) = (
+        let (document, selected_items, anchor, selected_element, preview_page, preview_layout) = (
             document.clone(),
             selected_items.clone(),
             anchor.clone(),
+            selected_element.clone(),
             preview_page.clone(),
             preview_layout.clone(),
         );
@@ -481,6 +602,7 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             let selected = selected_items.borrow();
             let selected = selected.iter().copied().collect::<Vec<_>>();
             let _ = document.draw_overlays(cr, layout, page, &selected, anchor.get());
+            let _ = document.draw_elements_preview(cr, selected_element.get());
             let _ = cr.restore();
         });
     }
@@ -737,9 +859,11 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             refresh_base.clone(),
         );
         Rc::new(move || {
-            document.set_style(style.borrow().clone());
+            let base_changed = document.set_style(style.borrow().clone());
             sync();
-            refresh_base();
+            if base_changed {
+                refresh_base();
+            }
         })
     };
     let sync_controls = {
@@ -753,7 +877,6 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         let accent_color = accent_color.clone();
         let title_font = title_font.clone();
         let body_font = body_font.clone();
-        let decoration = decoration.clone();
         let mode = mode.clone();
         let page_image_row = page_image_row.clone();
         let page_image_remove = page_image_remove.clone();
@@ -770,7 +893,6 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             accent_color.set_rgba(&hex_to_rgba(current.accent_color));
             title_font.set_selected(font_index(&current.title_font));
             body_font.set_selected(font_index(&current.body_font));
-            decoration.set_selected(decoration_index(current.decoration));
             mode.set_selected(match current.mode {
                 CatalogMode::Client => 0,
                 CatalogMode::Internal => 1,
@@ -790,6 +912,148 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             updating.set(false);
         })
     };
+    let sync_element = {
+        let (style, selected_element, updating_element) = (
+            style.clone(),
+            selected_element.clone(),
+            updating_element.clone(),
+        );
+        let element_hint = element_hint.clone();
+        let element_group = element_group.clone();
+        let quick_group = quick_group.clone();
+        let element_kind = element_kind.clone();
+        let element_x = element_x.clone();
+        let element_y = element_y.clone();
+        let element_size = element_size.clone();
+        let element_rotation = element_rotation.clone();
+        let element_opacity = element_opacity.clone();
+        let element_color = element_color.clone();
+        let element_above = element_above.clone();
+        Rc::new(move || {
+            let Some(index) = selected_element.get() else {
+                element_hint.set_text(
+                    "Selecione uma decoração na pré-visualização ou na lista de camadas para editar, ou adicione uma nova.",
+                );
+                element_group.set_sensitive(false);
+                quick_group.set_sensitive(false);
+                return;
+            };
+            let element = style.borrow().elements.get(index).cloned();
+            let Some(element) = element else {
+                selected_element.set(None);
+                element_group.set_sensitive(false);
+                quick_group.set_sensitive(false);
+                return;
+            };
+            element_hint
+                .set_text("Arraste o elemento na pré-visualização ou ajuste os valores abaixo.");
+            element_group.set_sensitive(true);
+            quick_group.set_sensitive(true);
+            updating_element.set(true);
+            element_kind.set_selected(kind_index(element.kind));
+            element_x.set_value(element.x);
+            element_y.set_value(element.y);
+            element_size.set_value(element.size);
+            element_rotation.set_value(element.rotation);
+            element_opacity.set_value(element.opacity * 100.);
+            element_color.set_rgba(&hex_to_rgba(element.color));
+            element_above.set_active(element.above_content);
+            updating_element.set(false);
+        })
+    };
+    let refresh_layers_cell: LayerRefresh = Rc::new(RefCell::new(None));
+    let refresh_layers_impl = {
+        let (style, selected_element, sync_element, layers_list) = (
+            style.clone(),
+            selected_element.clone(),
+            sync_element.clone(),
+            layers_list.clone(),
+        );
+        let (duplicate_element, remove_element, raise_element, lower_element) = (
+            duplicate_element.clone(),
+            remove_element.clone(),
+            raise_element.clone(),
+            lower_element.clone(),
+        );
+        let stack = stack.clone();
+        let refresh_handle = Rc::downgrade(&refresh_layers_cell);
+        Rc::new(move || {
+            while let Some(child) = layers_list.first_child() {
+                layers_list.remove(&child);
+            }
+            let current = style.borrow().clone();
+            let background = adw::ActionRow::builder()
+                .title("Fundo da página")
+                .subtitle(if current.page_image.is_some() {
+                    "Camada de imagem"
+                } else {
+                    "Camada de cor sólida"
+                })
+                .build();
+            background.add_prefix(&gtk::Image::from_icon_name("image-x-generic-symbolic"));
+            layers_list.append(&background);
+            let content = adw::ActionRow::builder()
+                .title("Conteúdo do catálogo")
+                .subtitle("Cabeçalho, matrizes e rodapé")
+                .build();
+            content.add_prefix(&gtk::Image::from_icon_name("view-grid-symbolic"));
+            layers_list.append(&content);
+            for (index, element) in current.elements.iter().enumerate() {
+                let row = adw::ActionRow::builder()
+                    .title(element.kind.label())
+                    .subtitle(if element.above_content {
+                        "Acima do conteúdo"
+                    } else {
+                        "Atrás do conteúdo"
+                    })
+                    .build();
+                row.set_activatable(true);
+                row.add_prefix(&element_swatch(element.color));
+                if selected_element.get() == Some(index) {
+                    row.add_suffix(&gtk::Image::from_icon_name("emblem-ok-symbolic"));
+                }
+                let (selected_element, sync_element, stack) = (
+                    selected_element.clone(),
+                    sync_element.clone(),
+                    stack.clone(),
+                );
+                let refresh_handle = refresh_handle.clone();
+                row.connect_activated(move |_| {
+                    selected_element.set(Some(index));
+                    sync_element();
+                    stack.set_visible_child_name("element");
+                    let refresh_handle = refresh_handle.clone();
+                    glib::idle_add_local_once(move || {
+                        if let Some(cell) = refresh_handle.upgrade()
+                            && let Some(refresh) = cell.borrow().as_ref().cloned()
+                        {
+                            refresh();
+                        }
+                    });
+                });
+                layers_list.append(&row);
+            }
+            let selected = selected_element
+                .get()
+                .filter(|index| *index < current.elements.len());
+            for button in [&duplicate_element, &remove_element] {
+                button.set_sensitive(selected.is_some());
+            }
+            raise_element.set_sensitive(selected.is_some_and(|index| index > 0));
+            lower_element
+                .set_sensitive(selected.is_some_and(|index| index + 1 < current.elements.len()));
+        })
+    };
+    *refresh_layers_cell.borrow_mut() = Some(refresh_layers_impl);
+    let refresh_layers: Rc<dyn Fn()> = {
+        let cell = refresh_layers_cell.clone();
+        Rc::new(move || {
+            let callback = cell.borrow().as_ref().cloned();
+            if let Some(callback) = callback {
+                callback();
+            }
+        })
+    };
 
     {
         let (document, sync) = (document.clone(), sync.clone());
@@ -806,9 +1070,136 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         });
     }
     {
+        let (style, selected_element, sync_element, refresh_layers, apply_style, stack) = (
+            style.clone(),
+            selected_element.clone(),
+            sync_element.clone(),
+            refresh_layers.clone(),
+            apply_style.clone(),
+            stack.clone(),
+        );
+        add_element.connect_clicked(move |_| {
+            let kind = DecorKind::ALL
+                .get(add_kind.selected() as usize)
+                .copied()
+                .unwrap_or(DecorKind::Star);
+            let (page_width, page_height) = page_size();
+            let accent = style.borrow().accent_color;
+            let mut current = style.borrow_mut();
+            current.elements.push(DecorElement::new(
+                kind,
+                page_width / 2.,
+                page_height / 2.,
+                48.,
+                accent,
+                0.85,
+                false,
+            ));
+            let index = current.elements.len() - 1;
+            drop(current);
+            selected_element.set(Some(index));
+            sync_element();
+            refresh_layers();
+            apply_style();
+            stack.set_visible_child_name("element");
+        });
+    }
+    {
+        let (style, selected_element, sync_element, refresh_layers, apply_style) = (
+            style.clone(),
+            selected_element.clone(),
+            sync_element.clone(),
+            refresh_layers.clone(),
+            apply_style.clone(),
+        );
+        duplicate_element.connect_clicked(move |_| {
+            let Some(index) = selected_element.get() else {
+                return;
+            };
+            let mut current = style.borrow_mut();
+            let Some(element) = current.elements.get(index).cloned() else {
+                return;
+            };
+            let mut copy = element;
+            copy.x = (copy.x + 14.).min(page_size().0);
+            copy.y = (copy.y + 14.).min(page_size().1);
+            current.elements.insert(index + 1, copy);
+            drop(current);
+            selected_element.set(Some(index + 1));
+            sync_element();
+            refresh_layers();
+            apply_style();
+        });
+    }
+    {
+        let (style, selected_element, sync_element, refresh_layers, apply_style) = (
+            style.clone(),
+            selected_element.clone(),
+            sync_element.clone(),
+            refresh_layers.clone(),
+            apply_style.clone(),
+        );
+        remove_element.connect_clicked(move |_| {
+            let Some(index) = selected_element.get() else {
+                return;
+            };
+            let mut current = style.borrow_mut();
+            if index >= current.elements.len() {
+                return;
+            }
+            current.elements.remove(index);
+            let next = if current.elements.is_empty() {
+                None
+            } else {
+                Some(index.min(current.elements.len() - 1))
+            };
+            drop(current);
+            selected_element.set(next);
+            sync_element();
+            refresh_layers();
+            apply_style();
+        });
+    }
+    for (button, direction) in [(&raise_element, -1isize), (&lower_element, 1isize)] {
+        let (style, selected_element, sync_element, refresh_layers, apply_style) = (
+            style.clone(),
+            selected_element.clone(),
+            sync_element.clone(),
+            refresh_layers.clone(),
+            apply_style.clone(),
+        );
+        button.connect_clicked(move |_| {
+            let Some(index) = selected_element.get() else {
+                return;
+            };
+            let mut current = style.borrow_mut();
+            let target = index as isize + direction;
+            if target < 0 || target as usize >= current.elements.len() {
+                return;
+            }
+            current.elements.swap(index, target as usize);
+            drop(current);
+            selected_element.set(Some(target as usize));
+            sync_element();
+            refresh_layers();
+            apply_style();
+        });
+    }
+    {
         let gesture = gtk::GestureClick::new();
         gesture.set_button(1);
-        let (document, selected_layout, area_weak, index, anchor, selected_items, sync) = (
+        let (
+            document,
+            selected_layout,
+            area_weak,
+            index,
+            anchor,
+            selected_items,
+            sync,
+            selected_element,
+            sync_element,
+            refresh_layers,
+        ) = (
             document.clone(),
             selected_layout.clone(),
             overlay_area.downgrade(),
@@ -816,6 +1207,9 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             anchor.clone(),
             selected_items.clone(),
             sync.clone(),
+            selected_element.clone(),
+            sync_element.clone(),
+            refresh_layers.clone(),
         );
         gesture.connect_pressed(move |gesture, _, x, y| {
             let (Some(layout), Some(area), Some(index)) =
@@ -837,6 +1231,13 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             let page_x = (x - offset_x) / scale;
             let page_y = (y - offset_y) / scale;
             if !(0. ..=page_width).contains(&page_x) || !(0. ..=page_height).contains(&page_y) {
+                return;
+            }
+            if let Some(element) = document.element_at(page_x, page_y) {
+                selected_element.set(Some(element));
+                sync_element();
+                refresh_layers();
+                area.queue_draw();
                 return;
             }
             let page = index.value_as_int().max(1) as usize - 1;
@@ -993,6 +1394,101 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         overlay_area.add_controller(gesture);
     }
     {
+        let drag = gtk::GestureDrag::new();
+        drag.set_button(1);
+        let drag_state = Rc::new(RefCell::new(None::<(usize, f64, f64, f64)>));
+        drag.connect_drag_begin({
+            let (document, area_weak, style, selected_element, sync_element, refresh_layers, stack) = (
+                document.clone(),
+                overlay_area.downgrade(),
+                style.clone(),
+                selected_element.clone(),
+                sync_element.clone(),
+                refresh_layers.clone(),
+                stack.clone(),
+            );
+            let drag_state = drag_state.clone();
+            move |_, start_x, start_y| {
+                let Some(area) = area_weak.upgrade() else {
+                    return;
+                };
+                let (width, height) = (f64::from(area.width()), f64::from(area.height()));
+                if width <= 0. || height <= 0. {
+                    return;
+                }
+                let (page_width, page_height) = page_size();
+                let scale = (width / page_width).min(height / page_height);
+                if scale <= 0. {
+                    return;
+                }
+                let offset_x = (width - page_width * scale) / 2.;
+                let offset_y = (height - page_height * scale) / 2.;
+                let page_x = (start_x - offset_x) / scale;
+                let page_y = (start_y - offset_y) / scale;
+                if !(0. ..=page_width).contains(&page_x)
+                    || !(0. ..=page_height).contains(&page_y)
+                {
+                    return;
+                }
+                let Some(index) = document.element_at(page_x, page_y) else {
+                    *drag_state.borrow_mut() = None;
+                    return;
+                };
+                let origin = style
+                    .borrow()
+                    .elements
+                    .get(index)
+                    .map(|element| (element.x, element.y));
+                let Some((origin_x, origin_y)) = origin else {
+                    return;
+                };
+                *drag_state.borrow_mut() = Some((index, origin_x, origin_y, scale));
+                selected_element.set(Some(index));
+                sync_element();
+                refresh_layers();
+                stack.set_visible_child_name("element");
+                area.queue_draw();
+            }
+        });
+        drag.connect_drag_update({
+            let (style, drag_state, sync_element, apply_style) = (
+                style.clone(),
+                drag_state.clone(),
+                sync_element.clone(),
+                apply_style.clone(),
+            );
+            move |_, offset_x, offset_y| {
+                let Some((index, origin_x, origin_y, scale)) = *drag_state.borrow() else {
+                    return;
+                };
+                let (page_width, page_height) = page_size();
+                let next_x = (origin_x + offset_x / scale).clamp(4., page_width - 4.);
+                let next_y = (origin_y + offset_y / scale).clamp(4., page_height - 4.);
+                let changed = {
+                    let mut current = style.borrow_mut();
+                    if let Some(element) = current.elements.get_mut(index) {
+                        element.x = next_x;
+                        element.y = next_y;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    sync_element();
+                    apply_style();
+                }
+            }
+        });
+        drag.connect_drag_end({
+            let drag_state = drag_state.clone();
+            move |_, _, _| {
+                *drag_state.borrow_mut() = None;
+            }
+        });
+        overlay_area.add_controller(drag);
+    }
+    {
         let keys = gtk::EventControllerKey::new();
         let (window_weak, document, index, anchor, selected_items, sync) = (
             window.downgrade(),
@@ -1111,11 +1607,22 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         });
     }
     {
-        let (style, updating, sync_controls, apply_style) = (
+        let (
+            style,
+            updating,
+            sync_controls,
+            apply_style,
+            refresh_layers,
+            sync_element,
+            selected_element,
+        ) = (
             style.clone(),
             updating.clone(),
             sync_controls.clone(),
             apply_style.clone(),
+            refresh_layers.clone(),
+            sync_element.clone(),
+            selected_element.clone(),
         );
         preset.connect_selected_notify(move |dropdown| {
             if updating.get() {
@@ -1125,8 +1632,13 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
                 return;
             };
             let mode = style.borrow().mode;
-            *style.borrow_mut() = preset.style(mode);
+            let reset = preset.style(mode);
+            let has_elements = !reset.elements.is_empty();
+            *style.borrow_mut() = reset;
+            selected_element.set(if has_elements { Some(0) } else { None });
             sync_controls();
+            sync_element();
+            refresh_layers();
             apply_style();
         });
     }
@@ -1215,14 +1727,142 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         });
     }
     {
-        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
-        decoration.connect_selected_notify(move |dropdown| {
-            if updating.get() {
+        let (style, selected_element, updating_element, apply_style, refresh_layers) = (
+            style.clone(),
+            selected_element.clone(),
+            updating_element.clone(),
+            apply_style.clone(),
+            refresh_layers.clone(),
+        );
+        element_kind.connect_selected_notify(move |dropdown| {
+            if updating_element.get() {
                 return;
             }
-            if let Some((decoration, _)) = DECORATIONS.get(dropdown.selected() as usize) {
-                style.borrow_mut().decoration = *decoration;
+            let Some(index) = selected_element.get() else {
+                return;
+            };
+            let changed = if let Some(kind) = DecorKind::ALL.get(dropdown.selected() as usize) {
+                if let Some(element) = style.borrow_mut().elements.get_mut(index) {
+                    element.kind = *kind;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if changed {
                 apply_style();
+                refresh_layers();
+            }
+        });
+    }
+    macro_rules! element_spin {
+        ($spin:expr, $field:ident, $scale:expr, $max:expr, $wrap:expr) => {{
+            let (style, selected_element, updating_element, apply_style) = (
+                style.clone(),
+                selected_element.clone(),
+                updating_element.clone(),
+                apply_style.clone(),
+            );
+            $spin.connect_value_changed(move |spin| {
+                if updating_element.get() {
+                    return;
+                }
+                let Some(index) = selected_element.get() else {
+                    return;
+                };
+                if let Some(element) = style.borrow_mut().elements.get_mut(index) {
+                    let value = (spin.value() * $scale).clamp(0., $max);
+                    element.$field = value;
+                    $wrap;
+                }
+                apply_style();
+            });
+        }};
+    }
+    element_spin!(element_x, x, 1., page_size().0, {});
+    element_spin!(element_y, y, 1., page_size().1, {});
+    element_spin!(element_size, size, 1., 180., {});
+    element_spin!(element_rotation, rotation, 1., 360., {});
+    element_spin!(element_opacity, opacity, 0.01, 1., {});
+    {
+        let (style, selected_element, updating_element, apply_style, refresh_layers) = (
+            style.clone(),
+            selected_element.clone(),
+            updating_element.clone(),
+            apply_style.clone(),
+            refresh_layers.clone(),
+        );
+        element_color.connect_rgba_notify(move |button| {
+            if updating_element.get() {
+                return;
+            }
+            let Some(index) = selected_element.get() else {
+                return;
+            };
+            let changed = if let Some(element) = style.borrow_mut().elements.get_mut(index) {
+                element.color = color_to_hex(&button.rgba());
+                true
+            } else {
+                false
+            };
+            if changed {
+                apply_style();
+                refresh_layers();
+            }
+        });
+    }
+    {
+        let (style, selected_element, updating_element, apply_style, refresh_layers) = (
+            style.clone(),
+            selected_element.clone(),
+            updating_element.clone(),
+            apply_style.clone(),
+            refresh_layers.clone(),
+        );
+        element_above.connect_active_notify(move |row| {
+            if updating_element.get() {
+                return;
+            }
+            let Some(index) = selected_element.get() else {
+                return;
+            };
+            let changed = if let Some(element) = style.borrow_mut().elements.get_mut(index) {
+                element.above_content = row.is_active();
+                true
+            } else {
+                false
+            };
+            if changed {
+                apply_style();
+                refresh_layers();
+            }
+        });
+    }
+    for (button, x_fraction, y_fraction) in quick_actions {
+        let (style, selected_element, apply_style, sync_element) = (
+            style.clone(),
+            selected_element.clone(),
+            apply_style.clone(),
+            sync_element.clone(),
+        );
+        button.connect_clicked(move |_| {
+            let Some(index) = selected_element.get() else {
+                return;
+            };
+            let (page_width, page_height) = page_size();
+            let changed = if let Some(element) = style.borrow_mut().elements.get_mut(index) {
+                let half = element.size.max(28.) / 2.;
+                element.x = (page_width * x_fraction).clamp(half, page_width - half);
+                element.y = (page_height * y_fraction).clamp(half, page_height - half);
+                true
+            } else {
+                false
+            };
+            if changed {
+                apply_style();
+                sync_element();
             }
         });
     }
@@ -1265,11 +1905,16 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         });
     }
     {
-        let (style, sync_controls, apply_style) =
-            (style.clone(), sync_controls.clone(), apply_style.clone());
+        let (style, sync_controls, apply_style, refresh_layers) = (
+            style.clone(),
+            sync_controls.clone(),
+            apply_style.clone(),
+            refresh_layers.clone(),
+        );
         page_image_remove.connect_clicked(move |_| {
             style.borrow_mut().page_image = None;
             sync_controls();
+            refresh_layers();
             apply_style();
         });
     }
@@ -1295,6 +1940,8 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         });
     }
     sync_controls();
+    sync_element();
+    refresh_layers();
     sync();
     redraw_base();
     let weak = window.downgrade();
@@ -1342,16 +1989,6 @@ const FONT_FAMILIES: &[&str] = &[
     "Noto Sans",
 ];
 
-const DECORATIONS: [(Decoration, &str); 7] = [
-    (Decoration::None, "Nenhuma"),
-    (Decoration::Frame, "Moldura"),
-    (Decoration::Corners, "Cantos"),
-    (Decoration::Stars, "Estrelas"),
-    (Decoration::Confetti, "Confetes"),
-    (Decoration::Snowflakes, "Flocos de neve"),
-    (Decoration::Floral, "Floral"),
-];
-
 fn font_index(family: &str) -> u32 {
     FONT_FAMILIES
         .iter()
@@ -1359,11 +1996,28 @@ fn font_index(family: &str) -> u32 {
         .unwrap_or(0) as u32
 }
 
-fn decoration_index(decoration: Decoration) -> u32 {
-    DECORATIONS
+fn kind_index(kind: DecorKind) -> u32 {
+    DecorKind::ALL
         .iter()
-        .position(|(candidate, _)| *candidate == decoration)
+        .position(|candidate| *candidate == kind)
         .unwrap_or(0) as u32
+}
+
+fn element_swatch(color: u32) -> gtk::DrawingArea {
+    let swatch = gtk::DrawingArea::new();
+    swatch.set_content_width(16);
+    swatch.set_content_height(16);
+    swatch.set_valign(gtk::Align::Center);
+    swatch.set_draw_func(move |_, cr, width, height| {
+        cr.set_source_rgb(
+            f64::from((color >> 16) & 255) / 255.,
+            f64::from((color >> 8) & 255) / 255.,
+            f64::from(color & 255) / 255.,
+        );
+        cr.rectangle(0., 0., f64::from(width), f64::from(height));
+        let _ = cr.fill();
+    });
+    swatch
 }
 
 fn hex_to_rgba(color: u32) -> gdk::RGBA {

@@ -1060,7 +1060,7 @@ impl Ui {
                         menu,
                         pop,
                         "document-save-as-symbolic",
-                        "Exportar catálogo da seleção…",
+                        "Abrir estúdio da seleção…",
                         move || {
                             library_export::choose(
                                 &window,
@@ -2126,7 +2126,7 @@ fn build(app: &adw::Application) {
     let select_all = gtk::Button::with_label("Selecionar tudo");
     select_all.add_css_class("flat");
     menu.append(&select_all);
-    let export_catalog = gtk::Button::with_label("Exportar catálogo…");
+    let export_catalog = gtk::Button::with_label("Estúdio do catálogo…");
     export_catalog.add_css_class("flat");
     menu.append(&export_catalog);
     let hoops = gtk::Button::with_label("Ver compatibilidade de bastidores");
