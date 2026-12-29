@@ -1234,27 +1234,22 @@ AI-assisted development.
 
 Libraries, current catalog views and multi-selections open the "Estúdio do
 catálogo" inside the main application window, with a back button returning to
-the catalog. Its layout has a left layers panel, a central live preview with
-navigation and a right inspector with three tabs: "Catálogo" for title, price
-per thousand stitches, client/internal mode, format, layout, grid columns, card
-size and filename; "Página" for presets (Clássico, Rosa, Azul, Bege, Natal and
-Ano Novo), page/card background colors or images, preview background, text and
-accent colors and title/body fonts; and "Elemento" for editing the selected
-decoration.
+the catalog. Its layout keeps a central live preview with navigation and a
+right inspector with two tabs: "Catálogo" for title, price per thousand
+stitches, client/internal mode, format, layout, grid columns, card size and
+filename; and "Aparência" for ready-made presets and custom page/card
+backgrounds.
 
-The layers panel groups layers top-to-bottom: elements above the content,
-the catalog content layer, a background section with elements behind the
-content, and the page background base. Elements can be added from vector kinds
-(stars, sparkles, snowflakes, flowers, hearts, leaves, circles, confetti,
-ribbons, gifts, trees, moons and decorative corners) or imported as transparent
-raster images or SVG files. Layers can be reordered up/down across the
-content boundary, sent directly to the background or top, duplicated and
-removed. Selecting a layer selects the element in the preview immediately.
-Elements can be moved by dragging, resized from selection handles and rotated
-through the top rotation handle, or edited with X/Y, size, rotation, opacity,
-color, above/behind-content and quick-position controls. Element-only changes
-update the preview overlay without invalidating the cached base page. Presets
-seed coordinated colors, fonts and decorative element layouts.
+The appearance tab offers twelve presets with coordinated vertical gradients,
+card and preview colors, text colors, title/body fonts and baked-in decorative
+compositions: Clássico, Rosa, Azul, Bege, Lavanda, Verde, Outono, Páscoa,
+Natal, Ano Novo, Marinho and Papel. The Ano Novo preset uses a midnight-blue
+gradient with a restrained gold composition (corner ornaments, crescent moon,
+stars and sparkles), avoiding noisy confetti. Users can also override page and
+card backgrounds with a solid color or a local image; PNGs with transparency,
+JPEGs and SVG files are loaded and composited over the chosen background color
+or preset gradient. The separate element/layer editor was removed to keep the
+studio focused.
 
 The Client mode omits technical stitch counts, while the Internal mode shows
 stitch counts, color counts and an estimated embroidery time alongside
@@ -1279,19 +1274,20 @@ selection when a text field is not active. Selection badges, outlines and
 exclusion dimming are preview indicators only and are never rendered into final
 export files.
 
-Preview performance separates cached base-page textures from selection and
-decoration overlays. A base page is rendered once per generation/layout/page and
-reused; the next page is prefetched in the background after a render. Selection,
-inclusion, right-click and decoration placement actions only repaint lightweight
-Cairo overlays over the cached page texture, without reloading designs or
-re-encoding the page. Decoded designs are cached per item; base appearance,
-title, mode and price changes invalidate the base page cache deliberately.
+Preview performance separates cached base-page textures from selection
+overlays. A base page (including preset decorations and custom backgrounds) is
+rendered once per generation/layout/page and reused; the next page is prefetched
+in the background after a render. Selection, inclusion and right-click actions
+only repaint lightweight card overlays over the cached page texture, without
+reloading designs or re-encoding the page. Decoded designs are cached per item;
+appearance, title, mode and price changes invalidate the base page cache
+deliberately.
 
-127 tests, Clippy with warnings denied, formatting and locked builds passed. The
+126 tests, Clippy with warnings denied, formatting and locked builds passed. The
 automated catalog tests cover pagination, inclusion toggling, client/internal
 modes, card densities, title changes, price parsing and value formatting,
-preview caching, movable decoration elements, SVG loading with transparency,
-layer reordering across content boundaries, PDF page counts, PNG/JPG image
-sets, invalid names, duplicate destination protection and cancellation cleanup.
-The studio was not manually exercised in a GUI session; physical print output
-and very large library memory use were not measured.
+preview caching, preset rendering/export differences, SVG loading with
+transparency, PDF page counts, PNG/JPG image sets, invalid names, duplicate
+destination protection and cancellation cleanup. The studio was not manually
+exercised in a GUI session; physical print output and very large library memory
+use were not measured.
