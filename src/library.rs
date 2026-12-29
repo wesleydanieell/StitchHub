@@ -11,6 +11,37 @@ fn path_from_db_bytes(bytes: Vec<u8>) -> PathBuf {
     let path = unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(&bytes) };
     PathBuf::from(path.to_owned())
 }
+
+fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    Ok(strip_windows_verbatim(path.canonicalize()?))
+}
+
+// Rust's Windows canonicalize adds a \\?\ prefix and expands short names.
+// Normalize disk and UNC paths so stored roots match normal UI paths.
+#[cfg(windows)]
+fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    const VERBATIM: [u16; 4] = [92, 92, 63, 92];
+    const UNC: [u16; 4] = [85, 78, 67, 92];
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.starts_with(&VERBATIM) {
+        if wide.get(4..8).is_some_and(|prefix| prefix == UNC) {
+            let mut unc = vec![92, 92];
+            unc.extend_from_slice(&wide[8..]);
+            return PathBuf::from(OsString::from_wide(&unc));
+        }
+        if wide.get(5) == Some(&(b':' as u16)) {
+            return PathBuf::from(OsString::from_wide(&wide[4..]));
+        }
+    }
+    path
+}
+
+#[cfg(not(windows))]
+fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    path
+}
 // Keep deletion checks from observing a move before its favorite paths are remapped.
 pub(crate) static FAVORITE_PATHS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static SCAN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -309,7 +340,7 @@ impl Library {
     }
 
     pub fn scan(&mut self, root: &Path) -> Result<Scan> {
-        let path = root.canonicalize()?;
+        let path = canonical(root)?;
         if !path.is_dir() {
             return Err("Library root must be a directory".into());
         }
@@ -326,7 +357,7 @@ impl Library {
         if name.is_empty() {
             return Err("Informe um nome para a biblioteca".into());
         }
-        let path = root.canonicalize()?;
+        let path = canonical(root)?;
         if !path.is_dir() {
             return Err("Library root must be a directory".into());
         }
@@ -338,7 +369,7 @@ impl Library {
         let _guard = SCAN_LOCK
             .lock()
             .map_err(|_| "Library indexing lock poisoned")?;
-        let canonical = root.canonicalize()?;
+        let canonical = canonical(root)?;
         if canonical != root {
             return Err("Library root changed identity".into());
         }
@@ -394,7 +425,7 @@ impl Library {
 
     // Compare metadata without decoding files or writing persistent tables.
     pub(crate) fn needs_scan(&self, root: &Path) -> Result<bool> {
-        if root.canonicalize()? != root {
+        if canonical(root)? != root {
             return Err("Library root changed identity".into());
         }
         let mut stmt = self
@@ -704,12 +735,12 @@ mod tests {
     #[test]
     fn opens_upstream_catalog_with_metadata_only_and_no_favorites_table() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        let root = canonical(dir.path()).unwrap();
         let path = root.join("sample.exp");
         fs::write(&path, [10, 20]).unwrap();
         let db_path = root.join("library.sqlite3");
         let mut lib = Library::new(Connection::open(&db_path).unwrap()).unwrap();
-        lib.scan(root).unwrap();
+        lib.scan(&root).unwrap();
         lib.db
             .execute_batch(
                 "UPDATE designs SET preview=NULL; DROP TABLE favorites; PRAGMA user_version=2;",
@@ -718,7 +749,7 @@ mod tests {
         drop(lib);
 
         let lib = Library::new(Connection::open(&db_path).unwrap()).unwrap();
-        let entries = lib.entries_at(Some(root), Some(root)).unwrap();
+        let entries = lib.entries_at(Some(&root), Some(&root)).unwrap();
         assert_eq!(entries.len(), 1);
         assert!(entries[0].has_preview);
         assert!(lib.favorites().unwrap().is_empty());
@@ -961,9 +992,10 @@ mod tests {
 
     #[test]
     fn incremental_scan_and_removed_files() {
-        let temp =
+        let temp_path =
             std::env::temp_dir().join(format!("stitchhub-library-test-{}", std::process::id()));
-        fs::create_dir(&temp).unwrap();
+        fs::create_dir(&temp_path).unwrap();
+        let temp = canonical(&temp_path).unwrap();
         struct Cleanup(PathBuf);
         impl Drop for Cleanup {
             fn drop(&mut self) {
@@ -1016,7 +1048,7 @@ mod tests {
         );
         lib.forget(&temp.join("sub")).unwrap();
         assert!(temp.join("sub/a.PES").exists());
-        assert_eq!(lib.roots().unwrap(), vec![temp.canonicalize().unwrap()]);
+        assert_eq!(lib.roots().unwrap(), vec![canonical(&temp).unwrap()]);
         assert_eq!(lib.entries(None).unwrap().len(), 1);
         assert!(lib.entries(None).unwrap()[0].error.is_some());
         let (folders, files) = browse(&temp).unwrap();
