@@ -115,7 +115,7 @@ jobs:
       - name: Install Flatpak tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder elfutils
+          sudo apt-get install -y flatpak flatpak-builder elfutils
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub \
             org.gnome.Platform//50 \
@@ -202,15 +202,7 @@ jobs:
 
   macos:
     needs: version
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15-intel
-            arch: x86_64
-          - runner: macos-15
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -225,6 +217,7 @@ jobs:
         run: rustup toolchain install stable --profile minimal
       - name: Test, build and package DMG
         run: |
+          export PKG_CONFIG_PATH="$(brew --prefix sqlite)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
           cargo +stable test --locked
           cargo +stable build --release --locked
           bash packaging/macos.sh "$VERSION"
@@ -232,7 +225,7 @@ jobs:
           HOME="$tmp_home" "build/StitchHub.app/Contents/MacOS/stitchhub" queue list
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-${{ matrix.arch }}
+          name: macos-arm64
           path: dist/*.dmg
           if-no-files-found: error
 

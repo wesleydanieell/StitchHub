@@ -16,7 +16,6 @@ uploads the same files as workflow artifacts without publishing a release.
 | `StitchHub-<version>-windows-x86_64.msi` | Windows x86-64 | MSYS2 UCRT64 | Per-machine install under Program Files with a Start menu shortcut |
 | `StitchHub-<version>-windows-x86_64-portable.zip` | Windows x86-64 | MSYS2 UCRT64 | Extracted folder; run `stitchhub.exe` |
 | `StitchHub-<version>-macos-arm64.dmg` | Apple Silicon | macOS 15 arm64 runner | Contains `StitchHub.app` and an Applications shortcut |
-| `StitchHub-<version>-macos-x86_64.dmg` | Intel Mac | macOS 15 Intel runner | Same bundle layout |
 
 All packages include the application runtime dependencies (GTK4, Libadwaita,
 SQLite and related libraries) except the native Linux `.deb` and `.rpm`, which
@@ -48,7 +47,10 @@ Several practical limitations remain:
   Gatekeeper requires right-click → Open on first launch.
 - Windows packages currently target x86-64 only; there is no Windows ARM64 or
   32-bit build.
-- macOS builds are separate per architecture rather than a universal binary.
+- The macOS release currently targets Apple Silicon (`arm64`) only. Homebrew no
+  longer provides Intel bottles for current macOS runners, so a separate Intel
+  build would require another toolchain such as MacPorts or a maintained Intel
+  runner.
 - Machine discovery on Windows/macOS uses the local IPv4 route and the system
   `curl`, but does not parse platform ARP tables for neighbor prioritization.
 - The Brother legacy TLS `@SECLEVEL=1` cipher override is only passed to
@@ -66,8 +68,8 @@ A practical minimum release set is:
    for immutable distributions and Flathub-style distribution.
 2. **Windows:** MSI for normal users and the portable zip for users without
    administrator access.
-3. **macOS:** a DMG for each supported architecture (currently arm64 and
-   x86_64).
+3. **macOS:** a DMG for each supported architecture (currently Apple Silicon
+   arm64).
 
 Flatpak is optional for users who already have AppImage or distro packages, but
 it is the most robust option for Linux desktop distribution because it avoids

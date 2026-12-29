@@ -87,7 +87,7 @@ StitchHub is a development preview. Download a package for your desktop from
 | --- | --- |
 | Linux x86-64 | AppImage, `.deb`, `.rpm`, Flatpak bundle |
 | Windows x86-64 | `.msi` installer, portable `.zip` |
-| macOS | `.dmg` for Apple Silicon (`arm64`) and Intel (`x86_64`) |
+| macOS | `.dmg` for Apple Silicon (`arm64`) |
 
 Linux releases are built on Ubuntu 24.04. The AppImage needs no installation;
 on systems without FUSE, pass `--appimage-extract-and-run` to the AppImage. The

@@ -42,6 +42,19 @@ fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
 fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
     path
 }
+
+fn relative_key(path: &Path, root: &Path) -> Result<String> {
+    let relative = path.strip_prefix(root)?;
+    let text = utf8(relative)?;
+    #[cfg(windows)]
+    {
+        Ok(text.replace('\\', "/"))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(text.to_owned())
+    }
+}
 // Keep deletion checks from observing a move before its favorite paths are remapped.
 pub(crate) static FAVORITE_PATHS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static SCAN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -395,11 +408,11 @@ impl Library {
                     pending.push(entry.path());
                 } else if ty.is_file() && supported(&entry.path()) {
                     let path = entry.path();
-                    let name = utf8(path.strip_prefix(&root)?)?;
+                    let name = relative_key(&path, &root)?;
                     self.db
                         .prepare_cached("INSERT INTO seen VALUES (?1)")?
-                        .execute([name])?;
-                    index(&self.db, key, name, &path, &entry.metadata()?, &mut result)?;
+                        .execute([name.as_str()])?;
+                    index(&self.db, key, &name, &path, &entry.metadata()?, &mut result)?;
                 }
             }
         }
@@ -454,7 +467,7 @@ impl Library {
                     pending.push(path);
                 } else if ty.is_file() && supported(&path) {
                     let (size, modified, nanos) = signature(&entry.metadata()?);
-                    if known.remove(utf8(path.strip_prefix(root)?)?)
+                    if known.remove(&relative_key(&path, root)?)
                         != Some((size, modified, nanos, DECODER_VERSION))
                     {
                         return Ok(true);
@@ -525,8 +538,7 @@ impl Library {
     pub fn entries_at(&self, root: Option<&Path>, folder: Option<&Path>) -> Result<Vec<Entry>> {
         let prefix = match (root, folder) {
             (Some(root), Some(folder)) => {
-                let relative = folder.strip_prefix(root)?;
-                let name = utf8(relative)?;
+                let name = relative_key(folder, root)?;
                 Some(if name.is_empty() {
                     String::new()
                 } else {
