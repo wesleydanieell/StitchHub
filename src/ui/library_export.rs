@@ -2,8 +2,8 @@ use super::{Outcome, label, result, work};
 use crate::{
     library::{Entry, Library},
     library_export::{
-        CardSize, CatalogFields, CatalogMode, Document, ImageAsset, Layout, MeasureUnit,
-        OutputFormat, Preset, Style, export, page_size,
+        CardSize, CatalogFields, CatalogMode, DetailKind, Document, ImageAsset, Layout,
+        MeasureUnit, OutputFormat, Preset, Style, TemplateField, export, page_size,
     },
 };
 use adw::prelude::*;
@@ -302,9 +302,29 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
     price_summary.set_margin_end(6);
     pricing_page.append(&price_summary);
 
+    let templates = document.templates();
+    let price_template_group = adw::PreferencesGroup::builder()
+        .title("Label do valor")
+        .description("Tokens: {price}, {stitches}, {dimensions}, {colors}, {time}, {title}, {extension}, {width}, {height}. Tokens vazios ou desconhecidos são omitidos.")
+        .build();
+    let price_template_row = adw::EntryRow::builder()
+        .title("Modelo price_label_template")
+        .text(templates.price.as_str())
+        .build();
+    price_template_group.add(&price_template_row);
+    pricing_page.append(&price_template_group);
+    let price_template_preview = label("", "dim-label");
+    price_template_preview.set_wrap(true);
+    price_template_preview.set_halign(gtk::Align::Start);
+    price_template_preview.set_margin_start(6);
+    price_template_preview.set_margin_end(6);
+    pricing_page.append(&price_template_preview);
+
     let fields_group = adw::PreferencesGroup::builder()
         .title("Informações exibidas")
-        .description("Escolha o que aparece em cada matriz e a cor individual de cada valor.")
+        .description(
+            "Ative cada informação e use o botão de ajustes para cor, tamanho e modelo do texto.",
+        )
         .build();
     let dimensions_switch = adw::SwitchRow::builder()
         .title("Tamanho")
@@ -412,28 +432,94 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
     card_labels_group.add(&card_detail_size_row);
     text_page.append(&card_labels_group);
 
-    let detail_dimensions_color =
-        color_button("Cor do tamanho", style.borrow().detail_dimensions_color);
-    dimensions_switch.add_suffix(&detail_dimensions_color);
-    let detail_colors_color = color_button(
-        "Cor da quantidade de cores",
-        style.borrow().detail_colors_color,
+    let card_description_group = adw::PreferencesGroup::builder()
+        .title("Descrição geral dos cards")
+        .description("Linha extra abaixo de cada matriz usando os mesmos tokens do label do valor.")
+        .build();
+    let card_description_row = adw::EntryRow::builder()
+        .title("Modelo da descrição dos cards")
+        .text(templates.card_description.as_str())
+        .build();
+    card_description_group.add(&card_description_row);
+    let card_description_preview = label("", "dim-label");
+    card_description_preview.set_wrap(true);
+    card_description_preview.set_halign(gtk::Align::Start);
+    card_description_preview.set_margin_start(6);
+    card_description_preview.set_margin_end(6);
+    text_page.append(&card_description_group);
+    text_page.append(&card_description_preview);
+
+    let detail_specs = [
+        (
+            DetailKind::Dimensions,
+            TemplateField::Dimensions,
+            "Tamanho",
+            "{dimensions}",
+            dimensions_switch.clone(),
+            18.,
+        ),
+        (
+            DetailKind::Colors,
+            TemplateField::Colors,
+            "Quantidade de cores",
+            "{colors} cores",
+            colors_switch.clone(),
+            18.,
+        ),
+        (
+            DetailKind::Stitches,
+            TemplateField::Stitches,
+            "Quantidade de pontos",
+            "{stitches} pontos",
+            stitches_switch.clone(),
+            18.,
+        ),
+        (
+            DetailKind::Time,
+            TemplateField::Time,
+            "Tempo estimado",
+            "Tempo est.: ~{time}",
+            time_switch.clone(),
+            18.,
+        ),
+        (
+            DetailKind::Extension,
+            TemplateField::Extension,
+            "Extensão do arquivo",
+            ".{extension}",
+            extension_switch.clone(),
+            26.,
+        ),
+        (
+            DetailKind::Value,
+            TemplateField::Price,
+            "Valor",
+            "Valor: {price}",
+            value_switch.clone(),
+            18.,
+        ),
+    ];
+    let detail_controls = Rc::new(
+        detail_specs
+            .into_iter()
+            .map(
+                |(kind, template_field, title, template_hint, row, max_size)| {
+                    let controls = detail_controls(
+                        kind,
+                        template_field,
+                        title,
+                        template_hint,
+                        style.borrow().detail_color(kind),
+                        style.borrow().detail_size(kind),
+                        max_size,
+                        templates.get(template_field),
+                    );
+                    row.add_suffix(&controls.button);
+                    controls
+                },
+            )
+            .collect::<Vec<_>>(),
     );
-    colors_switch.add_suffix(&detail_colors_color);
-    let detail_stitches_color = color_button(
-        "Cor da quantidade de pontos",
-        style.borrow().detail_stitches_color,
-    );
-    stitches_switch.add_suffix(&detail_stitches_color);
-    let detail_time_color = color_button("Cor do tempo estimado", style.borrow().detail_time_color);
-    time_switch.add_suffix(&detail_time_color);
-    let detail_extension_color = color_button(
-        "Cor da extensão do arquivo",
-        style.borrow().detail_extension_color,
-    );
-    extension_switch.add_suffix(&detail_extension_color);
-    let detail_value_color = color_button("Cor do valor", style.borrow().detail_value_color);
-    value_switch.add_suffix(&detail_value_color);
 
     let preset_group = adw::PreferencesGroup::builder()
         .title("Predefinições")
@@ -885,17 +971,16 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         let card_color = card_color.clone();
         let header_title_color = header_title_color.clone();
         let header_title_size = header_title_size.clone();
+        let detail_controls = detail_controls.clone();
+        let price_template_row = price_template_row.clone();
+        let price_template_preview = price_template_preview.clone();
+        let card_description_row = card_description_row.clone();
+        let card_description_preview = card_description_preview.clone();
         let header_description_color = header_description_color.clone();
         let header_description_size = header_description_size.clone();
         let card_title_color = card_title_color.clone();
         let card_title_size = card_title_size.clone();
         let card_detail_size = card_detail_size.clone();
-        let detail_dimensions_color = detail_dimensions_color.clone();
-        let detail_colors_color = detail_colors_color.clone();
-        let detail_stitches_color = detail_stitches_color.clone();
-        let detail_time_color = detail_time_color.clone();
-        let detail_extension_color = detail_extension_color.clone();
-        let detail_value_color = detail_value_color.clone();
         let mode = mode.clone();
         let unit = unit.clone();
         let price_row = price_row.clone();
@@ -929,12 +1014,48 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
             card_title_color.set_rgba(&hex_to_rgba(current.card_title_color));
             card_title_size.set_value(current.card_title_size);
             card_detail_size.set_value(current.card_detail_size);
-            detail_dimensions_color.set_rgba(&hex_to_rgba(current.detail_dimensions_color));
-            detail_colors_color.set_rgba(&hex_to_rgba(current.detail_colors_color));
-            detail_stitches_color.set_rgba(&hex_to_rgba(current.detail_stitches_color));
-            detail_time_color.set_rgba(&hex_to_rgba(current.detail_time_color));
-            detail_extension_color.set_rgba(&hex_to_rgba(current.detail_extension_color));
-            detail_value_color.set_rgba(&hex_to_rgba(current.detail_value_color));
+            let templates = document.templates();
+            for controls in detail_controls.iter() {
+                controls
+                    .color
+                    .set_rgba(&hex_to_rgba(current.detail_color(controls.kind)));
+                controls.size.set_value(current.detail_size(controls.kind));
+                let template = templates.get(controls.template_field);
+                if controls.template.text().as_str() != template {
+                    controls.template.set_text(template);
+                }
+                let preview = document.preview_template(template);
+                controls.preview.set_text(&format!(
+                    "Prévia: {}",
+                    if preview.is_empty() { "—" } else { &preview }
+                ));
+            }
+            let price_template = templates.get(TemplateField::Price);
+            if price_template_row.text().as_str() != price_template {
+                price_template_row.set_text(price_template);
+            }
+            let price_preview = document.preview_template(price_template);
+            price_template_preview.set_text(&format!(
+                "Prévia: {}",
+                if price_preview.is_empty() {
+                    "—"
+                } else {
+                    &price_preview
+                }
+            ));
+            let card_description = templates.get(TemplateField::CardDescription);
+            if card_description_row.text().as_str() != card_description {
+                card_description_row.set_text(card_description);
+            }
+            let description_preview = document.preview_template(card_description);
+            card_description_preview.set_text(&format!(
+                "Prévia: {}",
+                if description_preview.is_empty() {
+                    "—"
+                } else {
+                    &description_preview
+                }
+            ));
             mode.set_selected(match current.mode {
                 CatalogMode::Client => 0,
                 CatalogMode::Internal => 1,
@@ -1396,24 +1517,6 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         (&card_title_color, |style: &mut Style, color| {
             style.card_title_color = color
         }),
-        (&detail_dimensions_color, |style: &mut Style, color| {
-            style.detail_dimensions_color = color
-        }),
-        (&detail_colors_color, |style: &mut Style, color| {
-            style.detail_colors_color = color
-        }),
-        (&detail_stitches_color, |style: &mut Style, color| {
-            style.detail_stitches_color = color
-        }),
-        (&detail_time_color, |style: &mut Style, color| {
-            style.detail_time_color = color
-        }),
-        (&detail_value_color, |style: &mut Style, color| {
-            style.detail_value_color = color
-        }),
-        (&detail_extension_color, |style: &mut Style, color| {
-            style.detail_extension_color = color
-        }),
     ] {
         let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
         button.connect_rgba_notify(move |button| {
@@ -1446,6 +1549,122 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
             }
             apply(&mut style.borrow_mut(), spin.value());
             apply_style();
+        });
+    }
+    for controls in detail_controls.iter() {
+        {
+            let (style, updating, apply_style) =
+                (style.clone(), updating.clone(), apply_style.clone());
+            let kind = controls.kind;
+            controls.color.connect_rgba_notify(move |button| {
+                if updating.get() {
+                    return;
+                }
+                style
+                    .borrow_mut()
+                    .set_detail_color(kind, color_to_hex(&button.rgba()));
+                apply_style();
+            });
+        }
+        {
+            let (style, updating, apply_style) =
+                (style.clone(), updating.clone(), apply_style.clone());
+            let kind = controls.kind;
+            controls.size.connect_value_changed(move |spin| {
+                if updating.get() {
+                    return;
+                }
+                style.borrow_mut().set_detail_size(kind, spin.value());
+                apply_style();
+            });
+        }
+        {
+            let (document, updating, sync_controls, sync, refresh_base) = (
+                document.clone(),
+                updating.clone(),
+                sync_controls.clone(),
+                sync.clone(),
+                refresh_base.clone(),
+            );
+            let field = controls.template_field;
+            let preview = controls.preview.clone();
+            controls.template.connect_changed(move |entry| {
+                if updating.get() {
+                    return;
+                }
+                let template = entry.text().to_string();
+                document.set_template(field, &template);
+                let rendered = document.preview_template(&template);
+                preview.set_text(&format!(
+                    "Prévia: {}",
+                    if rendered.is_empty() {
+                        "—"
+                    } else {
+                        &rendered
+                    }
+                ));
+                sync_controls();
+                sync();
+                refresh_base();
+            });
+        }
+    }
+    {
+        let (document, updating, sync_controls, sync, refresh_base) = (
+            document.clone(),
+            updating.clone(),
+            sync_controls.clone(),
+            sync.clone(),
+            refresh_base.clone(),
+        );
+        let preview = price_template_preview.clone();
+        price_template_row.connect_changed(move |row| {
+            if updating.get() {
+                return;
+            }
+            let template = row.text().to_string();
+            document.set_template(TemplateField::Price, &template);
+            let rendered = document.preview_template(&template);
+            preview.set_text(&format!(
+                "Prévia: {}",
+                if rendered.is_empty() {
+                    "—"
+                } else {
+                    &rendered
+                }
+            ));
+            sync_controls();
+            sync();
+            refresh_base();
+        });
+    }
+    {
+        let (document, updating, sync_controls, sync, refresh_base) = (
+            document.clone(),
+            updating.clone(),
+            sync_controls.clone(),
+            sync.clone(),
+            refresh_base.clone(),
+        );
+        let preview = card_description_preview.clone();
+        card_description_row.connect_changed(move |row| {
+            if updating.get() {
+                return;
+            }
+            let template = row.text().to_string();
+            document.set_template(TemplateField::CardDescription, &template);
+            let rendered = document.preview_template(&template);
+            preview.set_text(&format!(
+                "Prévia: {}",
+                if rendered.is_empty() {
+                    "—"
+                } else {
+                    &rendered
+                }
+            ));
+            sync_controls();
+            sync();
+            refresh_base();
         });
     }
     bind_switch(
@@ -1801,6 +2020,98 @@ fn color_to_hex(color: &gdk::RGBA) -> u32 {
     ((color.red() * 255.).round().clamp(0., 255.) as u32) << 16
         | ((color.green() * 255.).round().clamp(0., 255.) as u32) << 8
         | (color.blue() * 255.).round().clamp(0., 255.) as u32
+}
+
+#[derive(Clone)]
+struct DetailControls {
+    kind: DetailKind,
+    template_field: TemplateField,
+    button: gtk::MenuButton,
+    color: gtk::ColorDialogButton,
+    size: gtk::SpinButton,
+    template: gtk::Entry,
+    preview: gtk::Label,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn detail_controls(
+    kind: DetailKind,
+    template_field: TemplateField,
+    title: &str,
+    template_hint: &str,
+    color_value: u32,
+    size_value: f64,
+    max_size: f64,
+    template_value: &str,
+) -> DetailControls {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.append(&label(title, "heading"));
+
+    let color_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let color_label = label("Cor", "dim-label");
+    color_label.set_hexpand(true);
+    color_label.set_halign(gtk::Align::Start);
+    let color = color_button(&format!("Cor de {title}"), color_value);
+    color_line.append(&color_label);
+    color_line.append(&color);
+    content.append(&color_line);
+
+    let size_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let size_label = label("Tamanho", "dim-label");
+    size_label.set_hexpand(true);
+    size_label.set_halign(gtk::Align::Start);
+    let size = gtk::SpinButton::with_range(6., max_size, 0.5);
+    size.set_digits(1);
+    size.set_value(size_value);
+    size.set_valign(gtk::Align::Center);
+    size.update_property(&[gtk::accessible::Property::Label(&format!(
+        "Tamanho de {title}"
+    ))]);
+    size_line.append(&size_label);
+    size_line.append(&size);
+    content.append(&size_line);
+
+    let template_label = label("Modelo do texto", "dim-label");
+    template_label.set_halign(gtk::Align::Start);
+    content.append(&template_label);
+    let template = gtk::Entry::builder()
+        .text(template_value)
+        .placeholder_text(template_hint)
+        .hexpand(true)
+        .build();
+    template.update_property(&[gtk::accessible::Property::Label(&format!(
+        "Modelo de texto para {title}"
+    ))]);
+    content.append(&template);
+    let preview = label("", "dim-label");
+    preview.set_wrap(true);
+    preview.set_halign(gtk::Align::Start);
+    content.append(&preview);
+
+    let popover = gtk::Popover::new();
+    popover.set_child(Some(&content));
+    let button = gtk::MenuButton::new();
+    button.set_icon_name("emblem-system-symbolic");
+    button.add_css_class("flat");
+    button.set_valign(gtk::Align::Center);
+    button.set_tooltip_text(Some("Cor, tamanho e modelo do texto"));
+    button.update_property(&[gtk::accessible::Property::Label(&format!(
+        "Personalizar {title}"
+    ))]);
+    button.set_popover(Some(&popover));
+    DetailControls {
+        kind,
+        template_field,
+        button,
+        color,
+        size,
+        template,
+        preview,
+    }
 }
 
 fn sidebar_page() -> gtk::Box {

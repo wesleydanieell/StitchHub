@@ -64,6 +64,68 @@ pub(crate) enum CatalogMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TemplateField {
+    Price,
+    Dimensions,
+    Colors,
+    Stitches,
+    Time,
+    Extension,
+    CardDescription,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct LabelTemplates {
+    pub price: String,
+    pub dimensions: String,
+    pub colors: String,
+    pub stitches: String,
+    pub time: String,
+    pub extension: String,
+    pub card_description: String,
+}
+
+impl Default for LabelTemplates {
+    fn default() -> Self {
+        Self {
+            price: "Valor: {price}".into(),
+            dimensions: "{dimensions}".into(),
+            colors: "{colors} cores".into(),
+            stitches: "{stitches} pontos".into(),
+            time: "Tempo est.: ~{time}".into(),
+            extension: ".{extension}".into(),
+            card_description: String::new(),
+        }
+    }
+}
+
+impl LabelTemplates {
+    pub(crate) fn get(&self, field: TemplateField) -> &str {
+        match field {
+            TemplateField::Price => &self.price,
+            TemplateField::Dimensions => &self.dimensions,
+            TemplateField::Colors => &self.colors,
+            TemplateField::Stitches => &self.stitches,
+            TemplateField::Time => &self.time,
+            TemplateField::Extension => &self.extension,
+            TemplateField::CardDescription => &self.card_description,
+        }
+    }
+
+    pub(crate) fn set(&mut self, field: TemplateField, value: &str) {
+        match field {
+            TemplateField::Price => self.price = value.to_owned(),
+            TemplateField::Dimensions => self.dimensions = value.to_owned(),
+            TemplateField::Colors => self.colors = value.to_owned(),
+            TemplateField::Stitches => self.stitches = value.to_owned(),
+            TemplateField::Time => self.time = value.to_owned(),
+            TemplateField::Extension => self.extension = value.to_owned(),
+            TemplateField::CardDescription => self.card_description = value.to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MeasureUnit {
     Millimeters,
     Centimeters,
@@ -146,12 +208,13 @@ impl Default for CatalogOptions {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum DetailKind {
+pub(crate) enum DetailKind {
     Dimensions,
     Colors,
     Stitches,
     Time,
     Value,
+    Extension,
     Auxiliary,
 }
 
@@ -272,10 +335,48 @@ pub(crate) struct Style {
     pub detail_time_color: u32,
     pub detail_value_color: u32,
     pub detail_extension_color: u32,
+    pub detail_dimensions_size: f64,
+    pub detail_colors_size: f64,
+    pub detail_stitches_size: f64,
+    pub detail_time_size: f64,
+    pub detail_value_size: f64,
+    pub detail_extension_size: f64,
     pub elements: Vec<DecorElement>,
 }
 
 impl Style {
+    pub(crate) fn detail_color(&self, kind: DetailKind) -> u32 {
+        detail_color(self, kind)
+    }
+
+    pub(crate) fn set_detail_color(&mut self, kind: DetailKind, color: u32) {
+        match kind {
+            DetailKind::Dimensions => self.detail_dimensions_color = color,
+            DetailKind::Colors => self.detail_colors_color = color,
+            DetailKind::Stitches => self.detail_stitches_color = color,
+            DetailKind::Time => self.detail_time_color = color,
+            DetailKind::Value => self.detail_value_color = color,
+            DetailKind::Extension => self.detail_extension_color = color,
+            DetailKind::Auxiliary => self.card_detail_color = color,
+        }
+    }
+
+    pub(crate) fn detail_size(&self, kind: DetailKind) -> f64 {
+        detail_size(self, kind)
+    }
+
+    pub(crate) fn set_detail_size(&mut self, kind: DetailKind, size: f64) {
+        match kind {
+            DetailKind::Dimensions => self.detail_dimensions_size = size,
+            DetailKind::Colors => self.detail_colors_size = size,
+            DetailKind::Stitches => self.detail_stitches_size = size,
+            DetailKind::Time => self.detail_time_size = size,
+            DetailKind::Value => self.detail_value_size = size,
+            DetailKind::Extension => self.detail_extension_size = size,
+            DetailKind::Auxiliary => self.card_detail_size = size,
+        }
+    }
+
     pub(crate) fn same_base(&self, other: &Self) -> bool {
         self.mode == other.mode
             && self.page_background == other.page_background
@@ -304,6 +405,12 @@ impl Style {
             && self.detail_time_color == other.detail_time_color
             && self.detail_value_color == other.detail_value_color
             && self.detail_extension_color == other.detail_extension_color
+            && self.detail_dimensions_size == other.detail_dimensions_size
+            && self.detail_colors_size == other.detail_colors_size
+            && self.detail_stitches_size == other.detail_stitches_size
+            && self.detail_time_size == other.detail_time_size
+            && self.detail_value_size == other.detail_value_size
+            && self.detail_extension_size == other.detail_extension_size
     }
 }
 
@@ -336,6 +443,12 @@ impl Default for Style {
             detail_time_color: 0x5e6670,
             detail_value_color: 0x5e6670,
             detail_extension_color: 0x1f252b,
+            detail_dimensions_size: 9.,
+            detail_colors_size: 9.,
+            detail_stitches_size: 9.,
+            detail_time_size: 9.,
+            detail_value_size: 9.,
+            detail_extension_size: 11.,
             elements: Vec::new(),
         }
     }
@@ -1419,6 +1532,14 @@ impl Item {
             .to_uppercase()
     }
 
+    fn extension_raw(&self) -> String {
+        self.path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_owned()
+    }
+
     fn load_design(&self) -> Option<&Design> {
         self.design
             .get_or_init(|| {
@@ -1444,6 +1565,7 @@ pub(crate) struct Document {
     included: Mutex<Vec<bool>>,
     price_per_thousand: Mutex<Option<f64>>,
     options: Mutex<CatalogOptions>,
+    templates: Mutex<LabelTemplates>,
     style: Mutex<Style>,
     generation: Mutex<u64>,
     preview_cache: Mutex<HashMap<PreviewKey, Arc<Vec<u8>>>>,
@@ -1472,6 +1594,7 @@ impl Document {
             included: Mutex::new(included),
             price_per_thousand: Mutex::new(None),
             options: Mutex::new(CatalogOptions::default()),
+            templates: Mutex::new(LabelTemplates::default()),
             style: Mutex::new(Style::default()),
             generation: Mutex::new(0),
             preview_cache: Mutex::new(HashMap::new()),
@@ -1518,6 +1641,36 @@ impl Document {
 
     pub(crate) fn fields(&self) -> CatalogFields {
         self.options().fields
+    }
+
+    pub(crate) fn templates(&self) -> LabelTemplates {
+        self.templates
+            .lock()
+            .map(|templates| templates.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_template(&self, field: TemplateField, template: &str) {
+        let changed = if let Ok(mut current) = self.templates.lock() {
+            let mut next = current.clone();
+            next.set(field, template);
+            let changed = next != *current;
+            *current = next;
+            changed
+        } else {
+            false
+        };
+        if changed {
+            self.invalidate_preview();
+        }
+    }
+
+    pub(crate) fn preview_template(&self, template: &str) -> String {
+        let index = self.included_indices().into_iter().next().unwrap_or(0);
+        self.items
+            .get(index)
+            .map(|item| self.render_template(template, item))
+            .unwrap_or_default()
     }
 
     fn update_options(&self, update: impl FnOnce(&mut CatalogOptions)) {
@@ -1738,16 +1891,49 @@ impl Document {
     }
 
     #[cfg(test)]
+    #[cfg(test)]
     fn display_title(&self, item: &Item) -> String {
         if self.options().fields.extension {
-            item.title()
+            format!("{}{}", item.stem(), self.extension_suffix(item))
         } else {
             item.stem()
         }
     }
 
+    fn extension_suffix(&self, item: &Item) -> String {
+        if !self.options().fields.extension {
+            return String::new();
+        }
+        let template = self.templates().extension;
+        self.render_template(&template, item)
+    }
+
+    fn token_value(&self, name: &str, item: &Item) -> Option<String> {
+        match name {
+            "title" => Some(item.title()),
+            "name" => Some(item.stem()),
+            "extension" => Some(item.extension_raw()),
+            "dimensions" => Some(self.format_dimensions(item)),
+            "width" => Some(format_measure(item.width, self.options())),
+            "height" => Some(format_measure(item.height, self.options())),
+            "colors" => Some(item.colors.to_string()),
+            "stitches" => Some(item.stitches.to_string()),
+            "time" => {
+                let seconds = crate::timing::Timing::REFERENCE.estimate(item.stitches, item.colors);
+                Some(crate::timing::duration(seconds))
+            }
+            "price" => self.item_value_label(item),
+            _ => None,
+        }
+    }
+
+    fn render_template(&self, template: &str, item: &Item) -> String {
+        render_template_with(template, |key| self.token_value(key, item))
+    }
+
     fn item_detail_lines(&self, item: &Item) -> Vec<DetailLine> {
         let fields = self.options().fields;
+        let templates = self.templates();
         let mut lines = Vec::new();
         if !item.has_preview {
             lines.push(DetailLine {
@@ -1756,38 +1942,59 @@ impl Document {
             });
         } else {
             if fields.dimensions {
-                lines.push(DetailLine {
-                    kind: DetailKind::Dimensions,
-                    text: self.format_dimensions(item),
-                });
+                let text = self.render_template(&templates.dimensions, item);
+                if !text.is_empty() {
+                    lines.push(DetailLine {
+                        kind: DetailKind::Dimensions,
+                        text,
+                    });
+                }
             }
             if fields.stitches {
-                lines.push(DetailLine {
-                    kind: DetailKind::Stitches,
-                    text: format!("{} pontos", item.stitches),
-                });
+                let text = self.render_template(&templates.stitches, item);
+                if !text.is_empty() {
+                    lines.push(DetailLine {
+                        kind: DetailKind::Stitches,
+                        text,
+                    });
+                }
             }
             if fields.colors {
-                lines.push(DetailLine {
-                    kind: DetailKind::Colors,
-                    text: format!("{} cores", item.colors),
-                });
+                let text = self.render_template(&templates.colors, item);
+                if !text.is_empty() {
+                    lines.push(DetailLine {
+                        kind: DetailKind::Colors,
+                        text,
+                    });
+                }
             }
             if fields.estimated_time {
-                let seconds = crate::timing::Timing::REFERENCE.estimate(item.stitches, item.colors);
+                let text = self.render_template(&templates.time, item);
+                if !text.is_empty() {
+                    lines.push(DetailLine {
+                        kind: DetailKind::Time,
+                        text,
+                    });
+                }
+            }
+        }
+        if fields.value && self.item_value_label(item).is_some() {
+            let text = self.render_template(&templates.price, item);
+            if !text.is_empty() {
                 lines.push(DetailLine {
-                    kind: DetailKind::Time,
-                    text: format!("Tempo est.: ~{}", crate::timing::duration(seconds)),
+                    kind: DetailKind::Value,
+                    text,
                 });
             }
         }
-        if fields.value
-            && let Some(value) = self.item_value_label(item)
-        {
-            lines.push(DetailLine {
-                kind: DetailKind::Value,
-                text: format!("Valor: {value}"),
-            });
+        if !templates.card_description.trim().is_empty() {
+            let text = self.render_template(&templates.card_description, item);
+            if !text.is_empty() {
+                lines.push(DetailLine {
+                    kind: DetailKind::Auxiliary,
+                    text,
+                });
+            }
         }
         lines
     }
@@ -1863,13 +2070,49 @@ impl Document {
     fn detail_lines(&self) -> usize {
         let options = self.options();
         let fields = options.fields;
-        let value = usize::from(fields.value && self.price_available(&options));
-        let preview_lines = usize::from(fields.dimensions)
-            + usize::from(fields.stitches || fields.colors)
-            + usize::from(fields.estimated_time)
-            + value;
-        let placeholder_lines = 1 + value;
+        let templates = self.templates();
+        let has = |template: &str| !template.trim().is_empty();
+        let value =
+            usize::from(fields.value && self.price_available(&options) && has(&templates.price));
+        let description = usize::from(has(&templates.card_description));
+        let preview_lines = usize::from(fields.dimensions && has(&templates.dimensions))
+            + usize::from(fields.stitches && has(&templates.stitches))
+            + usize::from(fields.colors && has(&templates.colors))
+            + usize::from(fields.estimated_time && has(&templates.time))
+            + value
+            + description;
+        let placeholder_lines = 1 + value + description;
         preview_lines.max(placeholder_lines).max(1)
+    }
+
+    fn grid_title_size(&self, style: &Style) -> f64 {
+        if self.options().fields.extension {
+            style.card_title_size.max(style.detail_extension_size)
+        } else {
+            style.card_title_size
+        }
+    }
+
+    fn max_detail_size(&self, style: &Style) -> f64 {
+        let options = self.options();
+        let fields = options.fields;
+        let mut size = style.card_detail_size;
+        if fields.dimensions {
+            size = size.max(style.detail_dimensions_size);
+        }
+        if fields.colors {
+            size = size.max(style.detail_colors_size);
+        }
+        if fields.stitches {
+            size = size.max(style.detail_stitches_size);
+        }
+        if fields.estimated_time {
+            size = size.max(style.detail_time_size);
+        }
+        if fields.value && self.price_available(&options) {
+            size = size.max(style.detail_value_size);
+        }
+        size
     }
 
     fn grid_metrics(&self, columns: usize, card_size: CardSize) -> GridMetrics {
@@ -1878,8 +2121,8 @@ impl Document {
             columns,
             card_size,
             self.detail_lines(),
-            style.card_title_size,
-            style.card_detail_size,
+            self.grid_title_size(&style),
+            self.max_detail_size(&style),
         )
     }
 
@@ -1889,8 +2132,8 @@ impl Document {
             items,
             layout,
             self.detail_lines(),
-            style.card_title_size,
-            style.card_detail_size,
+            self.grid_title_size(&style),
+            self.max_detail_size(&style),
         )
     }
 
@@ -2382,37 +2625,43 @@ impl Document {
             size,
             color,
             extension_color,
+            extension_size,
         } = placement;
-        select_font(cr, family, size, true);
         if !self.options().fields.extension {
+            select_font(cr, family, size, true);
             set_color(cr, color, 1.);
             let title = fit_text(cr, &sanitize(&item.stem()), max_width);
             cr.move_to(x, y);
             cr.show_text(&title)?;
             return Ok(());
         }
-        let full = sanitize(&item.title());
-        let (stem, suffix) = split_title_extension(&full);
+        let stem = sanitize(&item.stem());
+        let suffix = self.extension_suffix(item);
+        select_font(cr, family, size, true);
         if suffix.is_empty() {
             set_color(cr, color, 1.);
-            let title = fit_text(cr, &full, max_width);
+            let title = fit_text(cr, &stem, max_width);
             cr.move_to(x, y);
             cr.show_text(&title)?;
             return Ok(());
         }
+        select_font(cr, family, extension_size, true);
         let suffix_width = cr.text_extents(&suffix)?.x_advance();
         if suffix_width + 6. >= max_width {
+            select_font(cr, family, size, true);
             set_color(cr, color, 1.);
-            let title = fit_text(cr, &full, max_width);
+            let title = fit_text(cr, &format!("{stem}{suffix}"), max_width);
             cr.move_to(x, y);
             cr.show_text(&title)?;
             return Ok(());
         }
-        let stem = fit_text(cr, stem, max_width - suffix_width);
+        select_font(cr, family, size, true);
+        let stem = fit_text(cr, &stem, max_width - suffix_width);
         set_color(cr, color, 1.);
         cr.move_to(x, y);
         cr.show_text(&stem)?;
         let stem_width = cr.text_extents(&stem)?.x_advance();
+        select_font(cr, family, extension_size, true);
         set_color(cr, extension_color, 1.);
         cr.move_to(x + stem_width, y);
         cr.show_text(&suffix)?;
@@ -2501,16 +2750,18 @@ impl Document {
                 y: title_y,
                 max_width: text_width,
                 family: &theme.title_font,
-                size: metrics.title_size,
+                size: theme.card_title_size.clamp(6., 24.),
                 color: theme.card_title_color,
                 extension_color: theme.detail_extension_color,
+                extension_size: theme.detail_extension_size.clamp(6., 24.),
             },
         )?;
 
         let lines = self.item_detail_lines(item);
         for (line_index, line) in lines.iter().take(metrics.detail_lines).enumerate() {
             let value_line = line.kind == DetailKind::Value;
-            select_font(cr, &theme.body_font, metrics.detail_size, value_line);
+            let line_size = detail_size(theme, line.kind).clamp(5., 18.);
+            select_font(cr, &theme.body_font, line_size, value_line);
             set_color(cr, detail_color(theme, line.kind), 1.);
             let fitted = fit_text(cr, &sanitize(&line.text), text_width);
             cr.move_to(
@@ -2580,7 +2831,6 @@ impl Document {
             let lines = self.item_detail_lines(item);
 
             let title_size = theme.card_title_size.clamp(8., 16.);
-            let detail_size = theme.card_detail_size.clamp(6.5, 12.);
             self.draw_title(
                 ctx.cr,
                 item,
@@ -2592,13 +2842,16 @@ impl Document {
                     size: title_size,
                     color: theme.card_title_color,
                     extension_color: theme.detail_extension_color,
+                    extension_size: theme.detail_extension_size.clamp(6., 24.),
                 },
             )?;
 
             let detail_text = DetailTextStyle {
                 style: theme,
                 family: &theme.body_font,
-                size: detail_size,
+                offset: 0.,
+                min_size: 6.5,
+                max_size: 13.,
             };
             if let Some(first) = lines.first() {
                 draw_detail_segments(
@@ -2668,6 +2921,7 @@ impl Document {
         let item = &self.items[index];
         let theme = ctx.style;
         let width = f64::from(WIDTH) - 2. * PAGE_MARGIN;
+        let title_size = (theme.card_title_size + 5.5).clamp(14., 26.);
         self.draw_title(
             ctx.cr,
             item,
@@ -2676,13 +2930,15 @@ impl Document {
                 y: 104.,
                 max_width: width,
                 family: &theme.title_font,
-                size: (theme.card_title_size + 5.5).clamp(14., 26.),
+                size: title_size,
                 color: theme.card_title_color,
                 extension_color: theme.detail_extension_color,
+                extension_size: (theme.detail_extension_size
+                    + (title_size - theme.card_title_size))
+                    .clamp(8., 32.),
             },
         )?;
 
-        let detail_size = (theme.card_detail_size + 1.).clamp(7.5, 15.);
         let lines = self.item_detail_lines(item);
         let position = format!("Matriz {} de {}", ctx.page + 1, ctx.entries.len());
         let mut metadata = lines
@@ -2696,7 +2952,9 @@ impl Document {
             DetailTextStyle {
                 style: theme,
                 family: &theme.body_font,
-                size: detail_size,
+                offset: 1.,
+                min_size: 7.5,
+                max_size: 15.,
             },
             &metadata,
             PAGE_MARGIN,
@@ -2707,7 +2965,7 @@ impl Document {
             select_font(
                 ctx.cr,
                 &theme.body_font,
-                (theme.card_detail_size + 2.).clamp(9., 15.),
+                (detail_size(theme, DetailKind::Value) + 2.).clamp(9., 16.),
                 true,
             );
             set_color(ctx.cr, detail_color(theme, DetailKind::Value), 1.);
@@ -2950,6 +3208,16 @@ fn format_brl(value: f64) -> String {
     format!("R$ {grouped},{:02}", cents % 100)
 }
 
+fn format_measure(value: u16, options: CatalogOptions) -> String {
+    let value = f64::from(value) / options.unit.divisor();
+    let suffix = options.unit.suffix();
+    if options.round_size {
+        format!("{value:.0} {suffix}")
+    } else {
+        format!("{value:.1} {suffix}")
+    }
+}
+
 fn format_dimensions(width: u16, height: u16, options: CatalogOptions) -> String {
     let divisor = options.unit.divisor();
     let width = f64::from(width) / divisor;
@@ -2960,6 +3228,64 @@ fn format_dimensions(width: u16, height: u16, options: CatalogOptions) -> String
     } else {
         format!("{width:.1} × {height:.1} {suffix}")
     }
+}
+
+fn render_template_with(template: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let mut raw = String::new();
+    let mut characters = template.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '{' if characters.peek() == Some(&'{') => {
+                characters.next();
+                raw.push('{');
+            }
+            '}' if characters.peek() == Some(&'}') => {
+                characters.next();
+                raw.push('}');
+            }
+            '{' => {
+                let mut name = String::new();
+                let mut closed = false;
+                for next in characters.by_ref() {
+                    if next == '}' {
+                        closed = true;
+                        break;
+                    }
+                    name.push(next);
+                }
+                if closed {
+                    let key = name.trim().to_ascii_lowercase();
+                    if let Some(value) = lookup(&key)
+                        && !value.is_empty()
+                    {
+                        raw.push_str(&value);
+                    }
+                } else {
+                    raw.push('{');
+                    raw.push_str(&name);
+                }
+            }
+            '}' => raw.push('}'),
+            other => raw.push(other),
+        }
+    }
+    let mut normalized = String::new();
+    let mut previous_space = false;
+    for character in raw.chars() {
+        if character.is_whitespace() {
+            if !previous_space && !normalized.is_empty() {
+                normalized.push(' ');
+                previous_space = true;
+            }
+        } else {
+            normalized.push(character);
+            previous_space = false;
+        }
+    }
+    while normalized.ends_with(' ') {
+        normalized.pop();
+    }
+    normalized
 }
 
 fn draw_focus_ring(
@@ -3268,16 +3594,20 @@ fn detail_color(style: &Style, kind: DetailKind) -> u32 {
         DetailKind::Stitches => style.detail_stitches_color,
         DetailKind::Time => style.detail_time_color,
         DetailKind::Value => style.detail_value_color,
+        DetailKind::Extension => style.detail_extension_color,
         DetailKind::Auxiliary => style.card_detail_color,
     }
 }
 
-fn split_title_extension(title: &str) -> (&str, String) {
-    match title.rsplit_once('.') {
-        Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => {
-            (stem, format!(".{extension}"))
-        }
-        _ => (title, String::new()),
+fn detail_size(style: &Style, kind: DetailKind) -> f64 {
+    match kind {
+        DetailKind::Dimensions => style.detail_dimensions_size,
+        DetailKind::Colors => style.detail_colors_size,
+        DetailKind::Stitches => style.detail_stitches_size,
+        DetailKind::Time => style.detail_time_size,
+        DetailKind::Value => style.detail_value_size,
+        DetailKind::Extension => style.detail_extension_size,
+        DetailKind::Auxiliary => style.card_detail_size,
     }
 }
 
@@ -3289,13 +3619,16 @@ struct TitlePlacement<'a> {
     size: f64,
     color: u32,
     extension_color: u32,
+    extension_size: f64,
 }
 
 #[derive(Clone, Copy)]
 struct DetailTextStyle<'a> {
     style: &'a Style,
     family: &'a str,
-    size: f64,
+    offset: f64,
+    min_size: f64,
+    max_size: f64,
 }
 
 fn draw_detail_segments(
@@ -3309,7 +3642,9 @@ fn draw_detail_segments(
     let DetailTextStyle {
         style,
         family,
-        size,
+        offset,
+        min_size,
+        max_size,
     } = text_style;
     let mut cursor = x;
     for (index, (kind, text)) in segments.iter().enumerate() {
@@ -3317,6 +3652,7 @@ fn draw_detail_segments(
         if remaining <= 0. {
             break;
         }
+        let size = (detail_size(style, *kind) + offset).clamp(min_size, max_size);
         select_font(cr, family, size, *kind == DetailKind::Value);
         set_color(cr, detail_color(style, *kind), 1.);
         let prefix = if index == 0 { "" } else { " · " };
@@ -4317,6 +4653,67 @@ mod tests {
     }
 
     #[test]
+    fn label_templates_apply_tokens_after_pricing_and_fallback_safely() {
+        let source = tempfile::tempdir().unwrap();
+        let document = Document::new("Modelos", entries(source.path(), 2)).unwrap();
+        document.set_price_per_thousand(Some(100.));
+        let item = &document.items[0];
+        let price = document.item_value_label(item).unwrap();
+        document.set_template(
+            TemplateField::Price,
+            "{price} · {stitches} pontos · {dimensions}",
+        );
+        let lines = document.item_lines(item);
+        let value_line = lines
+            .iter()
+            .find(|line| line.contains(&price))
+            .expect("price template must apply after price calculation");
+        assert!(value_line.contains(&format!("{} pontos", item.stitches)));
+        assert!(value_line.contains("mm"));
+
+        assert_eq!(
+            document.preview_template("A {{literal}} {desconhecido} {colors}"),
+            format!("A {{literal}} {}", item.colors)
+        );
+        assert_eq!(
+            document.preview_template("Valor: {price}"),
+            format!("Valor: {price}")
+        );
+
+        document.set_template(TemplateField::Colors, "");
+        assert!(
+            !document
+                .item_lines(item)
+                .iter()
+                .any(|line| line.contains("cores"))
+        );
+        document.set_template(TemplateField::Dimensions, "{width} por {height}");
+        let lines = document.item_lines(item);
+        assert!(lines.iter().any(|line| line.contains("mm por")));
+        document.set_template(TemplateField::CardDescription, "Sob encomenda · {stitches}");
+        let lines = document.item_lines(item);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("Sob encomenda · "))
+        );
+        document.set_template(TemplateField::CardDescription, "");
+        assert!(
+            !document
+                .item_lines(item)
+                .iter()
+                .any(|line| line.starts_with("Sob encomenda"))
+        );
+        let mut fields = document.fields();
+        fields.extension = true;
+        document.set_fields(fields);
+        document.set_template(TemplateField::Extension, "[{extension}]");
+        assert_eq!(document.display_title(item), "matriz-00[pes]");
+        let preview = document.preview_template("{unknown}{price}");
+        assert_eq!(preview, price);
+    }
+
+    #[test]
     fn catalog_description_and_text_styles_customize_rendering() {
         let source = tempfile::tempdir().unwrap();
         let document = Document::new("Textos", entries(source.path(), 4)).unwrap();
@@ -4346,6 +4743,12 @@ mod tests {
         style.detail_time_color = 0x661188;
         style.detail_value_color = 0xaa2244;
         style.detail_extension_color = 0x2288aa;
+        style.detail_dimensions_size = 10.;
+        style.detail_colors_size = 10.;
+        style.detail_stitches_size = 10.;
+        style.detail_time_size = 10.;
+        style.detail_value_size = 11.;
+        style.detail_extension_size = 12.;
         assert!(document.set_style(style));
         let styled = document.preview_base(layout, 0).unwrap();
         assert!(!Arc::ptr_eq(&with_description, &styled));
@@ -4356,6 +4759,12 @@ mod tests {
         assert!(document.set_style(recolored));
         let value_recolored = document.preview_base(layout, 0).unwrap();
         assert!(!Arc::ptr_eq(&styled, &value_recolored));
+
+        let mut resized = document.style();
+        resized.detail_value_size = 14.;
+        assert!(document.set_style(resized));
+        let value_resized = document.preview_base(layout, 0).unwrap();
+        assert!(!Arc::ptr_eq(&value_recolored, &value_resized));
 
         let preset = Preset::Pink.style(CatalogMode::Client);
         assert_eq!(preset.header_title_color, preset.text_color);
