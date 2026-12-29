@@ -1237,8 +1237,11 @@ client-facing catalog. The export dialog follows the existing step-export
 workflow: a live page preview, page navigation, PDF/PNG/JPG formats, grid, list
 and one-design-per-page layouts, an editable catalog title, configurable
 filename, per-design inclusion checkboxes with select-all/clear controls,
-background progress and cancellation. The grid layout paginates across A4 pages
-and lets the user choose one to six columns; list and single-design layouts also
+background progress and cancellation. The preview keeps every matrix in place
+and dims excluded entries, so images can be selected directly: click selects
+only that item, Ctrl+click toggles one item and Shift+click selects a range
+(Ctrl+Shift+click adds a range). The grid layout paginates across A4 pages and
+lets the user choose one to six columns; list and single-design layouts also
 paginate. Unsupported or invalid entries are omitted from the catalog, while
 recognized formats without a decoder appear as format placeholders. PDF output
 is vector-based, and image exports publish a numbered folder atomically without
