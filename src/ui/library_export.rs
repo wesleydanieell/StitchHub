@@ -212,6 +212,11 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         .text(document.title())
         .build();
     group.add(&title_row);
+    let description_row = adw::EntryRow::builder()
+        .title("Descrição do catálogo")
+        .text(document.description())
+        .build();
+    group.add(&description_row);
     let mode_row = adw::ActionRow::builder()
         .title("Modo do catálogo")
         .activatable_widget(&mode)
@@ -336,6 +341,57 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
 
     let style = Rc::new(RefCell::new(document.style()));
     let updating = Rc::new(Cell::new(false));
+
+    let text_group = adw::PreferencesGroup::builder()
+        .title("Textos e labels")
+        .description("Personalize tamanho e cor do cabeçalho e dos textos dos cards.")
+        .build();
+    let (header_title_size_row, header_title_size) = spin_row(
+        "Tamanho do título",
+        12.,
+        32.,
+        0.5,
+        style.borrow().header_title_size,
+    );
+    text_group.add(&header_title_size_row);
+    let (header_title_color_row, header_title_color) =
+        color_row("Cor do título", style.borrow().header_title_color);
+    text_group.add(&header_title_color_row);
+    let (header_description_size_row, header_description_size) = spin_row(
+        "Tamanho da descrição",
+        7.,
+        20.,
+        0.5,
+        style.borrow().header_description_size,
+    );
+    text_group.add(&header_description_size_row);
+    let (header_description_color_row, header_description_color) =
+        color_row("Cor da descrição", style.borrow().header_description_color);
+    text_group.add(&header_description_color_row);
+    let (card_title_size_row, card_title_size) = spin_row(
+        "Tamanho do título do card",
+        7.,
+        20.,
+        0.5,
+        style.borrow().card_title_size,
+    );
+    text_group.add(&card_title_size_row);
+    let (card_title_color_row, card_title_color) =
+        color_row("Cor do título do card", style.borrow().card_title_color);
+    text_group.add(&card_title_color_row);
+    let (card_detail_size_row, card_detail_size) = spin_row(
+        "Tamanho dos detalhes do card",
+        5.5,
+        14.,
+        0.5,
+        style.borrow().card_detail_size,
+    );
+    text_group.add(&card_detail_size_row);
+    let (card_detail_color_row, card_detail_color) =
+        color_row("Cor dos detalhes do card", style.borrow().card_detail_color);
+    text_group.add(&card_detail_color_row);
+    catalog_page.append(&text_group);
+
     let appearance_page = gtk::Box::new(gtk::Orientation::Vertical, 16);
     appearance_page.set_margin_top(10);
     appearance_page.set_margin_bottom(12);
@@ -788,6 +844,14 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         let updating = updating.clone();
         let page_color = page_color.clone();
         let card_color = card_color.clone();
+        let header_title_color = header_title_color.clone();
+        let header_title_size = header_title_size.clone();
+        let header_description_color = header_description_color.clone();
+        let header_description_size = header_description_size.clone();
+        let card_title_color = card_title_color.clone();
+        let card_title_size = card_title_size.clone();
+        let card_detail_color = card_detail_color.clone();
+        let card_detail_size = card_detail_size.clone();
         let mode = mode.clone();
         let unit = unit.clone();
         let price_row = price_row.clone();
@@ -813,6 +877,14 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
             let fields = options.fields;
             page_color.set_rgba(&hex_to_rgba(current.page_background));
             card_color.set_rgba(&hex_to_rgba(current.card_background));
+            header_title_color.set_rgba(&hex_to_rgba(current.header_title_color));
+            header_title_size.set_value(current.header_title_size);
+            header_description_color.set_rgba(&hex_to_rgba(current.header_description_color));
+            header_description_size.set_value(current.header_description_size);
+            card_title_color.set_rgba(&hex_to_rgba(current.card_title_color));
+            card_title_size.set_value(current.card_title_size);
+            card_detail_color.set_rgba(&hex_to_rgba(current.card_detail_color));
+            card_detail_size.set_value(current.card_detail_size);
             mode.set_selected(match current.mode {
                 CatalogMode::Client => 0,
                 CatalogMode::Internal => 1,
@@ -1205,6 +1277,62 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
             refresh_base();
         });
     }
+    {
+        let (document, sync, refresh_base) = (document.clone(), sync.clone(), refresh_base.clone());
+        description_row.connect_changed(move |row| {
+            document.set_description(row.text().as_str());
+            sync();
+            refresh_base();
+        });
+    }
+    for (button, apply) in [
+        (
+            &header_title_color,
+            (|style: &mut Style, color| style.header_title_color = color) as fn(&mut Style, u32),
+        ),
+        (&header_description_color, |style: &mut Style, color| {
+            style.header_description_color = color
+        }),
+        (&card_title_color, |style: &mut Style, color| {
+            style.card_title_color = color
+        }),
+        (&card_detail_color, |style: &mut Style, color| {
+            style.card_detail_color = color
+        }),
+    ] {
+        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
+        button.connect_rgba_notify(move |button| {
+            if updating.get() {
+                return;
+            }
+            apply(&mut style.borrow_mut(), color_to_hex(&button.rgba()));
+            apply_style();
+        });
+    }
+    for (spin, apply) in [
+        (
+            &header_title_size,
+            (|style: &mut Style, size| style.header_title_size = size) as fn(&mut Style, f64),
+        ),
+        (&header_description_size, |style: &mut Style, size| {
+            style.header_description_size = size
+        }),
+        (&card_title_size, |style: &mut Style, size| {
+            style.card_title_size = size
+        }),
+        (&card_detail_size, |style: &mut Style, size| {
+            style.card_detail_size = size
+        }),
+    ] {
+        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
+        spin.connect_value_changed(move |spin| {
+            if updating.get() {
+                return;
+            }
+            apply(&mut style.borrow_mut(), spin.value());
+            apply_style();
+        });
+    }
     bind_switch(
         &auto_price_row,
         updating.clone(),
@@ -1558,6 +1686,26 @@ fn color_to_hex(color: &gdk::RGBA) -> u32 {
     ((color.red() * 255.).round().clamp(0., 255.) as u32) << 16
         | ((color.green() * 255.).round().clamp(0., 255.) as u32) << 8
         | (color.blue() * 255.).round().clamp(0., 255.) as u32
+}
+
+fn spin_row(
+    title: &str,
+    min: f64,
+    max: f64,
+    step: f64,
+    value: f64,
+) -> (adw::ActionRow, gtk::SpinButton) {
+    let spin = gtk::SpinButton::with_range(min, max, step);
+    spin.set_digits(1);
+    spin.set_value(value);
+    spin.set_valign(gtk::Align::Center);
+    spin.update_property(&[gtk::accessible::Property::Label(title)]);
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .activatable_widget(&spin)
+        .build();
+    row.add_suffix(&spin);
+    (row, spin)
 }
 
 fn color_row(title: &str, color: u32) -> (adw::ActionRow, gtk::ColorDialogButton) {

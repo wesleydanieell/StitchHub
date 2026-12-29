@@ -16,7 +16,7 @@ const WIDTH: i32 = 595;
 const HEIGHT: i32 = 842;
 const RESOLUTION: i32 = 2;
 const PAGE_MARGIN: f64 = 32.;
-const CONTENT_TOP: f64 = 78.;
+const CONTENT_TOP: f64 = 90.;
 const CONTENT_BOTTOM: f64 = 806.;
 const GRID_GAP: f64 = 12.;
 const LIST_ROW_HEIGHT: f64 = 70.;
@@ -243,6 +243,14 @@ pub(crate) struct Style {
     pub accent_color: u32,
     pub title_font: String,
     pub body_font: String,
+    pub header_title_size: f64,
+    pub header_title_color: u32,
+    pub header_description_size: f64,
+    pub header_description_color: u32,
+    pub card_title_size: f64,
+    pub card_title_color: u32,
+    pub card_detail_size: f64,
+    pub card_detail_color: u32,
     pub elements: Vec<DecorElement>,
 }
 
@@ -261,6 +269,14 @@ impl Style {
             && self.accent_color == other.accent_color
             && self.title_font == other.title_font
             && self.body_font == other.body_font
+            && self.header_title_size == other.header_title_size
+            && self.header_title_color == other.header_title_color
+            && self.header_description_size == other.header_description_size
+            && self.header_description_color == other.header_description_color
+            && self.card_title_size == other.card_title_size
+            && self.card_title_color == other.card_title_color
+            && self.card_detail_size == other.card_detail_size
+            && self.card_detail_color == other.card_detail_color
     }
 }
 
@@ -279,6 +295,14 @@ impl Default for Style {
             accent_color: 0x3584e4,
             title_font: "Sans".into(),
             body_font: "Sans".into(),
+            header_title_size: 20.,
+            header_title_color: 0x1f252b,
+            header_description_size: 10.,
+            header_description_color: 0x5e6670,
+            card_title_size: 11.,
+            card_title_color: 0x1f252b,
+            card_detail_size: 9.,
+            card_detail_color: 0x5e6670,
             elements: Vec::new(),
         }
     }
@@ -1293,6 +1317,10 @@ impl Preset {
             }
         }
         style.elements = elements;
+        style.header_title_color = style.text_color;
+        style.header_description_color = style.muted_color;
+        style.card_title_color = style.text_color;
+        style.card_detail_color = style.muted_color;
         style
     }
 }
@@ -1372,6 +1400,7 @@ struct PreviewKey {
 
 pub(crate) struct Document {
     title: Mutex<String>,
+    description: Mutex<String>,
     items: Vec<Item>,
     included: Mutex<Vec<bool>>,
     price_per_thousand: Mutex<Option<f64>>,
@@ -1399,6 +1428,7 @@ impl Document {
             } else {
                 title
             }),
+            description: Mutex::new(String::new()),
             items,
             included: Mutex::new(included),
             price_per_thousand: Mutex::new(None),
@@ -1765,11 +1795,25 @@ impl Document {
     }
 
     fn grid_metrics(&self, columns: usize, card_size: CardSize) -> GridMetrics {
-        grid_metrics(columns, card_size, self.detail_lines())
+        let style = self.style();
+        grid_metrics(
+            columns,
+            card_size,
+            self.detail_lines(),
+            style.card_title_size,
+            style.card_detail_size,
+        )
     }
 
     fn page_count_for(&self, items: usize, layout: Layout) -> usize {
-        page_count_for(items, layout, self.detail_lines())
+        let style = self.style();
+        page_count_for(
+            items,
+            layout,
+            self.detail_lines(),
+            style.card_title_size,
+            style.card_detail_size,
+        )
     }
 
     pub(crate) fn is_included(&self, index: usize) -> bool {
@@ -1795,6 +1839,20 @@ impl Document {
             } else {
                 title.to_owned()
             };
+        }
+        self.invalidate_preview();
+    }
+
+    pub(crate) fn description(&self) -> String {
+        self.description
+            .lock()
+            .map(|description| description.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_description(&self, description: &str) {
+        if let Ok(mut current) = self.description.lock() {
+            *current = description.trim().to_owned();
         }
         self.invalidate_preview();
     }
@@ -2204,12 +2262,23 @@ impl Document {
         total: usize,
         pages: usize,
     ) -> Result<()> {
-        select_font(cr, &style.title_font, 20., true);
-        set_color(cr, style.text_color, 1.);
-        let title = fit_text(cr, &sanitize(title), f64::from(WIDTH) - 2. * PAGE_MARGIN);
-        cr.move_to(PAGE_MARGIN, 37.);
+        let width = f64::from(WIDTH) - 2. * PAGE_MARGIN;
+        select_font(cr, &style.title_font, style.header_title_size, true);
+        set_color(cr, style.header_title_color, 1.);
+        let title = fit_text(cr, &sanitize(title), width);
+        cr.move_to(PAGE_MARGIN, 32.);
         cr.show_text(&title)?;
-        select_font(cr, &style.body_font, 10., false);
+        let description = sanitize(&self.description());
+        let description = description.trim();
+        let has_description = !description.is_empty();
+        if has_description {
+            select_font(cr, &style.body_font, style.header_description_size, false);
+            set_color(cr, style.header_description_color, 1.);
+            let description = fit_text(cr, description, width);
+            cr.move_to(PAGE_MARGIN, 56.);
+            cr.show_text(&description)?;
+        }
+        select_font(cr, &style.body_font, 9., false);
         set_color(cr, style.muted_color, 1.);
         let count = if selected == total {
             format!("{total} {}", if total == 1 { "matriz" } else { "matrizes" })
@@ -2230,13 +2299,15 @@ impl Document {
             "{kind} · {count}{average} · {pages} {}",
             if pages == 1 { "página" } else { "páginas" }
         );
-        let subtitle = fit_text(cr, &subtitle, f64::from(WIDTH) - 2. * PAGE_MARGIN);
-        cr.move_to(PAGE_MARGIN, 55.);
+        let subtitle = fit_text(cr, &subtitle, width);
+        let meta_y = if has_description { 76. } else { 54. };
+        let divider_y = if has_description { 84. } else { 66. };
+        cr.move_to(PAGE_MARGIN, meta_y);
         cr.show_text(&subtitle)?;
         set_color(cr, style.muted_color, 0.35);
         cr.set_line_width(0.8);
-        cr.move_to(PAGE_MARGIN, 66.);
-        cr.line_to(f64::from(WIDTH) - PAGE_MARGIN, 66.);
+        cr.move_to(PAGE_MARGIN, divider_y);
+        cr.line_to(f64::from(WIDTH) - PAGE_MARGIN, divider_y);
         cr.stroke()?;
         Ok(())
     }
@@ -2316,7 +2387,7 @@ impl Document {
         let text_width = (metrics.card_width - 2. * pad - 2.).max(10.);
         let title_y = y + pad + metrics.preview_height + 9. + metrics.title_size;
         select_font(cr, &theme.title_font, metrics.title_size, true);
-        set_color(cr, theme.text_color, 1.);
+        set_color(cr, theme.card_title_color, 1.);
         let title = fit_text(cr, &sanitize(&self.display_title(item)), text_width);
         cr.move_to(text_x, title_y);
         cr.show_text(&title)?;
@@ -2325,15 +2396,7 @@ impl Document {
         for (line_index, line) in lines.iter().take(metrics.detail_lines).enumerate() {
             let value_line = line.starts_with("Valor:");
             select_font(cr, &theme.body_font, metrics.detail_size, value_line);
-            set_color(
-                cr,
-                if value_line {
-                    theme.text_color
-                } else {
-                    theme.muted_color
-                },
-                1.,
-            );
+            set_color(cr, theme.card_detail_color, 1.);
             let fitted = fit_text(cr, &sanitize(line), text_width);
             cr.move_to(
                 text_x,
@@ -2401,14 +2464,16 @@ impl Document {
             let text_width = (width - 66. - 56.).max(10.);
             let (line1, line2) = self.list_lines(item);
 
-            select_font(ctx.cr, &theme.title_font, 11.5, true);
-            set_color(ctx.cr, theme.text_color, 1.);
+            let title_size = theme.card_title_size.clamp(8., 16.);
+            let detail_size = theme.card_detail_size.clamp(6.5, 12.);
+            select_font(ctx.cr, &theme.title_font, title_size, true);
+            set_color(ctx.cr, theme.card_title_color, 1.);
             let title = fit_text(ctx.cr, &sanitize(&self.display_title(item)), text_width);
             ctx.cr.move_to(text_x, y + 22.);
             ctx.cr.show_text(&title)?;
 
-            select_font(ctx.cr, &theme.body_font, 9., false);
-            set_color(ctx.cr, theme.muted_color, 1.);
+            select_font(ctx.cr, &theme.body_font, detail_size, false);
+            set_color(ctx.cr, theme.card_detail_color, 1.);
             let first = fit_text(ctx.cr, &sanitize(&line1), text_width);
             ctx.cr.move_to(text_x, y + 38.);
             ctx.cr.show_text(&first)?;
@@ -2417,7 +2482,7 @@ impl Document {
             ctx.cr.show_text(&second)?;
 
             select_font(ctx.cr, &theme.body_font, 8.5, false);
-            set_color(ctx.cr, theme.muted_color, 0.8);
+            set_color(ctx.cr, theme.card_detail_color, 0.8);
             let number = format!("#{:03}", position + 1);
             let number_width = ctx.cr.text_extents(&number)?.x_advance();
             ctx.cr
@@ -2466,14 +2531,24 @@ impl Document {
         let item = &self.items[index];
         let theme = ctx.style;
         let width = f64::from(WIDTH) - 2. * PAGE_MARGIN;
-        select_font(ctx.cr, &theme.title_font, 17., true);
-        set_color(ctx.cr, theme.text_color, 1.);
+        select_font(
+            ctx.cr,
+            &theme.title_font,
+            (theme.card_title_size + 5.5).clamp(14., 26.),
+            true,
+        );
+        set_color(ctx.cr, theme.card_title_color, 1.);
         let title = fit_text(ctx.cr, &sanitize(&self.display_title(item)), width);
         ctx.cr.move_to(PAGE_MARGIN, 104.);
         ctx.cr.show_text(&title)?;
 
-        select_font(ctx.cr, &theme.body_font, 10., false);
-        set_color(ctx.cr, theme.muted_color, 1.);
+        select_font(
+            ctx.cr,
+            &theme.body_font,
+            (theme.card_detail_size + 1.).clamp(7.5, 15.),
+            false,
+        );
+        set_color(ctx.cr, theme.card_detail_color, 1.);
         let details = self.single_details(item, ctx.page, ctx.entries.len());
         let details = fit_text(ctx.cr, &details, width);
         ctx.cr.move_to(PAGE_MARGIN, 124.);
@@ -2481,8 +2556,13 @@ impl Document {
         if self.options().fields.value
             && let Some(value) = self.item_value_label(item)
         {
-            select_font(ctx.cr, &theme.body_font, 11., true);
-            set_color(ctx.cr, theme.text_color, 1.);
+            select_font(
+                ctx.cr,
+                &theme.body_font,
+                (theme.card_detail_size + 2.).clamp(9., 15.),
+                true,
+            );
+            set_color(ctx.cr, theme.card_title_color, 1.);
             ctx.cr.move_to(PAGE_MARGIN, 143.);
             ctx.cr.show_text(&format!("Valor: {value}"))?;
         }
@@ -2641,7 +2721,13 @@ struct GridMetrics {
     detail_lines: usize,
 }
 
-fn grid_metrics(columns: usize, card_size: CardSize, detail_lines: usize) -> GridMetrics {
+fn grid_metrics(
+    columns: usize,
+    card_size: CardSize,
+    detail_lines: usize,
+    title_size: f64,
+    detail_size: f64,
+) -> GridMetrics {
     let columns = columns.clamp(1, 6);
     let detail_lines = detail_lines.max(1);
     let pad = 8.;
@@ -2654,8 +2740,8 @@ fn grid_metrics(columns: usize, card_size: CardSize, detail_lines: usize) -> Gri
         CardSize::Large => 1.28,
     };
     let preview_height = (preview_width * factor).max(8.);
-    let title_size = (card_width * 0.072).clamp(8.5, 11.5);
-    let detail_size = (title_size * 0.82).clamp(7., 9.5);
+    let title_size = title_size.clamp(6., 24.);
+    let detail_size = detail_size.clamp(5., 18.);
     let span = 1.35 + (detail_lines - 1) as f64 * 1.25 + 0.35;
     let text_height = title_size + detail_size * span;
     let card_height = pad + preview_height + 9. + text_height + pad;
@@ -2683,16 +2769,22 @@ fn list_metrics() -> ListMetrics {
     ListMetrics { rows }
 }
 
-fn page_count_for(items: usize, layout: Layout, detail_lines: usize) -> usize {
+fn page_count_for(
+    items: usize,
+    layout: Layout,
+    detail_lines: usize,
+    title_size: f64,
+    detail_size: f64,
+) -> usize {
     if items == 0 {
         return 0;
     }
     match layout {
         Layout::Single => items,
         Layout::List => items.div_ceil(list_metrics().rows),
-        Layout::Grid { columns, card_size } => {
-            items.div_ceil(grid_metrics(columns, card_size, detail_lines).per_page)
-        }
+        Layout::Grid { columns, card_size } => items.div_ceil(
+            grid_metrics(columns, card_size, detail_lines, title_size, detail_size).per_page,
+        ),
     }
 }
 
@@ -3995,6 +4087,42 @@ mod tests {
         document.set_style(styled);
         assert!(!document.fields().colors);
         assert!(document.fields().stitches);
+    }
+
+    #[test]
+    fn catalog_description_and_text_styles_customize_rendering() {
+        let source = tempfile::tempdir().unwrap();
+        let document = Document::new("Textos", entries(source.path(), 4)).unwrap();
+        let layout = Layout::Grid {
+            columns: 2,
+            card_size: CardSize::Standard,
+        };
+        let base_pages = document.page_count(layout);
+        let base = document.preview_base(layout, 0).unwrap();
+        document.set_description("  Bordados personalizados  ");
+        assert_eq!(document.description(), "Bordados personalizados");
+        let with_description = document.preview_base(layout, 0).unwrap();
+        assert!(!Arc::ptr_eq(&base, &with_description));
+
+        let mut style = document.style();
+        style.header_title_size = 24.;
+        style.header_title_color = 0xaa2233;
+        style.header_description_size = 12.;
+        style.header_description_color = 0x227744;
+        style.card_title_size = 15.;
+        style.card_title_color = 0x2244aa;
+        style.card_detail_size = 11.;
+        style.card_detail_color = 0x664422;
+        assert!(document.set_style(style));
+        let styled = document.preview_base(layout, 0).unwrap();
+        assert!(!Arc::ptr_eq(&with_description, &styled));
+        assert!(document.page_count(layout) >= base_pages);
+
+        let preset = Preset::Pink.style(CatalogMode::Client);
+        assert_eq!(preset.header_title_color, preset.text_color);
+        assert_eq!(preset.header_description_color, preset.muted_color);
+        assert_eq!(preset.card_title_color, preset.text_color);
+        assert_eq!(preset.card_detail_color, preset.muted_color);
     }
 
     #[test]
