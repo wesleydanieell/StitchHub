@@ -1232,24 +1232,29 @@ AI-assisted development.
 
 ## Library catalog export and studio
 
-Libraries, current catalog views and multi-selections open in a dedicated
-"Estúdio do catálogo" window. Its layout has a left layers panel, a central live
-preview with navigation and a right inspector with three tabs: "Catálogo" for
-title, price per thousand stitches, client/internal mode, format, layout, grid
-columns, card size and filename; "Página" for presets (Clássico, Rosa, Azul,
-Bege, Natal and Ano Novo), page/card background colors or images, preview
-background, text and accent colors and title/body fonts; and "Elemento" for
-editing the selected decoration.
+Libraries, current catalog views and multi-selections open the "Estúdio do
+catálogo" inside the main application window, with a back button returning to
+the catalog. Its layout has a left layers panel, a central live preview with
+navigation and a right inspector with three tabs: "Catálogo" for title, price
+per thousand stitches, client/internal mode, format, layout, grid columns, card
+size and filename; "Página" for presets (Clássico, Rosa, Azul, Bege, Natal and
+Ano Novo), page/card background colors or images, preview background, text and
+accent colors and title/body fonts; and "Elemento" for editing the selected
+decoration.
 
-The layers panel lists the page background layer, the catalog content layer and
-every decorative element layer. Elements can be added from thirteen vector
-kinds (stars, sparkles, snowflakes, flowers, hearts, leaves, circles, confetti,
-ribbons, gifts, trees, moons and decorative corners), selected, duplicated,
-removed, reordered up/down, toggled above or behind the content and placed by
-dragging directly in the preview or with X/Y, size, rotation, opacity and color
-controls plus quick-position presets. Element-only changes update the preview
-overlay without invalidating the cached base page. Presets seed coordinated
-colors, fonts and decorative element layouts.
+The layers panel groups layers top-to-bottom: elements above the content,
+the catalog content layer, a background section with elements behind the
+content, and the page background base. Elements can be added from vector kinds
+(stars, sparkles, snowflakes, flowers, hearts, leaves, circles, confetti,
+ribbons, gifts, trees, moons and decorative corners) or imported as transparent
+raster images or SVG files. Layers can be reordered up/down across the
+content boundary, sent directly to the background or top, duplicated and
+removed. Selecting a layer selects the element in the preview immediately.
+Elements can be moved by dragging, resized from selection handles and rotated
+through the top rotation handle, or edited with X/Y, size, rotation, opacity,
+color, above/behind-content and quick-position controls. Element-only changes
+update the preview overlay without invalidating the cached base page. Presets
+seed coordinated colors, fonts and decorative element layouts.
 
 The Client mode omits technical stitch counts, while the Internal mode shows
 stitch counts, color counts and an estimated embroidery time alongside
@@ -1282,10 +1287,11 @@ Cairo overlays over the cached page texture, without reloading designs or
 re-encoding the page. Decoded designs are cached per item; base appearance,
 title, mode and price changes invalidate the base page cache deliberately.
 
-125 tests, Clippy with warnings denied, formatting and locked builds passed. The
+127 tests, Clippy with warnings denied, formatting and locked builds passed. The
 automated catalog tests cover pagination, inclusion toggling, client/internal
 modes, card densities, title changes, price parsing and value formatting,
-preview caching, movable decoration elements, PDF page counts, PNG/JPG image
+preview caching, movable decoration elements, SVG loading with transparency,
+layer reordering across content boundaries, PDF page counts, PNG/JPG image
 sets, invalid names, duplicate destination protection and cancellation cleanup.
 The studio was not manually exercised in a GUI session; physical print output
 and very large library memory use were not measured.
