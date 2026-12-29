@@ -2,11 +2,12 @@ use crate::{library::Entry, pec::Design, stitch_steps::rgb};
 use cairo::{Context, Format, ImageSurface, PdfSurface};
 use gtk::{gio, prelude::*};
 use std::{
+    collections::HashMap,
     f64::consts::PI,
     fs::File,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -42,11 +43,183 @@ impl OutputFormat {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Layout {
-    Grid { columns: usize },
+    Grid { columns: usize, card_size: CardSize },
     List,
     Single,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum CardSize {
+    Compact,
+    Standard,
+    Large,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CatalogMode {
+    Client,
+    Internal,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Decoration {
+    None,
+    Frame,
+    Corners,
+    Stars,
+    Confetti,
+    Snowflakes,
+    Floral,
+}
+
+#[derive(Clone)]
+pub(crate) struct ImageAsset {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<Vec<u8>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Style {
+    pub mode: CatalogMode,
+    pub page_background: u32,
+    pub page_image: Option<Arc<ImageAsset>>,
+    pub card_background: u32,
+    pub card_image: Option<Arc<ImageAsset>>,
+    pub preview_background: u32,
+    pub text_color: u32,
+    pub muted_color: u32,
+    pub accent_color: u32,
+    pub title_font: String,
+    pub body_font: String,
+    pub decoration: Decoration,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            mode: CatalogMode::Client,
+            page_background: 0xf4f5f7,
+            page_image: None,
+            card_background: 0xffffff,
+            card_image: None,
+            preview_background: 0xf3f0e8,
+            text_color: 0x1f252b,
+            muted_color: 0x5e6670,
+            accent_color: 0x3584e4,
+            title_font: "Sans".into(),
+            body_font: "Sans".into(),
+            decoration: Decoration::None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Preset {
+    Classic,
+    Pink,
+    Blue,
+    Beige,
+    Christmas,
+    NewYear,
+}
+
+impl Preset {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Classic,
+        Self::Pink,
+        Self::Blue,
+        Self::Beige,
+        Self::Christmas,
+        Self::NewYear,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Clássico",
+            Self::Pink => "Rosa",
+            Self::Blue => "Azul",
+            Self::Beige => "Bege",
+            Self::Christmas => "Natal",
+            Self::NewYear => "Ano Novo",
+        }
+    }
+
+    pub(crate) fn style(self, mode: CatalogMode) -> Style {
+        match self {
+            Self::Classic => Style {
+                mode,
+                ..Style::default()
+            },
+            Self::Pink => Style {
+                mode,
+                page_background: 0xffeef5,
+                card_background: 0xffffff,
+                preview_background: 0xfff7fb,
+                text_color: 0x462332,
+                muted_color: 0x80596a,
+                accent_color: 0xd45a8a,
+                title_font: "Serif".into(),
+                body_font: "Sans".into(),
+                decoration: Decoration::Floral,
+                ..Style::default()
+            },
+            Self::Blue => Style {
+                mode,
+                page_background: 0xedf4ff,
+                card_background: 0xffffff,
+                preview_background: 0xf4f8ff,
+                text_color: 0x17324d,
+                muted_color: 0x52708c,
+                accent_color: 0x2f6fba,
+                title_font: "Sans".into(),
+                body_font: "Sans".into(),
+                decoration: Decoration::Frame,
+                ..Style::default()
+            },
+            Self::Beige => Style {
+                mode,
+                page_background: 0xf5efe4,
+                card_background: 0xfffdf8,
+                preview_background: 0xeee4d3,
+                text_color: 0x4b3a2a,
+                muted_color: 0x7c6a57,
+                accent_color: 0xb58b5a,
+                title_font: "Serif".into(),
+                body_font: "Sans".into(),
+                decoration: Decoration::Corners,
+                ..Style::default()
+            },
+            Self::Christmas => Style {
+                mode,
+                page_background: 0xf2f8f3,
+                card_background: 0xffffff,
+                preview_background: 0xf7fbf6,
+                text_color: 0x1f3a2e,
+                muted_color: 0x5e7369,
+                accent_color: 0xb3261e,
+                title_font: "Serif".into(),
+                body_font: "Sans".into(),
+                decoration: Decoration::Snowflakes,
+                ..Style::default()
+            },
+            Self::NewYear => Style {
+                mode,
+                page_background: 0x101826,
+                card_background: 0x1b263b,
+                preview_background: 0x24324a,
+                text_color: 0xf5f7fa,
+                muted_color: 0xb8c4d9,
+                accent_color: 0xf4c542,
+                title_font: "Sans".into(),
+                body_font: "Sans".into(),
+                decoration: Decoration::Confetti,
+                ..Style::default()
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,11 +280,21 @@ impl Item {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct PreviewKey {
+    generation: u64,
+    layout: Layout,
+    page: usize,
+}
+
 pub(crate) struct Document {
     title: Mutex<String>,
     items: Vec<Item>,
     included: Mutex<Vec<bool>>,
     price_per_thousand: Mutex<Option<f64>>,
+    style: Mutex<Style>,
+    generation: Mutex<u64>,
+    preview_cache: Mutex<HashMap<PreviewKey, Arc<Vec<u8>>>>,
 }
 
 impl Document {
@@ -135,7 +318,53 @@ impl Document {
             items,
             included: Mutex::new(included),
             price_per_thousand: Mutex::new(None),
+            style: Mutex::new(Style::default()),
+            generation: Mutex::new(0),
+            preview_cache: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub(crate) fn style(&self) -> Style {
+        self.style
+            .lock()
+            .map(|style| style.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_style(&self, style: Style) {
+        if let Ok(mut current) = self.style.lock() {
+            *current = style;
+        }
+        self.invalidate_preview();
+    }
+
+    fn detail_lines(&self) -> usize {
+        let base = match self.style().mode {
+            CatalogMode::Client => 2,
+            CatalogMode::Internal => 3,
+        };
+        base + usize::from(self.price_per_thousand().is_some())
+    }
+
+    fn grid_metrics(&self, columns: usize, card_size: CardSize) -> GridMetrics {
+        grid_metrics(columns, card_size, self.detail_lines())
+    }
+
+    fn page_count_for(&self, items: usize, layout: Layout) -> usize {
+        page_count_for(items, layout, self.detail_lines())
+    }
+
+    pub(crate) fn preview_generation(&self) -> u64 {
+        self.generation.lock().map(|value| *value).unwrap_or(0)
+    }
+
+    fn invalidate_preview(&self) {
+        if let Ok(mut generation) = self.generation.lock() {
+            *generation = generation.wrapping_add(1);
+        }
+        if let Ok(mut cache) = self.preview_cache.lock() {
+            cache.clear();
+        }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -182,6 +411,7 @@ impl Document {
         if let Ok(mut current) = self.price_per_thousand.lock() {
             *current = price.filter(|value| value.is_finite() && *value >= 0.);
         }
+        self.invalidate_preview();
     }
 
     pub(crate) fn price_per_thousand(&self) -> Option<f64> {
@@ -204,7 +434,9 @@ impl Document {
         Some(match layout {
             Layout::Single => index,
             Layout::List => index / list_metrics().rows,
-            Layout::Grid { columns } => index / grid_metrics(columns).per_page,
+            Layout::Grid { columns, card_size } => {
+                index / self.grid_metrics(columns, card_size).per_page
+            }
         })
     }
 
@@ -246,6 +478,7 @@ impl Document {
                 title.to_owned()
             };
         }
+        self.invalidate_preview();
     }
 
     fn included_indices(&self) -> Vec<usize> {
@@ -260,11 +493,11 @@ impl Document {
     }
 
     pub(crate) fn page_count(&self, layout: Layout) -> usize {
-        page_count_for(self.included_count(), layout)
+        self.page_count_for(self.included_count(), layout)
     }
 
     pub(crate) fn preview_page_count(&self, layout: Layout) -> usize {
-        page_count_for(self.items.len(), layout)
+        self.page_count_for(self.items.len(), layout)
     }
 
     #[cfg(test)]
@@ -283,6 +516,7 @@ impl Document {
         self.preview_state(layout, page, &selected, focus)
     }
 
+    #[cfg(test)]
     pub(crate) fn preview_state(
         &self,
         layout: Layout,
@@ -304,13 +538,185 @@ impl Document {
                 layout,
                 page,
                 &entries,
-                FocusState { selected, anchor },
+                FocusState {
+                    selected,
+                    anchor,
+                    preview: true,
+                },
                 &mut |_| true,
             )
         })?;
         let mut png = Vec::new();
         surface.write_to_png(&mut png)?;
         Ok(png)
+    }
+
+    pub(crate) fn preview_base(&self, layout: Layout, page: usize) -> Result<Arc<Vec<u8>>> {
+        if page >= self.preview_page_count(layout) {
+            return Err("Página do catálogo fora do intervalo.".into());
+        }
+        let generation = self.preview_generation();
+        let key = PreviewKey {
+            generation,
+            layout,
+            page,
+        };
+        if let Ok(cache) = self.preview_cache.lock()
+            && let Some(png) = cache.get(&key)
+        {
+            return Ok(png.clone());
+        }
+        let entries = (0..self.items.len())
+            .map(|index| (index, true))
+            .collect::<Vec<_>>();
+        let surface = self.raster(1.25, |cr| {
+            self.draw_page(
+                cr,
+                layout,
+                page,
+                &entries,
+                FocusState {
+                    selected: &[],
+                    anchor: None,
+                    preview: false,
+                },
+                &mut |_| true,
+            )
+        })?;
+        let mut png = Vec::new();
+        surface.write_to_png(&mut png)?;
+        let png = Arc::new(png);
+        if self.preview_generation() == generation
+            && let Ok(mut cache) = self.preview_cache.lock()
+        {
+            cache.insert(key, png.clone());
+        }
+        Ok(png)
+    }
+
+    pub(crate) fn draw_overlays(
+        &self,
+        cr: &Context,
+        layout: Layout,
+        page: usize,
+        selected: &[usize],
+        anchor: Option<usize>,
+    ) -> Result<()> {
+        if page >= self.preview_page_count(layout) {
+            return Ok(());
+        }
+        let flags = self.included_flags();
+        let style = self.style();
+        match layout {
+            Layout::Grid { columns, card_size } => {
+                let metrics = self.grid_metrics(columns, card_size);
+                let start = page * metrics.per_page;
+                let end = (start + metrics.per_page).min(self.items.len());
+                for (slot, index) in (start..end).enumerate() {
+                    let column = slot % metrics.columns;
+                    let row = slot / metrics.columns;
+                    let x = PAGE_MARGIN + column as f64 * (metrics.card_width + GRID_GAP);
+                    let y = CONTENT_TOP + row as f64 * (metrics.card_height + GRID_GAP);
+                    let included = flags.get(index).copied().unwrap_or(false);
+                    if !included {
+                        draw_excluded_overlay(
+                            cr,
+                            x,
+                            y,
+                            metrics.card_width,
+                            metrics.card_height,
+                            "Excluída",
+                            style.page_background,
+                        )?;
+                    }
+                    draw_selection_badge(cr, x + metrics.card_width - 13., y + 13., 7.5, included)?;
+                    if selected.contains(&index) {
+                        draw_focus_ring(
+                            cr,
+                            x,
+                            y,
+                            metrics.card_width,
+                            metrics.card_height,
+                            8.,
+                            if anchor == Some(index) { 3.4 } else { 2.2 },
+                        )?;
+                    }
+                }
+            }
+            Layout::List => {
+                let metrics = list_metrics();
+                let start = page * metrics.rows;
+                let end = (start + metrics.rows).min(self.items.len());
+                let width = f64::from(WIDTH) - 2. * PAGE_MARGIN;
+                for (row, index) in (start..end).enumerate() {
+                    let y = CONTENT_TOP + row as f64 * (LIST_ROW_HEIGHT + LIST_GAP);
+                    let included = flags.get(index).copied().unwrap_or(false);
+                    if !included {
+                        draw_excluded_overlay(
+                            cr,
+                            PAGE_MARGIN,
+                            y,
+                            width,
+                            LIST_ROW_HEIGHT,
+                            "Excluída",
+                            style.page_background,
+                        )?;
+                    }
+                    draw_selection_badge(
+                        cr,
+                        f64::from(WIDTH) - PAGE_MARGIN - 48.,
+                        y + LIST_ROW_HEIGHT / 2.,
+                        7.5,
+                        included,
+                    )?;
+                    if selected.contains(&index) {
+                        draw_focus_ring(
+                            cr,
+                            PAGE_MARGIN,
+                            y,
+                            width,
+                            LIST_ROW_HEIGHT,
+                            8.,
+                            if anchor == Some(index) { 3.4 } else { 2.2 },
+                        )?;
+                    }
+                }
+            }
+            Layout::Single => {
+                let included = flags.get(page).copied().unwrap_or(false);
+                let art_rect = (PAGE_MARGIN, 160., f64::from(WIDTH) - 2. * PAGE_MARGIN, 500.);
+                if !included {
+                    draw_excluded_overlay(
+                        cr,
+                        art_rect.0,
+                        art_rect.1,
+                        art_rect.2,
+                        art_rect.3,
+                        "Matriz excluída",
+                        style.page_background,
+                    )?;
+                }
+                draw_selection_badge(
+                    cr,
+                    art_rect.0 + art_rect.2 - 18.,
+                    art_rect.1 + 18.,
+                    10.,
+                    included,
+                )?;
+                if selected.contains(&page) {
+                    draw_focus_ring(
+                        cr,
+                        art_rect.0,
+                        art_rect.1,
+                        art_rect.2,
+                        art_rect.3,
+                        5.,
+                        if anchor == Some(page) { 3.6 } else { 2.4 },
+                    )?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn hit_test(&self, layout: Layout, page: usize, x: f64, y: f64) -> Option<usize> {
@@ -338,8 +744,8 @@ impl Document {
                 }
                 None
             }
-            Layout::Grid { columns } => {
-                let metrics = grid_metrics(columns);
+            Layout::Grid { columns, card_size } => {
+                let metrics = self.grid_metrics(columns, card_size);
                 let start = page * metrics.per_page;
                 for slot in 0..metrics.per_page {
                     let index = start + slot;
@@ -363,6 +769,129 @@ impl Document {
         }
     }
 
+    fn item_lines(&self, item: &Item) -> Vec<String> {
+        let style = self.style();
+        let mut lines = match style.mode {
+            CatalogMode::Client => {
+                if item.has_preview {
+                    vec![
+                        format!(
+                            "{:.1} × {:.1} mm",
+                            f64::from(item.width) / 10.,
+                            f64::from(item.height) / 10.
+                        ),
+                        format!("{} cores", item.colors),
+                    ]
+                } else {
+                    vec![format!("Formato {}", item.extension())]
+                }
+            }
+            CatalogMode::Internal => {
+                if item.has_preview {
+                    let seconds =
+                        crate::timing::Timing::REFERENCE.estimate(item.stitches, item.colors);
+                    vec![
+                        format!(
+                            "{:.1} × {:.1} mm",
+                            f64::from(item.width) / 10.,
+                            f64::from(item.height) / 10.
+                        ),
+                        format!("{} pontos · {} cores", item.stitches, item.colors),
+                        format!("Tempo est.: ~{}", crate::timing::duration(seconds)),
+                    ]
+                } else {
+                    vec![format!("Formato {}", item.extension()), "Sem prévia".into()]
+                }
+            }
+        };
+        if let Some(value) = self.item_value_label(item) {
+            lines.push(format!("Valor: {value}"));
+        }
+        lines
+    }
+
+    fn list_lines(&self, item: &Item) -> (String, String) {
+        let style = self.style();
+        if !item.has_preview {
+            let value = self
+                .item_value_label(item)
+                .map(|value| format!(" · Valor: {value}"))
+                .unwrap_or_default();
+            return (
+                format!("Formato {}", item.extension()),
+                format!("Sem prévia{value}"),
+            );
+        }
+        let dimensions = format!(
+            "{:.1} × {:.1} mm",
+            f64::from(item.width) / 10.,
+            f64::from(item.height) / 10.
+        );
+        let value = self
+            .item_value_label(item)
+            .map(|value| format!(" · Valor: {value}"))
+            .unwrap_or_default();
+        match style.mode {
+            CatalogMode::Client => (dimensions, format!("{} cores{value}", item.colors)),
+            CatalogMode::Internal => {
+                let seconds = crate::timing::Timing::REFERENCE.estimate(item.stitches, item.colors);
+                (
+                    format!(
+                        "{dimensions} · {} pontos · {} cores",
+                        item.stitches, item.colors
+                    ),
+                    format!("Tempo est.: ~{}{value}", crate::timing::duration(seconds)),
+                )
+            }
+        }
+    }
+
+    fn single_details(&self, item: &Item, position: usize, total: usize) -> String {
+        let style = self.style();
+        if !item.has_preview {
+            return match style.mode {
+                CatalogMode::Client => {
+                    format!(
+                        "Formato {} · Matriz {} de {}",
+                        item.extension(),
+                        position + 1,
+                        total
+                    )
+                }
+                CatalogMode::Internal => format!(
+                    "Sem prévia · formato {} · Matriz {} de {}",
+                    item.extension(),
+                    position + 1,
+                    total
+                ),
+            };
+        }
+        let dimensions = format!(
+            "{:.1} × {:.1} mm",
+            f64::from(item.width) / 10.,
+            f64::from(item.height) / 10.
+        );
+        match style.mode {
+            CatalogMode::Client => format!(
+                "{dimensions} · {} cores · Matriz {} de {}",
+                item.colors,
+                position + 1,
+                total
+            ),
+            CatalogMode::Internal => {
+                let seconds = crate::timing::Timing::REFERENCE.estimate(item.stitches, item.colors);
+                format!(
+                    "{dimensions} · {} pontos · {} cores · Tempo est.: ~{} · Matriz {} de {}",
+                    item.stitches,
+                    item.colors,
+                    crate::timing::duration(seconds),
+                    position + 1,
+                    total
+                )
+            }
+        }
+    }
+
     fn draw_page(
         &self,
         cr: &Context,
@@ -372,73 +901,196 @@ impl Document {
         focus: FocusState<'_>,
         on_item: &mut impl FnMut(usize) -> bool,
     ) -> Result<()> {
-        let pages = page_count_for(entries.len(), layout);
+        let pages = self.page_count_for(entries.len(), layout);
         let selected = entries.iter().filter(|(_, included)| *included).count();
         let title = self.title();
-        self.draw_background(cr)?;
-        self.draw_header(cr, &title, selected, entries.len(), pages)?;
+        let style = self.style();
+        self.draw_background(cr, &style)?;
+        self.draw_decorations(cr, &style, page)?;
+        self.draw_header(cr, &style, &title, selected, entries.len(), pages)?;
+        let context = PageContext {
+            cr,
+            style: &style,
+            page,
+            entries,
+            focus,
+        };
         match layout {
-            Layout::Grid { columns } => {
-                self.draw_grid(cr, columns, page, entries, focus, on_item)?;
+            Layout::Grid { columns, card_size } => {
+                let metrics = self.grid_metrics(columns, card_size);
+                self.draw_grid(&context, &metrics, on_item)?;
             }
-            Layout::List => self.draw_list(cr, page, entries, focus, on_item)?,
+            Layout::List => self.draw_list(&context, on_item)?,
             Layout::Single => {
                 if !on_item(page) {
                     return Err("Exportação cancelada".into());
                 }
                 let (index, included) = entries[page];
-                self.draw_single(
-                    cr,
-                    &self.items[index],
-                    page,
-                    entries.len(),
-                    SingleStyle {
-                        included,
-                        selected: focus.selected.contains(&index),
-                        anchor: focus.anchor == Some(index),
-                    },
-                )?;
+                self.draw_single(&context, index, included)?;
             }
         }
-        self.draw_footer(cr, page, pages)?;
+        self.draw_footer(cr, &style, page, pages)?;
         Ok(())
     }
 
-    fn draw_background(&self, cr: &Context) -> Result<()> {
-        cr.set_source_rgb(0.965, 0.969, 0.973);
+    fn draw_background(&self, cr: &Context, style: &Style) -> Result<()> {
+        set_color(cr, style.page_background, 1.);
         cr.paint()?;
+        if let Some(image) = style.page_image.as_deref() {
+            paint_image_cover(cr, image, 0., 0., f64::from(WIDTH), f64::from(HEIGHT), 0.)?;
+        }
+        Ok(())
+    }
+
+    fn draw_decorations(&self, cr: &Context, style: &Style, page: usize) -> Result<()> {
+        let accent = style.accent_color;
+        match style.decoration {
+            Decoration::None => {}
+            Decoration::Frame => {
+                set_color(cr, accent, 0.38);
+                cr.set_line_width(1.4);
+                rounded_rectangle(
+                    cr,
+                    14.,
+                    14.,
+                    f64::from(WIDTH) - 28.,
+                    f64::from(HEIGHT) - 28.,
+                    12.,
+                );
+                cr.stroke()?;
+                set_color(cr, accent, 0.16);
+                cr.set_line_width(0.8);
+                rounded_rectangle(
+                    cr,
+                    18.,
+                    18.,
+                    f64::from(WIDTH) - 36.,
+                    f64::from(HEIGHT) - 36.,
+                    9.,
+                );
+                cr.stroke()?;
+            }
+            Decoration::Corners => {
+                set_color(cr, accent, 0.55);
+                cr.set_line_width(2.4);
+                let inset = 18.;
+                let length = 28.;
+                for (x, y, dx, dy) in [
+                    (inset, inset, 1., 1.),
+                    (f64::from(WIDTH) - inset, inset, -1., 1.),
+                    (inset, f64::from(HEIGHT) - inset, 1., -1.),
+                    (
+                        f64::from(WIDTH) - inset,
+                        f64::from(HEIGHT) - inset,
+                        -1.,
+                        -1.,
+                    ),
+                ] {
+                    cr.move_to(x + dx * length, y);
+                    cr.line_to(x, y);
+                    cr.line_to(x, y + dy * length);
+                    cr.stroke()?;
+                }
+            }
+            Decoration::Stars => {
+                let count = 20;
+                for index in 0..count {
+                    let x = 24. + ((index * 97 + page * 31) % (WIDTH as usize - 48)) as f64;
+                    let y = 24. + ((index * 151 + page * 47) % (HEIGHT as usize - 48)) as f64;
+                    let radius = 2.5 + (index % 3) as f64;
+                    set_color(cr, accent, 0.14 + (index % 4) as f64 * 0.04);
+                    cr.move_to(x - radius, y);
+                    cr.line_to(x + radius, y);
+                    cr.move_to(x, y - radius);
+                    cr.line_to(x, y + radius);
+                    cr.set_line_width(0.8);
+                    cr.stroke()?;
+                }
+            }
+            Decoration::Confetti => {
+                let count = 30;
+                for index in 0..count {
+                    let x = 20. + ((index * 79 + page * 23) % (WIDTH as usize - 40)) as f64;
+                    let y = 20. + ((index * 137 + page * 41) % (HEIGHT as usize - 40)) as f64;
+                    let size = 2. + (index % 3) as f64;
+                    set_color(cr, accent, 0.15 + (index % 4) as f64 * 0.04);
+                    if index % 3 == 0 {
+                        cr.arc(x, y, size, 0., 2. * PI);
+                        cr.fill()?;
+                    } else {
+                        cr.rectangle(x, y, size * 1.6, size * 0.8);
+                        cr.fill()?;
+                    }
+                }
+            }
+            Decoration::Snowflakes => {
+                let count = 20;
+                for index in 0..count {
+                    let x = 24. + ((index * 89 + page * 37) % (WIDTH as usize - 48)) as f64;
+                    let y = 24. + ((index * 143 + page * 53) % (HEIGHT as usize - 48)) as f64;
+                    let radius = 3. + (index % 3) as f64;
+                    set_color(cr, accent, 0.20);
+                    cr.set_line_width(0.8);
+                    for angle in [0., PI / 3., 2. * PI / 3.] {
+                        cr.move_to(x - angle.cos() * radius, y - angle.sin() * radius);
+                        cr.line_to(x + angle.cos() * radius, y + angle.sin() * radius);
+                    }
+                    cr.stroke()?;
+                }
+            }
+            Decoration::Floral => {
+                for (x, y) in [
+                    (30., 30.),
+                    (f64::from(WIDTH) - 30., 30.),
+                    (30., f64::from(HEIGHT) - 30.),
+                    (f64::from(WIDTH) - 30., f64::from(HEIGHT) - 30.),
+                ] {
+                    set_color(cr, accent, 0.16);
+                    for petal in 0..5 {
+                        let angle = petal as f64 * 2. * PI / 5.;
+                        cr.arc(x + angle.cos() * 8., y + angle.sin() * 8., 5., 0., 2. * PI);
+                        cr.fill()?;
+                    }
+                    cr.arc(x, y, 4., 0., 2. * PI);
+                    cr.fill()?;
+                }
+            }
+        }
         Ok(())
     }
 
     fn draw_header(
         &self,
         cr: &Context,
+        style: &Style,
         title: &str,
         selected: usize,
         total: usize,
         pages: usize,
     ) -> Result<()> {
-        cr.set_source_rgb(0.12, 0.14, 0.17);
-        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-        cr.set_font_size(20.);
+        select_font(cr, &style.title_font, 20., true);
+        set_color(cr, style.text_color, 1.);
         let title = fit_text(cr, &sanitize(title), f64::from(WIDTH) - 2. * PAGE_MARGIN);
         cr.move_to(PAGE_MARGIN, 37.);
         cr.show_text(&title)?;
-        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
-        cr.set_font_size(10.);
-        cr.set_source_rgb(0.37, 0.40, 0.44);
+        select_font(cr, &style.body_font, 10., false);
+        set_color(cr, style.muted_color, 1.);
         let count = if selected == total {
             format!("{total} {}", if total == 1 { "matriz" } else { "matrizes" })
         } else {
             format!("{selected} de {total} selecionadas")
         };
+        let kind = match style.mode {
+            CatalogMode::Client => "Catálogo de matrizes",
+            CatalogMode::Internal => "Catálogo interno",
+        };
         let subtitle = format!(
-            "Catálogo de matrizes · {count} · {pages} {}",
+            "{kind} · {count} · {pages} {}",
             if pages == 1 { "página" } else { "páginas" }
         );
         cr.move_to(PAGE_MARGIN, 55.);
         cr.show_text(&subtitle)?;
-        cr.set_source_rgb(0.82, 0.84, 0.87);
+        set_color(cr, style.muted_color, 0.35);
         cr.set_line_width(0.8);
         cr.move_to(PAGE_MARGIN, 66.);
         cr.line_to(f64::from(WIDTH) - PAGE_MARGIN, 66.);
@@ -446,10 +1098,9 @@ impl Document {
         Ok(())
     }
 
-    fn draw_footer(&self, cr: &Context, page: usize, pages: usize) -> Result<()> {
-        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
-        cr.set_font_size(8.5);
-        cr.set_source_rgb(0.45, 0.48, 0.52);
+    fn draw_footer(&self, cr: &Context, style: &Style, page: usize, pages: usize) -> Result<()> {
+        select_font(cr, &style.body_font, 8.5, false);
+        set_color(cr, style.muted_color, 0.9);
         cr.move_to(PAGE_MARGIN, 824.);
         cr.show_text("StitchHub · Catálogo de matrizes")?;
         let page_label = format!("Página {} de {}", page + 1, pages);
@@ -461,37 +1112,35 @@ impl Document {
 
     fn draw_grid(
         &self,
-        cr: &Context,
-        columns: usize,
-        page: usize,
-        entries: &[(usize, bool)],
-        focus: FocusState<'_>,
+        ctx: &PageContext<'_>,
+        metrics: &GridMetrics,
         on_item: &mut impl FnMut(usize) -> bool,
     ) -> Result<()> {
-        let metrics = grid_metrics(columns);
-        let start = page * metrics.per_page;
-        let end = (start + metrics.per_page).min(entries.len());
+        let start = ctx.page * metrics.per_page;
+        let end = (start + metrics.per_page).min(ctx.entries.len());
         for (slot, position) in (start..end).enumerate() {
             if !on_item(position) {
                 return Err("Exportação cancelada".into());
             }
-            let (index, included) = entries[position];
+            let (index, included) = ctx.entries[position];
             let item = &self.items[index];
             let column = slot % metrics.columns;
             let row = slot / metrics.columns;
             let x = PAGE_MARGIN + column as f64 * (metrics.card_width + GRID_GAP);
             let y = CONTENT_TOP + row as f64 * (metrics.card_height + GRID_GAP);
             self.draw_grid_card(
-                cr,
+                ctx.cr,
                 item,
                 CardStyle {
+                    theme: ctx.style,
                     included,
-                    selected: focus.selected.contains(&index),
-                    anchor: focus.anchor == Some(index),
+                    selected: ctx.focus.selected.contains(&index),
+                    anchor: ctx.focus.anchor == Some(index),
+                    preview: ctx.focus.preview,
                 },
                 x,
                 y,
-                &metrics,
+                metrics,
             )?;
         }
         Ok(())
@@ -501,253 +1150,235 @@ impl Document {
         &self,
         cr: &Context,
         item: &Item,
-        style: CardStyle,
+        style: CardStyle<'_>,
         x: f64,
         y: f64,
         metrics: &GridMetrics,
     ) -> Result<()> {
         let CardStyle {
+            theme,
             included,
             selected,
             anchor,
+            preview,
         } = style;
-        cr.set_source_rgb(1., 1., 1.);
-        rounded_rectangle(cr, x, y, metrics.card_width, metrics.card_height, 8.);
-        cr.fill_preserve()?;
-        cr.set_source_rgb(0.86, 0.88, 0.90);
-        cr.set_line_width(0.7);
-        cr.stroke()?;
+        paint_card(cr, theme, x, y, metrics.card_width, metrics.card_height, 8.)?;
 
         let pad = 8.;
-        let preview = (metrics.card_width - 2. * pad).max(8.);
-        let preview_rect = (x + pad, y + pad, preview, preview);
-        let design = included.then(|| item.load_design()).flatten();
-        self.draw_art_loaded(cr, item, design, preview_rect)?;
+        let preview_width = (metrics.card_width - 2. * pad).max(8.);
+        let preview_rect = (x + pad, y + pad, preview_width, metrics.preview_height);
+        self.draw_art_loaded(cr, item, item.load_design(), preview_rect, theme)?;
 
         let text_x = x + pad + 1.;
         let text_width = (metrics.card_width - 2. * pad - 2.).max(10.);
-        let title_y = y + pad + preview + 9. + metrics.title_size;
-        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-        cr.set_font_size(metrics.title_size);
-        cr.set_source_rgb(0.12, 0.14, 0.17);
+        let title_y = y + pad + metrics.preview_height + 9. + metrics.title_size;
+        select_font(cr, &theme.title_font, metrics.title_size, true);
+        set_color(cr, theme.text_color, 1.);
         let title = fit_text(cr, &sanitize(&item.title()), text_width);
         cr.move_to(text_x, title_y);
         cr.show_text(&title)?;
 
-        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
-        cr.set_font_size(metrics.detail_size);
-        cr.set_source_rgb(0.37, 0.40, 0.44);
-        let (first, second) = item_details(item);
-        let first = fit_text(cr, &first, text_width);
-        cr.move_to(text_x, title_y + metrics.detail_size * 1.35);
-        cr.show_text(&first)?;
-        let second = fit_text(cr, &second, text_width);
-        cr.move_to(text_x, title_y + metrics.detail_size * 2.60);
-        cr.show_text(&second)?;
-        if let Some(value) = self.item_value_label(item) {
-            cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-            cr.set_font_size(metrics.detail_size);
-            cr.set_source_rgb(0.12, 0.14, 0.17);
-            let value = fit_text(cr, &format!("Valor: {value}"), text_width);
-            cr.move_to(text_x, title_y + metrics.detail_size * 3.85);
-            cr.show_text(&value)?;
-        }
-        if !included {
-            draw_excluded_overlay(
+        let lines = self.item_lines(item);
+        for (line_index, line) in lines.iter().take(metrics.detail_lines).enumerate() {
+            let value_line = line.starts_with("Valor:");
+            select_font(cr, &theme.body_font, metrics.detail_size, value_line);
+            set_color(
                 cr,
-                x,
-                y,
-                metrics.card_width,
-                metrics.card_height,
-                "Excluída",
-            )?;
+                if value_line {
+                    theme.text_color
+                } else {
+                    theme.muted_color
+                },
+                1.,
+            );
+            let fitted = fit_text(cr, &sanitize(line), text_width);
+            cr.move_to(
+                text_x,
+                title_y + metrics.detail_size * (1.35 + line_index as f64 * 1.25),
+            );
+            cr.show_text(&fitted)?;
         }
-        draw_selection_badge(cr, x + metrics.card_width - 13., y + 13., 7.5, included)?;
-        if selected {
-            draw_focus_ring(
-                cr,
-                x,
-                y,
-                metrics.card_width,
-                metrics.card_height,
-                8.,
-                if anchor { 3.4 } else { 2.2 },
-            )?;
-        }
-        Ok(())
-    }
-
-    fn draw_list(
-        &self,
-        cr: &Context,
-        page: usize,
-        entries: &[(usize, bool)],
-        focus: FocusState<'_>,
-        on_item: &mut impl FnMut(usize) -> bool,
-    ) -> Result<()> {
-        let metrics = list_metrics();
-        let start = page * metrics.rows;
-        let end = (start + metrics.rows).min(entries.len());
-        let width = f64::from(WIDTH) - 2. * PAGE_MARGIN;
-        for (row, position) in (start..end).enumerate() {
-            if !on_item(position) {
-                return Err("Exportação cancelada".into());
-            }
-            let (index, included) = entries[position];
-            let item = &self.items[index];
-            let y = CONTENT_TOP + row as f64 * (LIST_ROW_HEIGHT + LIST_GAP);
-            cr.set_source_rgb(1., 1., 1.);
-            rounded_rectangle(cr, PAGE_MARGIN, y, width, LIST_ROW_HEIGHT, 8.);
-            cr.fill_preserve()?;
-            cr.set_source_rgb(0.86, 0.88, 0.90);
-            cr.set_line_width(0.7);
-            cr.stroke()?;
-
-            let thumb = 48.;
-            let design = included.then(|| item.load_design()).flatten();
-            self.draw_art_loaded(cr, item, design, (PAGE_MARGIN + 8., y + 8., thumb, thumb))?;
-
-            let text_x = PAGE_MARGIN + 66.;
-            let text_width = (width - 66. - 56.).max(10.);
-            cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-            cr.set_font_size(11.5);
-            cr.set_source_rgb(0.12, 0.14, 0.17);
-            let title = fit_text(cr, &sanitize(&item.title()), text_width);
-            cr.move_to(text_x, y + 22.);
-            cr.show_text(&title)?;
-
-            cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
-            cr.set_font_size(9.);
-            cr.set_source_rgb(0.37, 0.40, 0.44);
-            let detail = fit_text(cr, &summary_detail(item), text_width);
-            cr.move_to(text_x, y + 38.);
-            cr.show_text(&detail)?;
-            if let Some(value) = self.item_value_label(item) {
-                cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-                cr.set_font_size(9.);
-                cr.set_source_rgb(0.12, 0.14, 0.17);
-                let value = fit_text(cr, &format!("Valor: {value}"), text_width);
-                cr.move_to(text_x, y + 54.);
-                cr.show_text(&value)?;
-            }
-
-            cr.set_font_size(8.5);
-            cr.set_source_rgb(0.55, 0.58, 0.62);
-            let number = format!("#{:03}", position + 1);
-            let number_width = cr.text_extents(&number)?.x_advance();
-            cr.move_to(f64::from(WIDTH) - PAGE_MARGIN - 12. - number_width, y + 39.);
-            cr.show_text(&number)?;
+        if preview {
             if !included {
-                draw_excluded_overlay(cr, PAGE_MARGIN, y, width, LIST_ROW_HEIGHT, "Excluída")?;
+                draw_excluded_overlay(
+                    cr,
+                    x,
+                    y,
+                    metrics.card_width,
+                    metrics.card_height,
+                    "Excluída",
+                    theme.page_background,
+                )?;
             }
-            draw_selection_badge(
-                cr,
-                f64::from(WIDTH) - PAGE_MARGIN - 48.,
-                y + LIST_ROW_HEIGHT / 2.,
-                7.5,
-                included,
-            )?;
-            if focus.selected.contains(&index) {
+            draw_selection_badge(cr, x + metrics.card_width - 13., y + 13., 7.5, included)?;
+            if selected {
                 draw_focus_ring(
                     cr,
-                    PAGE_MARGIN,
+                    x,
                     y,
-                    width,
-                    LIST_ROW_HEIGHT,
+                    metrics.card_width,
+                    metrics.card_height,
                     8.,
-                    if focus.anchor == Some(index) {
-                        3.4
-                    } else {
-                        2.2
-                    },
+                    if anchor { 3.4 } else { 2.2 },
                 )?;
             }
         }
         Ok(())
     }
 
-    fn draw_single(
+    fn draw_list(
         &self,
-        cr: &Context,
-        item: &Item,
-        position: usize,
-        total: usize,
-        style: SingleStyle,
+        ctx: &PageContext<'_>,
+        on_item: &mut impl FnMut(usize) -> bool,
     ) -> Result<()> {
-        let SingleStyle {
-            included,
-            selected,
-            anchor,
-        } = style;
+        let metrics = list_metrics();
+        let start = ctx.page * metrics.rows;
+        let end = (start + metrics.rows).min(ctx.entries.len());
         let width = f64::from(WIDTH) - 2. * PAGE_MARGIN;
-        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-        cr.set_font_size(17.);
-        cr.set_source_rgb(0.12, 0.14, 0.17);
-        let title = fit_text(cr, &sanitize(&item.title()), width);
-        cr.move_to(PAGE_MARGIN, 104.);
-        cr.show_text(&title)?;
+        let theme = ctx.style;
+        for (row, position) in (start..end).enumerate() {
+            if !on_item(position) {
+                return Err("Exportação cancelada".into());
+            }
+            let (index, included) = ctx.entries[position];
+            let item = &self.items[index];
+            let y = CONTENT_TOP + row as f64 * (LIST_ROW_HEIGHT + LIST_GAP);
+            paint_card(ctx.cr, theme, PAGE_MARGIN, y, width, LIST_ROW_HEIGHT, 8.)?;
 
-        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
-        cr.set_font_size(10.);
-        cr.set_source_rgb(0.37, 0.40, 0.44);
-        let details = if item.has_preview {
-            format!(
-                "{:.1} × {:.1} mm · {} pontos · {} cores · Matriz {} de {}",
-                f64::from(item.width) / 10.,
-                f64::from(item.height) / 10.,
-                item.stitches,
-                item.colors,
-                position + 1,
-                total
-            )
-        } else {
-            format!(
-                "Sem prévia · formato {} · Matriz {} de {}",
-                item.extension(),
-                position + 1,
-                total
-            )
-        };
-        cr.move_to(PAGE_MARGIN, 124.);
-        cr.show_text(&details)?;
+            let thumb = 48.;
+            self.draw_art_loaded(
+                ctx.cr,
+                item,
+                item.load_design(),
+                (PAGE_MARGIN + 8., y + 8., thumb, thumb),
+                theme,
+            )?;
+
+            let text_x = PAGE_MARGIN + 66.;
+            let text_width = (width - 66. - 56.).max(10.);
+            let (line1, line2) = self.list_lines(item);
+
+            select_font(ctx.cr, &theme.title_font, 11.5, true);
+            set_color(ctx.cr, theme.text_color, 1.);
+            let title = fit_text(ctx.cr, &sanitize(&item.title()), text_width);
+            ctx.cr.move_to(text_x, y + 22.);
+            ctx.cr.show_text(&title)?;
+
+            select_font(ctx.cr, &theme.body_font, 9., false);
+            set_color(ctx.cr, theme.muted_color, 1.);
+            let first = fit_text(ctx.cr, &sanitize(&line1), text_width);
+            ctx.cr.move_to(text_x, y + 38.);
+            ctx.cr.show_text(&first)?;
+            let second = fit_text(ctx.cr, &sanitize(&line2), text_width);
+            ctx.cr.move_to(text_x, y + 54.);
+            ctx.cr.show_text(&second)?;
+
+            select_font(ctx.cr, &theme.body_font, 8.5, false);
+            set_color(ctx.cr, theme.muted_color, 0.8);
+            let number = format!("#{:03}", position + 1);
+            let number_width = ctx.cr.text_extents(&number)?.x_advance();
+            ctx.cr
+                .move_to(f64::from(WIDTH) - PAGE_MARGIN - 12. - number_width, y + 39.);
+            ctx.cr.show_text(&number)?;
+            if ctx.focus.preview {
+                if !included {
+                    draw_excluded_overlay(
+                        ctx.cr,
+                        PAGE_MARGIN,
+                        y,
+                        width,
+                        LIST_ROW_HEIGHT,
+                        "Excluída",
+                        theme.page_background,
+                    )?;
+                }
+                draw_selection_badge(
+                    ctx.cr,
+                    f64::from(WIDTH) - PAGE_MARGIN - 48.,
+                    y + LIST_ROW_HEIGHT / 2.,
+                    7.5,
+                    included,
+                )?;
+                if ctx.focus.selected.contains(&index) {
+                    draw_focus_ring(
+                        ctx.cr,
+                        PAGE_MARGIN,
+                        y,
+                        width,
+                        LIST_ROW_HEIGHT,
+                        8.,
+                        if ctx.focus.anchor == Some(index) {
+                            3.4
+                        } else {
+                            2.2
+                        },
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_single(&self, ctx: &PageContext<'_>, index: usize, included: bool) -> Result<()> {
+        let item = &self.items[index];
+        let theme = ctx.style;
+        let width = f64::from(WIDTH) - 2. * PAGE_MARGIN;
+        select_font(ctx.cr, &theme.title_font, 17., true);
+        set_color(ctx.cr, theme.text_color, 1.);
+        let title = fit_text(ctx.cr, &sanitize(&item.title()), width);
+        ctx.cr.move_to(PAGE_MARGIN, 104.);
+        ctx.cr.show_text(&title)?;
+
+        select_font(ctx.cr, &theme.body_font, 10., false);
+        set_color(ctx.cr, theme.muted_color, 1.);
+        let details = self.single_details(item, ctx.page, ctx.entries.len());
+        let details = fit_text(ctx.cr, &details, width);
+        ctx.cr.move_to(PAGE_MARGIN, 124.);
+        ctx.cr.show_text(&details)?;
         if let Some(value) = self.item_value_label(item) {
-            cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-            cr.set_font_size(11.);
-            cr.set_source_rgb(0.12, 0.14, 0.17);
-            cr.move_to(PAGE_MARGIN, 143.);
-            cr.show_text(&format!("Valor: {value}"))?;
+            select_font(ctx.cr, &theme.body_font, 11., true);
+            set_color(ctx.cr, theme.text_color, 1.);
+            ctx.cr.move_to(PAGE_MARGIN, 143.);
+            ctx.cr.show_text(&format!("Valor: {value}"))?;
         }
 
-        let design = included.then(|| item.load_design()).flatten();
+        let design = item.load_design();
         let art_rect = (PAGE_MARGIN, 160., width, 500.);
-        self.draw_art_loaded(cr, item, design, art_rect)?;
-        if !included {
-            draw_excluded_overlay(
-                cr,
-                art_rect.0,
-                art_rect.1,
-                art_rect.2,
-                art_rect.3,
-                "Matriz excluída",
+        self.draw_art_loaded(ctx.cr, item, design, art_rect, theme)?;
+        if ctx.focus.preview {
+            if !included {
+                draw_excluded_overlay(
+                    ctx.cr,
+                    art_rect.0,
+                    art_rect.1,
+                    art_rect.2,
+                    art_rect.3,
+                    "Matriz excluída",
+                    theme.page_background,
+                )?;
+            }
+            draw_selection_badge(
+                ctx.cr,
+                art_rect.0 + art_rect.2 - 18.,
+                art_rect.1 + 18.,
+                10.,
+                included,
             )?;
-        }
-        draw_selection_badge(
-            cr,
-            art_rect.0 + art_rect.2 - 18.,
-            art_rect.1 + 18.,
-            10.,
-            included,
-        )?;
-        if selected {
-            draw_focus_ring(
-                cr,
-                art_rect.0,
-                art_rect.1,
-                art_rect.2,
-                art_rect.3,
-                5.,
-                if anchor { 3.6 } else { 2.4 },
-            )?;
+            if ctx.focus.selected.contains(&index) {
+                draw_focus_ring(
+                    ctx.cr,
+                    art_rect.0,
+                    art_rect.1,
+                    art_rect.2,
+                    art_rect.3,
+                    5.,
+                    if ctx.focus.anchor == Some(index) {
+                        3.6
+                    } else {
+                        2.4
+                    },
+                )?;
+            }
         }
 
         if let Some(design) = design {
@@ -761,17 +1392,17 @@ impl Document {
             let swatch = 16.;
             let mut x = PAGE_MARGIN;
             let y = 682.;
-            cr.set_font_size(9.);
-            cr.set_source_rgb(0.37, 0.40, 0.44);
-            cr.move_to(x, y - 7.);
-            cr.show_text("Cores da matriz")?;
+            select_font(ctx.cr, &theme.body_font, 9., false);
+            set_color(ctx.cr, theme.muted_color, 1.);
+            ctx.cr.move_to(x, y - 7.);
+            ctx.cr.show_text("Cores da matriz")?;
             for color in colors.into_iter().take(28) {
-                rgb(cr, color);
-                rounded_rectangle(cr, x, y, swatch, swatch, 3.);
-                cr.fill_preserve()?;
-                cr.set_source_rgb(0.78, 0.80, 0.83);
-                cr.set_line_width(0.6);
-                cr.stroke()?;
+                rgb(ctx.cr, color);
+                rounded_rectangle(ctx.cr, x, y, swatch, swatch, 3.);
+                ctx.cr.fill_preserve()?;
+                set_color(ctx.cr, theme.muted_color, 0.45);
+                ctx.cr.set_line_width(0.6);
+                ctx.cr.stroke()?;
                 x += swatch + 5.;
             }
         }
@@ -784,16 +1415,22 @@ impl Document {
         item: &Item,
         design: Option<&Design>,
         rect: (f64, f64, f64, f64),
+        style: &Style,
     ) -> Result<()> {
         let (x, y, width, height) = rect;
         cr.save()?;
         rounded_rectangle(cr, x, y, width, height, 5.);
-        cr.set_source_rgb(0.953, 0.941, 0.910);
+        let alpha = if style.card_image.is_some() {
+            0.82
+        } else {
+            1.0
+        };
+        set_color(cr, style.preview_background, alpha);
         cr.fill_preserve()?;
         cr.clip();
         match design {
             Some(design) => draw_design(cr, design, x, y, width, height),
-            None => draw_placeholder(cr, item, x, y, width, height)?,
+            None => draw_placeholder(cr, item, x, y, width, height, style.muted_color)?,
         }
         cr.restore()?;
         Ok(())
@@ -818,20 +1455,24 @@ impl Document {
 struct FocusState<'a> {
     selected: &'a [usize],
     anchor: Option<usize>,
+    preview: bool,
+}
+
+struct PageContext<'a> {
+    cr: &'a Context,
+    style: &'a Style,
+    page: usize,
+    entries: &'a [(usize, bool)],
+    focus: FocusState<'a>,
 }
 
 #[derive(Clone, Copy)]
-struct CardStyle {
+struct CardStyle<'a> {
+    theme: &'a Style,
     included: bool,
     selected: bool,
     anchor: bool,
-}
-
-#[derive(Clone, Copy)]
-struct SingleStyle {
-    included: bool,
-    selected: bool,
-    anchor: bool,
+    preview: bool,
 }
 
 struct GridMetrics {
@@ -839,20 +1480,30 @@ struct GridMetrics {
     per_page: usize,
     card_width: f64,
     card_height: f64,
+    preview_height: f64,
     title_size: f64,
     detail_size: f64,
+    detail_lines: usize,
 }
 
-fn grid_metrics(columns: usize) -> GridMetrics {
+fn grid_metrics(columns: usize, card_size: CardSize, detail_lines: usize) -> GridMetrics {
     let columns = columns.clamp(1, 6);
+    let detail_lines = detail_lines.max(1);
     let pad = 8.;
     let card_width =
         (f64::from(WIDTH) - 2. * PAGE_MARGIN - GRID_GAP * (columns as f64 - 1.)) / columns as f64;
-    let preview = (card_width - 2. * pad).max(8.);
+    let preview_width = (card_width - 2. * pad).max(8.);
+    let factor = match card_size {
+        CardSize::Compact => 0.64,
+        CardSize::Standard => 1.0,
+        CardSize::Large => 1.28,
+    };
+    let preview_height = (preview_width * factor).max(8.);
     let title_size = (card_width * 0.072).clamp(8.5, 11.5);
     let detail_size = (title_size * 0.82).clamp(7., 9.5);
-    let text_height = title_size + 4.1 * detail_size + 4.;
-    let card_height = pad + preview + 9. + text_height + pad;
+    let span = 1.35 + (detail_lines - 1) as f64 * 1.25 + 0.35;
+    let text_height = title_size + detail_size * span;
+    let card_height = pad + preview_height + 9. + text_height + pad;
     let available = CONTENT_BOTTOM - CONTENT_TOP;
     let rows = (((available + GRID_GAP) / (card_height + GRID_GAP)).floor() as usize).max(1);
     GridMetrics {
@@ -860,8 +1511,10 @@ fn grid_metrics(columns: usize) -> GridMetrics {
         per_page: columns * rows,
         card_width,
         card_height,
+        preview_height,
         title_size,
         detail_size,
+        detail_lines,
     }
 }
 
@@ -875,14 +1528,16 @@ fn list_metrics() -> ListMetrics {
     ListMetrics { rows }
 }
 
-fn page_count_for(items: usize, layout: Layout) -> usize {
+fn page_count_for(items: usize, layout: Layout, detail_lines: usize) -> usize {
     if items == 0 {
         return 0;
     }
     match layout {
         Layout::Single => items,
         Layout::List => items.div_ceil(list_metrics().rows),
-        Layout::Grid { columns } => items.div_ceil(grid_metrics(columns).per_page),
+        Layout::Grid { columns, card_size } => {
+            items.div_ceil(grid_metrics(columns, card_size, detail_lines).per_page)
+        }
     }
 }
 
@@ -983,13 +1638,13 @@ fn draw_excluded_overlay(
     width: f64,
     height: f64,
     text: &str,
+    background: u32,
 ) -> Result<()> {
-    cr.set_source_rgba(0.965, 0.969, 0.973, 0.74);
+    set_color(cr, background, 0.74);
     rounded_rectangle(cr, x, y, width, height, 8.);
     cr.fill()?;
     let font_size = (height * 0.085).clamp(7.5, 15.);
-    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-    cr.set_font_size(font_size);
+    select_font(cr, "Sans", font_size, true);
     let extents = cr.text_extents(text)?;
     let pill_width = extents.x_advance() + 12.;
     let pill_height = extents.height() + 8.;
@@ -1014,6 +1669,103 @@ fn draw_excluded_overlay(
         y + (height + extents.height()) / 2.,
     );
     cr.show_text(text)?;
+    Ok(())
+}
+
+fn set_color(cr: &Context, color: u32, alpha: f64) {
+    cr.set_source_rgba(
+        f64::from((color >> 16) & 255) / 255.,
+        f64::from((color >> 8) & 255) / 255.,
+        f64::from(color & 255) / 255.,
+        alpha,
+    );
+}
+
+fn select_font(cr: &Context, family: &str, size: f64, bold: bool) {
+    cr.select_font_face(
+        family,
+        cairo::FontSlant::Normal,
+        if bold {
+            cairo::FontWeight::Bold
+        } else {
+            cairo::FontWeight::Normal
+        },
+    );
+    cr.set_font_size(size);
+}
+
+fn image_surface(image: &ImageAsset) -> Result<ImageSurface> {
+    let width = image.width as i32;
+    let height = image.height as i32;
+    let length = image.width as usize * image.height as usize * 4;
+    if width <= 0 || height <= 0 || image.rgba.len() < length {
+        return Err("Imagem de fundo inválida.".into());
+    }
+    let mut data = Vec::with_capacity(length);
+    for pixel in image.rgba[..length].as_chunks::<4>().0 {
+        let alpha = u16::from(pixel[3]);
+        data.push(((u16::from(pixel[2]) * alpha + 127) / 255) as u8);
+        data.push(((u16::from(pixel[1]) * alpha + 127) / 255) as u8);
+        data.push(((u16::from(pixel[0]) * alpha + 127) / 255) as u8);
+        data.push(pixel[3]);
+    }
+    ImageSurface::create_for_data(data, Format::ARgb32, width, height, width * 4)
+        .map_err(Into::into)
+}
+
+fn paint_image_cover(
+    cr: &Context,
+    image: &ImageAsset,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    radius: f64,
+) -> Result<()> {
+    let surface = image_surface(image)?;
+    let image_width = f64::from(surface.width());
+    let image_height = f64::from(surface.height());
+    let scale = (width / image_width).max(height / image_height);
+    let drawn_width = image_width * scale;
+    let drawn_height = image_height * scale;
+    cr.save()?;
+    if radius > 0. {
+        rounded_rectangle(cr, x, y, width, height, radius);
+    } else {
+        cr.rectangle(x, y, width, height);
+    }
+    cr.clip();
+    cr.translate(
+        x + (width - drawn_width) / 2.,
+        y + (height - drawn_height) / 2.,
+    );
+    cr.scale(scale, scale);
+    cr.set_source_surface(&surface, 0., 0.)?;
+    cr.paint()?;
+    cr.restore()?;
+    Ok(())
+}
+
+fn paint_card(
+    cr: &Context,
+    style: &Style,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    radius: f64,
+) -> Result<()> {
+    if let Some(image) = style.card_image.as_deref() {
+        paint_image_cover(cr, image, x, y, width, height, radius)?;
+    } else {
+        set_color(cr, style.card_background, 1.);
+        rounded_rectangle(cr, x, y, width, height, radius);
+        cr.fill()?;
+    }
+    set_color(cr, style.muted_color, 0.30);
+    cr.set_line_width(0.7);
+    rounded_rectangle(cr, x, y, width, height, radius);
+    cr.stroke()?;
     Ok(())
 }
 
@@ -1068,15 +1820,15 @@ fn draw_placeholder(
     y: f64,
     width: f64,
     height: f64,
+    color: u32,
 ) -> Result<()> {
     let label = if item.extension().is_empty() {
         "MATRIZ".to_string()
     } else {
         item.extension()
     };
-    cr.set_source_rgb(0.42, 0.45, 0.49);
-    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-    cr.set_font_size((height * 0.16).clamp(9., 30.));
+    set_color(cr, color, 1.);
+    select_font(cr, "Sans", (height * 0.16).clamp(9., 30.), true);
     let extents = cr.text_extents(&label)?;
     cr.move_to(
         x + (width - extents.x_advance()) / 2.,
@@ -1142,7 +1894,7 @@ pub(crate) fn export(
         return Err("Selecione ao menos uma matriz para exportar.".into());
     }
     let total = active.len();
-    let pages = page_count_for(total, layout);
+    let pages = document.page_count_for(total, layout);
     let mut on_item = |index: usize| progress(index, total);
     match format {
         OutputFormat::Pdf => {
@@ -1161,6 +1913,7 @@ pub(crate) fn export(
                         FocusState {
                             selected: &[],
                             anchor: None,
+                            preview: false,
                         },
                         &mut on_item,
                     )?;
@@ -1201,6 +1954,7 @@ pub(crate) fn export(
                         FocusState {
                             selected: &[],
                             anchor: None,
+                            preview: false,
                         },
                         &mut on_item,
                     )
@@ -1295,7 +2049,10 @@ mod tests {
         let document = Document::new("Coleção de teste", entries).unwrap();
         assert_eq!(document.len(), 11);
         assert_eq!(document.page_count(Layout::Single), 11);
-        let grid = Layout::Grid { columns: 3 };
+        let grid = Layout::Grid {
+            columns: 3,
+            card_size: CardSize::Standard,
+        };
         assert!(document.page_count(grid) < document.len());
         assert!(document.page_count(grid) > 1);
         let list = Layout::List;
@@ -1382,7 +2139,10 @@ mod tests {
         assert!(!document.summary(1).unwrap().included);
         assert_eq!(document.hit_test(Layout::Single, 1, 300., 400.), Some(1));
         assert_eq!(document.hit_test(Layout::Single, 3, 300., 400.), None);
-        let grid_two = Layout::Grid { columns: 2 };
+        let grid_two = Layout::Grid {
+            columns: 2,
+            card_size: CardSize::Standard,
+        };
         assert_eq!(
             document.hit_test(grid_two, 0, PAGE_MARGIN + 1., CONTENT_TOP + 1.),
             Some(0)
@@ -1486,7 +2246,10 @@ mod tests {
                 out.path(),
                 "cancelado",
                 OutputFormat::Png,
-                Layout::Grid { columns: 2 },
+                Layout::Grid {
+                    columns: 2,
+                    card_size: CardSize::Standard,
+                },
                 |index, _| index < 1
             )
             .is_err()
@@ -1496,5 +2259,71 @@ mod tests {
             1,
             "cancelled image exports must not leave partial folders"
         );
+    }
+
+    #[test]
+    fn client_and_internal_modes_show_different_technical_detail() {
+        let source = tempfile::tempdir().unwrap();
+        let document = Document::new("Modos", entries(source.path(), 3)).unwrap();
+        let item = &document.items[0];
+        let client = document.item_lines(item).join(" | ");
+        assert!(!client.contains("pontos"));
+        assert!(!client.contains("Tempo"));
+        document.set_style(Style {
+            mode: CatalogMode::Internal,
+            decoration: Decoration::Stars,
+            page_background: 0xf0f0ff,
+            card_background: 0xffffff,
+            accent_color: 0x224488,
+            ..Style::default()
+        });
+        let internal = document.item_lines(item).join(" | ");
+        assert!(internal.contains("pontos"));
+        assert!(internal.contains("Tempo est."));
+        let (_colored, details) = document.list_lines(item);
+        assert!(details.contains("Tempo est."));
+        let pages_source = tempfile::tempdir().unwrap();
+        let client_preview = Document::new("Cliente", entries(pages_source.path(), 20)).unwrap();
+        let compact = Layout::Grid {
+            columns: 4,
+            card_size: CardSize::Compact,
+        };
+        let standard = Layout::Grid {
+            columns: 4,
+            card_size: CardSize::Standard,
+        };
+        let large = Layout::Grid {
+            columns: 4,
+            card_size: CardSize::Large,
+        };
+        assert!(client_preview.page_count(compact) <= client_preview.page_count(standard));
+        assert!(client_preview.page_count(standard) <= client_preview.page_count(large));
+        assert!(client_preview.page_count(compact) < client_preview.page_count(standard));
+    }
+
+    #[test]
+    fn base_preview_is_cached_until_style_or_title_changes() {
+        let source = tempfile::tempdir().unwrap();
+        let document = Document::new("Cache", entries(source.path(), 3)).unwrap();
+        let layout = Layout::Grid {
+            columns: 2,
+            card_size: CardSize::Standard,
+        };
+        let first = document.preview_base(layout, 0).unwrap();
+        let generation = document.preview_generation();
+        let second = document.preview_base(layout, 0).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(generation, document.preview_generation());
+        assert_ne!(
+            first.as_ref(),
+            &document.preview_state(layout, 0, &[0], Some(0)).unwrap()
+        );
+        document.set_title("Outro");
+        assert_ne!(generation, document.preview_generation());
+        let third = document.preview_base(layout, 0).unwrap();
+        assert!(!Arc::ptr_eq(&first, &third));
+        document.set_style(Preset::Christmas.style(CatalogMode::Internal));
+        let fourth = document.preview_base(layout, 0).unwrap();
+        assert!(!Arc::ptr_eq(&third, &fourth));
     }
 }

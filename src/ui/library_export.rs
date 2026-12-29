@@ -1,14 +1,17 @@
 use super::{Outcome, label, result, work};
 use crate::{
     library::{Entry, Library},
-    library_export::{Document, Layout, OutputFormat, export, page_size},
+    library_export::{
+        CardSize, CatalogMode, Decoration, Document, ImageAsset, Layout, OutputFormat, Preset,
+        Style, export, page_size,
+    },
 };
 use adw::prelude::*;
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, gdk_pixbuf, gio, glib};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
-    path::PathBuf,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc,
@@ -29,8 +32,8 @@ pub(super) fn choose(window: &gtk::Window, source: Source) {
         .title("Exportar catálogo")
         .transient_for(window)
         .modal(true)
-        .default_width(900)
-        .default_height(730)
+        .default_width(1040)
+        .default_height(760)
         .build();
     let base = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let header = adw::HeaderBar::new();
@@ -104,15 +107,16 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         "heading",
     );
     count_label.set_hexpand(true);
-    let select_all = gtk::Button::with_label("Incluir todas");
-    select_all.add_css_class("flat");
-    let clear_all = gtk::Button::with_label("Excluir todas");
-    clear_all.add_css_class("flat");
+    let include_all = gtk::Button::with_label("Incluir todas");
+    include_all.add_css_class("flat");
+    let exclude_all = gtk::Button::with_label("Excluir todas");
+    exclude_all.add_css_class("flat");
     let selection_toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     selection_toolbar.append(&count_label);
-    selection_toolbar.append(&select_all);
-    selection_toolbar.append(&clear_all);
+    selection_toolbar.append(&include_all);
+    selection_toolbar.append(&exclude_all);
     pane.append(&selection_toolbar);
+
     let picture = gtk::Picture::builder()
         .content_fit(gtk::ContentFit::Contain)
         .can_shrink(true)
@@ -122,13 +126,22 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             "Clique para selecionar · Shift+clique seleciona um intervalo · Clique direito inclui ou exclui do catálogo",
         )
         .build();
-    let frame = gtk::Overlay::new();
-    frame.add_css_class("card");
     picture.set_margin_top(10);
     picture.set_margin_bottom(10);
     picture.set_margin_start(10);
     picture.set_margin_end(10);
+    let overlay_area = gtk::DrawingArea::new();
+    overlay_area.set_hexpand(true);
+    overlay_area.set_vexpand(true);
+    overlay_area.set_margin_top(10);
+    overlay_area.set_margin_bottom(10);
+    overlay_area.set_margin_start(10);
+    overlay_area.set_margin_end(10);
+    let frame = gtk::Overlay::new();
+    frame.add_css_class("card");
     frame.set_child(Some(&picture));
+    frame.add_overlay(&overlay_area);
+    frame.set_measure_overlay(&overlay_area, false);
     let loading = gtk::Spinner::new();
     loading.set_halign(gtk::Align::Center);
     loading.set_valign(gtk::Align::Center);
@@ -145,11 +158,11 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     pane.append(&status_label);
 
     let default_columns = (document.len() as f64).sqrt().round().clamp(1., 4.) as usize;
-    let pages = document
-        .preview_page_count(Layout::Grid {
-            columns: default_columns,
-        })
-        .max(1);
+    let default_layout = Layout::Grid {
+        columns: default_columns,
+        card_size: CardSize::Standard,
+    };
+    let pages = document.preview_page_count(default_layout).max(1);
     let navigation = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     navigation.set_halign(gtk::Align::Center);
     let previous = super::icon("go-previous-symbolic", "Página anterior");
@@ -173,9 +186,14 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     ]);
     let columns = gtk::SpinButton::with_range(1., 6., 1.);
     columns.set_value(default_columns as f64);
+    let card_size = gtk::DropDown::from_strings(&["Compacto", "Padrão", "Grande"]);
+    card_size.set_selected(1);
+    let mode = gtk::DropDown::from_strings(&["Para clientes", "Interno"]);
     format.set_valign(gtk::Align::Center);
     layout.set_valign(gtk::Align::Center);
     columns.set_valign(gtk::Align::Center);
+    card_size.set_valign(gtk::Align::Center);
+    mode.set_valign(gtk::Align::Center);
     let description = label("", "dim-label");
     description.set_wrap(true);
     let group = adw::PreferencesGroup::builder().title("Catálogo").build();
@@ -188,6 +206,12 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         .title("Valor por mil pontos (R$)")
         .build();
     group.add(&price_row);
+    let mode_row = adw::ActionRow::builder()
+        .title("Modo do catálogo")
+        .activatable_widget(&mode)
+        .build();
+    mode_row.add_suffix(&mode);
+    group.add(&mode_row);
     let format_row = adw::ActionRow::builder()
         .title("Formato")
         .activatable_widget(&format)
@@ -206,30 +230,159 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         .build();
     columns_row.add_suffix(&columns);
     group.add(&columns_row);
+    let card_size_row = adw::ActionRow::builder()
+        .title("Tamanho dos cards")
+        .activatable_widget(&card_size)
+        .build();
+    card_size_row.add_suffix(&card_size);
+    group.add(&card_size_row);
     let name_row = adw::EntryRow::builder()
         .title("Nome do arquivo")
         .text(format!("{}-catalogo", slug(&document.title())))
         .build();
     group.add(&name_row);
 
-    let side = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    side.set_margin_top(18);
+    let style = Rc::new(RefCell::new(document.style()));
+    let updating = Rc::new(Cell::new(false));
+    let appearance_page = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    appearance_page.set_margin_top(10);
+    appearance_page.set_margin_bottom(12);
+    appearance_page.set_margin_start(6);
+    appearance_page.set_margin_end(6);
+
+    let preset_group = adw::PreferencesGroup::builder()
+        .title("Predefinições")
+        .build();
+    let preset = gtk::DropDown::from_strings(
+        &Preset::ALL
+            .iter()
+            .map(|preset| preset.label())
+            .collect::<Vec<_>>(),
+    );
+    preset.set_valign(gtk::Align::Center);
+    let preset_row = adw::ActionRow::builder()
+        .title("Estilo pronto")
+        .subtitle("Aplicar tema e decoração")
+        .activatable_widget(&preset)
+        .build();
+    preset_row.add_suffix(&preset);
+    preset_group.add(&preset_row);
+    appearance_page.append(&preset_group);
+
+    let page_group = adw::PreferencesGroup::builder().title("Página").build();
+    let (page_color_row, page_color) = color_row("Cor de fundo", style.borrow().page_background);
+    page_group.add(&page_color_row);
+    let (page_image_row, page_image_choose, page_image_remove) = image_row("Imagem de fundo");
+    page_group.add(&page_image_row);
+    appearance_page.append(&page_group);
+
+    let card_group = adw::PreferencesGroup::builder()
+        .title("Cards de matrizes")
+        .build();
+    let (card_color_row, card_color) = color_row("Fundo do card", style.borrow().card_background);
+    card_group.add(&card_color_row);
+    let (card_image_row, card_image_choose, card_image_remove) = image_row("Imagem do card");
+    card_group.add(&card_image_row);
+    let (preview_color_row, preview_color) =
+        color_row("Fundo da imagem", style.borrow().preview_background);
+    card_group.add(&preview_color_row);
+    appearance_page.append(&card_group);
+
+    let text_group = adw::PreferencesGroup::builder()
+        .title("Textos e fontes")
+        .build();
+    let (text_color_row, text_color) = color_row("Cor dos títulos", style.borrow().text_color);
+    text_group.add(&text_color_row);
+    let (muted_color_row, muted_color) = color_row("Cor dos detalhes", style.borrow().muted_color);
+    text_group.add(&muted_color_row);
+    let (accent_color_row, accent_color) =
+        color_row("Cor de destaque", style.borrow().accent_color);
+    text_group.add(&accent_color_row);
+    let title_font = gtk::DropDown::from_strings(FONT_FAMILIES);
+    title_font.set_valign(gtk::Align::Center);
+    title_font.set_selected(font_index(&style.borrow().title_font));
+    let title_font_row = adw::ActionRow::builder()
+        .title("Fonte dos títulos")
+        .activatable_widget(&title_font)
+        .build();
+    title_font_row.add_suffix(&title_font);
+    text_group.add(&title_font_row);
+    let body_font = gtk::DropDown::from_strings(FONT_FAMILIES);
+    body_font.set_valign(gtk::Align::Center);
+    body_font.set_selected(font_index(&style.borrow().body_font));
+    let body_font_row = adw::ActionRow::builder()
+        .title("Fonte dos textos")
+        .activatable_widget(&body_font)
+        .build();
+    body_font_row.add_suffix(&body_font);
+    text_group.add(&body_font_row);
+    appearance_page.append(&text_group);
+
+    let decoration_group = adw::PreferencesGroup::builder().title("Decoração").build();
+    let decoration = gtk::DropDown::from_strings(&DECORATIONS.map(|(_, label)| label));
+    decoration.set_valign(gtk::Align::Center);
+    decoration.set_selected(decoration_index(style.borrow().decoration));
+    let decoration_row = adw::ActionRow::builder()
+        .title("Elementos decorativos")
+        .activatable_widget(&decoration)
+        .build();
+    decoration_row.add_suffix(&decoration);
+    decoration_group.add(&decoration_row);
+    appearance_page.append(&decoration_group);
+
+    let catalog_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    catalog_page.set_margin_top(10);
+    catalog_page.set_margin_bottom(12);
+    catalog_page.set_margin_start(6);
+    catalog_page.set_margin_end(6);
+    catalog_page.append(&group);
+
+    let stack = gtk::Stack::new();
+    stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+    stack.set_transition_duration(120);
+    stack.set_vexpand(true);
+    stack.set_hhomogeneous(true);
+    stack.set_vhomogeneous(false);
+    let catalog_scroll = gtk::ScrolledWindow::new();
+    catalog_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    catalog_scroll.set_child(Some(&catalog_page));
+    let appearance_scroll = gtk::ScrolledWindow::new();
+    appearance_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    appearance_scroll.set_child(Some(&appearance_page));
+    stack.add_titled(&catalog_scroll, Some("catalog"), "Catálogo");
+    stack.add_titled(&appearance_scroll, Some("appearance"), "Aparência");
+    let switcher = gtk::StackSwitcher::new();
+    switcher.set_stack(Some(&stack));
+    switcher.set_halign(gtk::Align::Center);
+    let side = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    side.set_margin_top(14);
     side.set_margin_bottom(12);
-    side.set_margin_start(12);
-    side.set_margin_end(12);
-    side.set_width_request(310);
-    side.append(&group);
+    side.set_margin_start(10);
+    side.set_margin_end(10);
+    side.set_width_request(345);
+    side.append(&switcher);
+    side.append(&stack);
     side.append(&description);
     body.append(&side);
 
     let selected_layout = {
-        let (layout, columns) = (layout.downgrade(), columns.downgrade());
+        let (layout, columns, card_size) = (
+            layout.downgrade(),
+            columns.downgrade(),
+            card_size.downgrade(),
+        );
         move || {
             let layout = layout.upgrade()?;
             let columns = columns.upgrade()?;
+            let card_size = card_size.upgrade()?;
             Some(match layout.selected() {
                 0 => Layout::Grid {
                     columns: columns.value_as_int().clamp(1, 6) as usize,
+                    card_size: match card_size.selected() {
+                        0 => CardSize::Compact,
+                        1 => CardSize::Standard,
+                        _ => CardSize::Large,
+                    },
                 },
                 1 => Layout::List,
                 _ => Layout::Single,
@@ -243,10 +396,11 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             .unwrap_or(OutputFormat::Pdf)
     };
     let describe = {
-        let (format, layout, columns_row, description, document) = (
+        let (format, layout, columns_row, card_size_row, description, document) = (
             format.downgrade(),
             layout.downgrade(),
             columns_row.downgrade(),
+            card_size_row.downgrade(),
             description.downgrade(),
             document.clone(),
         );
@@ -261,6 +415,9 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
                 return;
             };
             if let Some(row) = columns_row.upgrade() {
+                row.set_visible(layout.selected() == 0);
+            }
+            if let Some(row) = card_size_row.upgrade() {
                 row.set_visible(layout.selected() == 0);
             }
             if document.included_count() == 0 {
@@ -291,22 +448,61 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         }
     };
 
-    let request = Rc::new(std::cell::Cell::new(0u64));
+    let request = Rc::new(Cell::new(0u64));
     let selected_items = Rc::new(RefCell::new(HashSet::<usize>::new()));
     let anchor = Rc::new(Cell::new(None::<usize>));
-    let redraw = {
+    let preview_page = Rc::new(Cell::new(0usize));
+    let preview_layout = Rc::new(Cell::new(default_layout));
+    let texture_cache = Rc::new(RefCell::new(
+        HashMap::<(u64, Layout, usize), gdk::Texture>::new(),
+    ));
+    {
+        let (document, selected_items, anchor, preview_page, preview_layout) = (
+            document.clone(),
+            selected_items.clone(),
+            anchor.clone(),
+            preview_page.clone(),
+            preview_layout.clone(),
+        );
+        overlay_area.set_draw_func(move |_, cr, width, height| {
+            let layout = preview_layout.get();
+            let page = preview_page.get();
+            let (page_width, page_height) = page_size();
+            let (width, height) = (f64::from(width), f64::from(height));
+            let scale = (width / page_width).min(height / page_height);
+            if scale <= 0. {
+                return;
+            }
+            let offset_x = (width - page_width * scale) / 2.;
+            let offset_y = (height - page_height * scale) / 2.;
+            let _ = cr.save();
+            cr.translate(offset_x, offset_y);
+            cr.scale(scale, scale);
+            let selected = selected_items.borrow();
+            let selected = selected.iter().copied().collect::<Vec<_>>();
+            let _ = document.draw_overlays(cr, layout, page, &selected, anchor.get());
+            let _ = cr.restore();
+        });
+    }
+    let redraw_base = {
         let document = document.clone();
         let selected_layout = selected_layout.clone();
         let request = request.clone();
-        let selected_items = selected_items.clone();
-        let anchor = anchor.clone();
+        let preview_page = preview_page.clone();
+        let preview_layout = preview_layout.clone();
+        let texture_cache = texture_cache.clone();
         let (picture, loading, message, index) = (
             picture.downgrade(),
             loading.downgrade(),
             message.downgrade(),
             index.downgrade(),
         );
-        let (previous, next) = (previous.downgrade(), next.downgrade());
+        let (overlay_area, previous, next) = (
+            overlay_area.downgrade(),
+            previous.downgrade(),
+            next.downgrade(),
+        );
+        let prefetch_busy = Rc::new(Cell::new(false));
         Rc::new(move || {
             let (Some(index), Some(layout)) = (index.upgrade(), selected_layout()) else {
                 return;
@@ -315,32 +511,52 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             let page = (index.value_as_int() as usize)
                 .saturating_sub(1)
                 .min(pages - 1);
+            preview_page.set(page);
+            preview_layout.set(layout);
             if let Some(button) = previous.upgrade() {
                 button.set_sensitive(page > 0);
             }
             if let Some(button) = next.upgrade() {
                 button.set_sensitive(page + 1 < pages);
             }
+            if let Some(area) = overlay_area.upgrade() {
+                area.queue_draw();
+            }
+            let generation = document.preview_generation();
+            let key = (generation, layout, page);
+            if let Some(texture) = texture_cache.borrow().get(&key).cloned() {
+                if let Some(picture) = picture.upgrade() {
+                    picture.set_paintable(Some(&texture));
+                }
+                if let Some(spinner) = loading.upgrade() {
+                    spinner.stop();
+                }
+                if let Some(message) = message.upgrade() {
+                    message.set_visible(false);
+                }
+                return;
+            }
             if let Some(spinner) = loading.upgrade() {
                 spinner.start();
             }
             let token = request.get() + 1;
             request.set(token);
-            let selection = selected_items.borrow().iter().copied().collect::<Vec<_>>();
-            let anchor = anchor.get();
-            let (request, picture, loading, message, document) = (
+            let (request, picture, loading, message, document, texture_cache, prefetch_busy) = (
                 request.clone(),
                 picture.clone(),
                 loading.clone(),
                 message.clone(),
                 document.clone(),
+                texture_cache.clone(),
+                prefetch_busy.clone(),
             );
-            glib::timeout_add_local_once(Duration::from_millis(20), move || {
+            glib::timeout_add_local_once(Duration::from_millis(10), move || {
                 if request.get() != token || picture.upgrade().is_none() {
                     return;
                 }
+                let document_worker = document.clone();
                 work(
-                    move || result(document.preview_state(layout, page, &selection, anchor)),
+                    move || result(document_worker.preview_base(layout, page)),
                     move |out| {
                         if request.get() != token {
                             return;
@@ -348,20 +564,60 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
                         if let Some(spinner) = loading.upgrade() {
                             spinner.stop();
                         }
-                        if let (Some(picture), Some(message)) =
-                            (picture.upgrade(), message.upgrade())
-                        {
-                            match out.and_then(|png| {
-                                gdk::Texture::from_bytes(&glib::Bytes::from_owned(png))
-                                    .map_err(|e| e.to_string())
-                            }) {
-                                Ok(texture) => {
-                                    picture.set_paintable(Some(&texture));
+                        let Some(picture) = picture.upgrade() else {
+                            return;
+                        };
+                        match out.and_then(|png| {
+                            gdk::Texture::from_bytes(&glib::Bytes::from_owned(png.as_ref().clone()))
+                                .map_err(|error| error.to_string())
+                        }) {
+                            Ok(texture) => {
+                                picture.set_paintable(Some(&texture));
+                                texture_cache
+                                    .borrow_mut()
+                                    .insert((generation, layout, page), texture);
+                                if let Some(message) = message.upgrade() {
                                     message.set_visible(false);
                                 }
-                                Err(e) => {
-                                    picture.set_paintable(gdk::Paintable::NONE);
-                                    message.set_text(&e);
+                                if page + 1 < pages
+                                    && !prefetch_busy.get()
+                                    && !texture_cache.borrow().contains_key(&(
+                                        generation,
+                                        layout,
+                                        page + 1,
+                                    ))
+                                {
+                                    prefetch_busy.set(true);
+                                    let (worker_document, busy) =
+                                        (document.clone(), prefetch_busy.clone());
+                                    let cache = texture_cache.clone();
+                                    work(
+                                        move || {
+                                            result(worker_document.preview_base(layout, page + 1))
+                                        },
+                                        move |out| {
+                                            busy.set(false);
+                                            if document.preview_generation() != generation {
+                                                return;
+                                            }
+                                            if let Ok(png) = out
+                                                && let Ok(texture) = gdk::Texture::from_bytes(
+                                                    &glib::Bytes::from_owned(png.as_ref().clone()),
+                                                )
+                                            {
+                                                cache.borrow_mut().insert(
+                                                    (generation, layout, page + 1),
+                                                    texture,
+                                                );
+                                            }
+                                        },
+                                    );
+                                }
+                            }
+                            Err(error) => {
+                                picture.set_paintable(gdk::Paintable::NONE);
+                                if let Some(message) = message.upgrade() {
+                                    message.set_text(&error);
                                     message.set_visible(true);
                                 }
                             }
@@ -371,19 +627,24 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             });
         })
     };
+    let refresh_base = {
+        let texture_cache = texture_cache.clone();
+        let redraw_base = redraw_base.clone();
+        Rc::new(move || {
+            texture_cache.borrow_mut().clear();
+            redraw_base();
+        })
+    };
     let sync = {
-        let (document, selected_layout, describe, redraw) = (
-            document.clone(),
-            selected_layout.clone(),
-            describe.clone(),
-            redraw.clone(),
-        );
-        let (index, total_label, count_label, status_label, save) = (
+        let (document, selected_layout, describe) =
+            (document.clone(), selected_layout.clone(), describe.clone());
+        let (index, total_label, count_label, status_label, save, overlay_area) = (
             index.downgrade(),
             total_label.downgrade(),
             count_label.downgrade(),
             status_label.downgrade(),
             save.downgrade(),
+            overlay_area.downgrade(),
         );
         let selected_items = selected_items.clone();
         let anchor = anchor.clone();
@@ -454,26 +715,92 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             let pages = document.preview_page_count(layout).max(1);
             if let (Some(index), Some(total_label)) = (index.upgrade(), total_label.upgrade()) {
                 let current = index.value_as_int().clamp(1, pages as i32);
-                index.set_range(1., pages as f64);
+                if (index.adjustment().upper() - pages as f64).abs() > f64::EPSILON {
+                    index.set_range(1., pages as f64);
+                }
                 if index.value_as_int() != current {
                     index.set_value(current as f64);
                 }
                 total_label.set_text(&format!("/ {pages}"));
             }
             describe();
-            redraw();
+            if let Some(area) = overlay_area.upgrade() {
+                area.queue_draw();
+            }
         })
     };
+    let apply_style = {
+        let (document, style, sync, refresh_base) = (
+            document.clone(),
+            style.clone(),
+            sync.clone(),
+            refresh_base.clone(),
+        );
+        Rc::new(move || {
+            document.set_style(style.borrow().clone());
+            sync();
+            refresh_base();
+        })
+    };
+    let sync_controls = {
+        let style = style.clone();
+        let updating = updating.clone();
+        let page_color = page_color.clone();
+        let card_color = card_color.clone();
+        let preview_color = preview_color.clone();
+        let text_color = text_color.clone();
+        let muted_color = muted_color.clone();
+        let accent_color = accent_color.clone();
+        let title_font = title_font.clone();
+        let body_font = body_font.clone();
+        let decoration = decoration.clone();
+        let mode = mode.clone();
+        let page_image_row = page_image_row.clone();
+        let page_image_remove = page_image_remove.clone();
+        let card_image_row = card_image_row.clone();
+        let card_image_remove = card_image_remove.clone();
+        Rc::new(move || {
+            updating.set(true);
+            let current = style.borrow().clone();
+            page_color.set_rgba(&hex_to_rgba(current.page_background));
+            card_color.set_rgba(&hex_to_rgba(current.card_background));
+            preview_color.set_rgba(&hex_to_rgba(current.preview_background));
+            text_color.set_rgba(&hex_to_rgba(current.text_color));
+            muted_color.set_rgba(&hex_to_rgba(current.muted_color));
+            accent_color.set_rgba(&hex_to_rgba(current.accent_color));
+            title_font.set_selected(font_index(&current.title_font));
+            body_font.set_selected(font_index(&current.body_font));
+            decoration.set_selected(decoration_index(current.decoration));
+            mode.set_selected(match current.mode {
+                CatalogMode::Client => 0,
+                CatalogMode::Internal => 1,
+            });
+            page_image_row.set_subtitle(if current.page_image.is_some() {
+                "Imagem selecionada"
+            } else {
+                "Nenhuma imagem"
+            });
+            card_image_row.set_subtitle(if current.card_image.is_some() {
+                "Imagem selecionada"
+            } else {
+                "Nenhuma imagem"
+            });
+            page_image_remove.set_sensitive(current.page_image.is_some());
+            card_image_remove.set_sensitive(current.card_image.is_some());
+            updating.set(false);
+        })
+    };
+
     {
         let (document, sync) = (document.clone(), sync.clone());
-        select_all.connect_clicked(move |_| {
+        include_all.connect_clicked(move |_| {
             document.set_all_included(true);
             sync();
         });
     }
     {
         let (document, sync) = (document.clone(), sync.clone());
-        clear_all.connect_clicked(move |_| {
+        exclude_all.connect_clicked(move |_| {
             document.set_all_included(false);
             sync();
         });
@@ -481,22 +808,22 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     {
         let gesture = gtk::GestureClick::new();
         gesture.set_button(1);
-        let (document, selected_layout, picture_weak, index, anchor, selected_items, sync) = (
+        let (document, selected_layout, area_weak, index, anchor, selected_items, sync) = (
             document.clone(),
             selected_layout.clone(),
-            picture.downgrade(),
+            overlay_area.downgrade(),
             index.downgrade(),
             anchor.clone(),
             selected_items.clone(),
             sync.clone(),
         );
         gesture.connect_pressed(move |gesture, _, x, y| {
-            let (Some(layout), Some(picture), Some(index)) =
-                (selected_layout(), picture_weak.upgrade(), index.upgrade())
+            let (Some(layout), Some(area), Some(index)) =
+                (selected_layout(), area_weak.upgrade(), index.upgrade())
             else {
                 return;
             };
-            let (width, height) = (f64::from(picture.width()), f64::from(picture.height()));
+            let (width, height) = (f64::from(area.width()), f64::from(area.height()));
             if width <= 0. || height <= 0. {
                 return;
             }
@@ -549,27 +876,27 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             drop(selection);
             sync();
         });
-        picture.add_controller(gesture);
+        overlay_area.add_controller(gesture);
     }
     {
         let gesture = gtk::GestureClick::new();
         gesture.set_button(3);
-        let (document, selected_layout, picture_weak, index, anchor, selected_items, sync) = (
+        let (document, selected_layout, area_weak, index, anchor, selected_items, sync) = (
             document.clone(),
             selected_layout.clone(),
-            picture.downgrade(),
+            overlay_area.downgrade(),
             index.downgrade(),
             anchor.clone(),
             selected_items.clone(),
             sync.clone(),
         );
         gesture.connect_pressed(move |_, _, x, y| {
-            let (Some(layout), Some(picture), Some(index)) =
-                (selected_layout(), picture_weak.upgrade(), index.upgrade())
+            let (Some(layout), Some(area), Some(index)) =
+                (selected_layout(), area_weak.upgrade(), index.upgrade())
             else {
                 return;
             };
-            let (width, height) = (f64::from(picture.width()), f64::from(picture.height()));
+            let (width, height) = (f64::from(area.width()), f64::from(area.height()));
             if width <= 0. || height <= 0. {
                 return;
             }
@@ -600,7 +927,7 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             };
             sync();
             let pop = gtk::Popover::new();
-            pop.set_parent(&picture);
+            pop.set_parent(&area);
             pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
             let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
             let include_label = if targets.len() > 1 {
@@ -663,7 +990,7 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             });
             pop.popup();
         });
-        picture.add_controller(gesture);
+        overlay_area.add_controller(gesture);
     }
     {
         let keys = gtk::EventControllerKey::new();
@@ -723,40 +1050,241 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         window.add_controller(keys);
     }
     {
-        let document = document.clone();
-        let sync = sync.clone();
+        let (document, sync, refresh_base) = (document.clone(), sync.clone(), refresh_base.clone());
         price_row.connect_changed(move |row| match parse_price(row.text().as_str()) {
             Ok(price) => {
                 row.remove_css_class("error");
                 document.set_price_per_thousand(price);
                 sync();
+                refresh_base();
             }
             Err(()) => row.add_css_class("error"),
         });
     }
     {
-        let redraw = redraw.clone();
-        index.connect_value_changed(move |_| redraw());
+        let (document, sync, refresh_base) = (document.clone(), sync.clone(), refresh_base.clone());
+        title_row.connect_changed(move |row| {
+            document.set_title(row.text().as_str());
+            sync();
+            refresh_base();
+        });
     }
     {
-        let sync = sync.clone();
-        layout.connect_selected_notify(move |_| sync());
+        let (sync, redraw_base, selected_layout) =
+            (sync.clone(), redraw_base.clone(), selected_layout.clone());
+        layout.connect_selected_notify(move |_| {
+            if selected_layout().is_some() {
+                sync();
+                redraw_base();
+            }
+        });
     }
     {
-        let sync = sync.clone();
-        columns.connect_value_changed(move |_| sync());
+        let (sync, redraw_base) = (sync.clone(), redraw_base.clone());
+        columns.connect_value_changed(move |_| {
+            sync();
+            redraw_base();
+        });
+    }
+    {
+        let (sync, redraw_base) = (sync.clone(), redraw_base.clone());
+        card_size.connect_selected_notify(move |_| {
+            sync();
+            redraw_base();
+        });
     }
     {
         let describe = describe.clone();
         format.connect_selected_notify(move |_| describe());
     }
     {
-        let document = document.clone();
-        let sync = sync.clone();
-        title_row.connect_changed(move |row| {
-            document.set_title(row.text().as_str());
-            sync();
+        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
+        mode.connect_selected_notify(move |dropdown| {
+            if updating.get() {
+                return;
+            }
+            style.borrow_mut().mode = match dropdown.selected() {
+                0 => CatalogMode::Client,
+                _ => CatalogMode::Internal,
+            };
+            apply_style();
         });
+    }
+    {
+        let (style, updating, sync_controls, apply_style) = (
+            style.clone(),
+            updating.clone(),
+            sync_controls.clone(),
+            apply_style.clone(),
+        );
+        preset.connect_selected_notify(move |dropdown| {
+            if updating.get() {
+                return;
+            }
+            let Some(preset) = Preset::ALL.get(dropdown.selected() as usize).copied() else {
+                return;
+            };
+            let mode = style.borrow().mode;
+            *style.borrow_mut() = preset.style(mode);
+            sync_controls();
+            apply_style();
+        });
+    }
+    {
+        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
+        page_color.connect_rgba_notify(move |button| {
+            if updating.get() {
+                return;
+            }
+            style.borrow_mut().page_background = color_to_hex(&button.rgba());
+            apply_style();
+        });
+    }
+    {
+        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
+        card_color.connect_rgba_notify(move |button| {
+            if updating.get() {
+                return;
+            }
+            style.borrow_mut().card_background = color_to_hex(&button.rgba());
+            apply_style();
+        });
+    }
+    {
+        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
+        preview_color.connect_rgba_notify(move |button| {
+            if updating.get() {
+                return;
+            }
+            style.borrow_mut().preview_background = color_to_hex(&button.rgba());
+            apply_style();
+        });
+    }
+    {
+        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
+        text_color.connect_rgba_notify(move |button| {
+            if updating.get() {
+                return;
+            }
+            style.borrow_mut().text_color = color_to_hex(&button.rgba());
+            apply_style();
+        });
+    }
+    {
+        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
+        muted_color.connect_rgba_notify(move |button| {
+            if updating.get() {
+                return;
+            }
+            style.borrow_mut().muted_color = color_to_hex(&button.rgba());
+            apply_style();
+        });
+    }
+    {
+        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
+        accent_color.connect_rgba_notify(move |button| {
+            if updating.get() {
+                return;
+            }
+            style.borrow_mut().accent_color = color_to_hex(&button.rgba());
+            apply_style();
+        });
+    }
+    {
+        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
+        title_font.connect_selected_notify(move |dropdown| {
+            if updating.get() {
+                return;
+            }
+            if let Some(family) = FONT_FAMILIES.get(dropdown.selected() as usize) {
+                style.borrow_mut().title_font = (*family).into();
+                apply_style();
+            }
+        });
+    }
+    {
+        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
+        body_font.connect_selected_notify(move |dropdown| {
+            if updating.get() {
+                return;
+            }
+            if let Some(family) = FONT_FAMILIES.get(dropdown.selected() as usize) {
+                style.borrow_mut().body_font = (*family).into();
+                apply_style();
+            }
+        });
+    }
+    {
+        let (style, updating, apply_style) = (style.clone(), updating.clone(), apply_style.clone());
+        decoration.connect_selected_notify(move |dropdown| {
+            if updating.get() {
+                return;
+            }
+            if let Some((decoration, _)) = DECORATIONS.get(dropdown.selected() as usize) {
+                style.borrow_mut().decoration = *decoration;
+                apply_style();
+            }
+        });
+    }
+    {
+        let (style, window_weak, updating, sync_controls, apply_style) = (
+            style.clone(),
+            window.downgrade(),
+            updating.clone(),
+            sync_controls.clone(),
+            apply_style.clone(),
+        );
+        page_image_choose.connect_clicked(move |_| {
+            choose_image(
+                &window_weak,
+                style.clone(),
+                updating.clone(),
+                sync_controls.clone(),
+                apply_style.clone(),
+                true,
+            );
+        });
+    }
+    {
+        let (style, window_weak, updating, sync_controls, apply_style) = (
+            style.clone(),
+            window.downgrade(),
+            updating.clone(),
+            sync_controls.clone(),
+            apply_style.clone(),
+        );
+        card_image_choose.connect_clicked(move |_| {
+            choose_image(
+                &window_weak,
+                style.clone(),
+                updating.clone(),
+                sync_controls.clone(),
+                apply_style.clone(),
+                false,
+            );
+        });
+    }
+    {
+        let (style, sync_controls, apply_style) =
+            (style.clone(), sync_controls.clone(), apply_style.clone());
+        page_image_remove.connect_clicked(move |_| {
+            style.borrow_mut().page_image = None;
+            sync_controls();
+            apply_style();
+        });
+    }
+    {
+        let (style, sync_controls, apply_style) =
+            (style.clone(), sync_controls.clone(), apply_style.clone());
+        card_image_remove.connect_clicked(move |_| {
+            style.borrow_mut().card_image = None;
+            sync_controls();
+            apply_style();
+        });
+    }
+    {
+        let redraw_base = redraw_base.clone();
+        index.connect_value_changed(move |_| redraw_base());
     }
     for (button, delta) in [(&previous, -1.), (&next, 1.)] {
         let index = index.downgrade();
@@ -766,7 +1294,9 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             }
         });
     }
+    sync_controls();
     sync();
+    redraw_base();
     let weak = window.downgrade();
     save.connect_clicked(move |_| {
         let (Some(window), Some(layout)) = (weak.upgrade(), selected_layout()) else {
@@ -799,6 +1329,157 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             },
         );
     });
+}
+
+const FONT_FAMILIES: &[&str] = &[
+    "Sans",
+    "Serif",
+    "Monospace",
+    "Cantarell",
+    "DejaVu Sans",
+    "DejaVu Serif",
+    "Liberation Sans",
+    "Noto Sans",
+];
+
+const DECORATIONS: [(Decoration, &str); 7] = [
+    (Decoration::None, "Nenhuma"),
+    (Decoration::Frame, "Moldura"),
+    (Decoration::Corners, "Cantos"),
+    (Decoration::Stars, "Estrelas"),
+    (Decoration::Confetti, "Confetes"),
+    (Decoration::Snowflakes, "Flocos de neve"),
+    (Decoration::Floral, "Floral"),
+];
+
+fn font_index(family: &str) -> u32 {
+    FONT_FAMILIES
+        .iter()
+        .position(|candidate| candidate.eq_ignore_ascii_case(family))
+        .unwrap_or(0) as u32
+}
+
+fn decoration_index(decoration: Decoration) -> u32 {
+    DECORATIONS
+        .iter()
+        .position(|(candidate, _)| *candidate == decoration)
+        .unwrap_or(0) as u32
+}
+
+fn hex_to_rgba(color: u32) -> gdk::RGBA {
+    gdk::RGBA::new(
+        f64::from((color >> 16) & 255) as f32 / 255.,
+        f64::from((color >> 8) & 255) as f32 / 255.,
+        f64::from(color & 255) as f32 / 255.,
+        1.,
+    )
+}
+
+fn color_to_hex(color: &gdk::RGBA) -> u32 {
+    ((color.red() * 255.).round().clamp(0., 255.) as u32) << 16
+        | ((color.green() * 255.).round().clamp(0., 255.) as u32) << 8
+        | (color.blue() * 255.).round().clamp(0., 255.) as u32
+}
+
+fn color_row(title: &str, color: u32) -> (adw::ActionRow, gtk::ColorDialogButton) {
+    let dialog = gtk::ColorDialog::new();
+    dialog.set_with_alpha(false);
+    let button = gtk::ColorDialogButton::new(Some(dialog));
+    button.set_rgba(&hex_to_rgba(color));
+    button.set_valign(gtk::Align::Center);
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .activatable_widget(&button)
+        .build();
+    row.add_suffix(&button);
+    (row, button)
+}
+
+fn image_row(title: &str) -> (adw::ActionRow, gtk::Button, gtk::Button) {
+    let choose = super::icon("document-open-symbolic", "Escolher imagem");
+    choose.add_css_class("flat");
+    let remove = super::icon("list-remove-symbolic", "Remover imagem");
+    remove.add_css_class("flat");
+    remove.set_sensitive(false);
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    actions.append(&choose);
+    actions.append(&remove);
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .subtitle("Nenhuma imagem")
+        .build();
+    row.add_suffix(&actions);
+    (row, choose, remove)
+}
+
+fn choose_image<F: Fn() + 'static, G: Fn() + 'static>(
+    window: &glib::WeakRef<adw::Window>,
+    style: Rc<RefCell<Style>>,
+    updating: Rc<Cell<bool>>,
+    sync_controls: Rc<F>,
+    apply_style: Rc<G>,
+    page: bool,
+) {
+    let Some(window) = window.upgrade() else {
+        return;
+    };
+    let dialog = gtk::FileDialog::builder().title("Escolher imagem").build();
+    let window_clone = window.clone();
+    dialog.open(Some(&window), gio::Cancellable::NONE, move |out| {
+        if let Ok(file) = out
+            && let Some(path) = file.path()
+        {
+            match load_image_asset(&path) {
+                Ok(asset) => {
+                    let asset = Arc::new(asset);
+                    if page {
+                        style.borrow_mut().page_image = Some(asset);
+                    } else {
+                        style.borrow_mut().card_image = Some(asset);
+                    }
+                    updating.set(false);
+                    sync_controls();
+                    apply_style();
+                }
+                Err(error) => notice(
+                    window_clone.upcast_ref::<gtk::Window>(),
+                    "Não foi possível abrir a imagem",
+                    &error,
+                ),
+            }
+        }
+    });
+}
+
+fn load_image_asset(path: &Path) -> Result<ImageAsset, String> {
+    let pixbuf = gdk_pixbuf::Pixbuf::from_file(path).map_err(|error| error.to_string())?;
+    let width = pixbuf.width() as u32;
+    let height = pixbuf.height() as u32;
+    if width == 0 || height == 0 {
+        return Err("Imagem vazia.".into());
+    }
+    let channels = pixbuf.n_channels() as usize;
+    let stride = pixbuf.rowstride() as usize;
+    let bytes = pixbuf.read_pixel_bytes();
+    let data = bytes.as_ref();
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height as usize {
+        let row = &data[y * stride..y * stride + width as usize * channels];
+        for x in 0..width as usize {
+            let pixel = &row[x * channels..x * channels + channels];
+            match channels {
+                1 => rgba.extend_from_slice(&[pixel[0], pixel[0], pixel[0], 255]),
+                2 => rgba.extend_from_slice(&[pixel[0], pixel[0], pixel[0], pixel[1]]),
+                3 => rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]),
+                _ => rgba.extend_from_slice(&pixel[..4]),
+            }
+        }
+    }
+    Ok(ImageAsset {
+        width,
+        height,
+        rgba: Arc::new(rgba),
+    })
 }
 
 fn parse_price(text: &str) -> Result<Option<f64>, ()> {
