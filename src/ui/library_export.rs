@@ -262,6 +262,11 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         .title("Valor por mil pontos (R$)")
         .build();
     pricing_group.add(&price_row);
+    let auto_price_row = adw::SwitchRow::builder()
+        .title("Calcular milheiro automaticamente")
+        .subtitle("Deriva o valor por mil pontos do preço mínimo e máximo e da variação de pontos das matrizes ativas")
+        .build();
+    pricing_group.add(&auto_price_row);
     let min_price_row = adw::EntryRow::builder().title("Preço mínimo (R$)").build();
     pricing_group.add(&min_price_row);
     let max_price_row = adw::EntryRow::builder().title("Preço máximo (R$)").build();
@@ -776,6 +781,7 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
             }
         })
     };
+    let price_auto_active = Rc::new(Cell::new(false));
     let sync_controls = {
         let document = document.clone();
         let style = style.clone();
@@ -784,6 +790,9 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         let card_color = card_color.clone();
         let mode = mode.clone();
         let unit = unit.clone();
+        let price_row = price_row.clone();
+        let price_auto_active = price_auto_active.clone();
+        let auto_price_row = auto_price_row.clone();
         let round_price_row = round_price_row.clone();
         let average_price_row = average_price_row.clone();
         let dimensions_switch = dimensions_switch.clone();
@@ -812,6 +821,28 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
                 MeasureUnit::Millimeters => 0,
                 MeasureUnit::Centimeters => 1,
             });
+            auto_price_row.set_active(options.auto_price_per_thousand);
+            let was_auto = price_auto_active.replace(options.auto_price_per_thousand);
+            if options.auto_price_per_thousand {
+                let computed = document
+                    .effective_price_per_thousand()
+                    .map(format_price_input)
+                    .unwrap_or_default();
+                if price_row.text().as_str() != computed {
+                    price_row.set_text(&computed);
+                }
+                price_row.remove_css_class("error");
+                price_row.set_editable(false);
+            } else {
+                price_row.set_editable(true);
+                if was_auto {
+                    let manual = document
+                        .price_per_thousand()
+                        .map(format_price_input)
+                        .unwrap_or_default();
+                    price_row.set_text(&manual);
+                }
+            }
             round_price_row.set_active(options.round_price);
             average_price_row.set_active(options.show_average_price);
             dimensions_switch.set_active(fields.dimensions);
@@ -838,17 +869,19 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
     };
 
     {
-        let (document, sync) = (document.clone(), sync.clone());
+        let (document, sync, refresh_base) = (document.clone(), sync.clone(), refresh_base.clone());
         include_all.connect_clicked(move |_| {
             document.set_all_included(true);
             sync();
+            refresh_base();
         });
     }
     {
-        let (document, sync) = (document.clone(), sync.clone());
+        let (document, sync, refresh_base) = (document.clone(), sync.clone(), refresh_base.clone());
         exclude_all.connect_clicked(move |_| {
             document.set_all_included(false);
             sync();
+            refresh_base();
         });
     }
     {
@@ -927,7 +960,16 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
     {
         let gesture = gtk::GestureClick::new();
         gesture.set_button(3);
-        let (document, selected_layout, area_weak, index, anchor, selected_items, sync) = (
+        let (
+            document,
+            selected_layout,
+            area_weak,
+            index,
+            anchor,
+            selected_items,
+            sync,
+            refresh_base,
+        ) = (
             document.clone(),
             selected_layout.clone(),
             overlay_area.downgrade(),
@@ -935,6 +977,7 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
             anchor.clone(),
             selected_items.clone(),
             sync.clone(),
+            refresh_base.clone(),
         );
         gesture.connect_pressed(move |_, _, x, y| {
             let (Some(layout), Some(area), Some(index)) =
@@ -982,7 +1025,8 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
                 "Incluir no catálogo".into()
             };
             let targets_include = targets.clone();
-            let (include_doc, include_sync) = (document.clone(), sync.clone());
+            let (include_doc, include_sync, include_refresh) =
+                (document.clone(), sync.clone(), refresh_base.clone());
             super::file_actions::menu_item(
                 &menu,
                 &pop,
@@ -993,6 +1037,7 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
                         include_doc.set_included(index, true);
                     }
                     include_sync();
+                    include_refresh();
                 },
             );
             let exclude_label = if targets.len() > 1 {
@@ -1001,7 +1046,8 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
                 "Excluir do catálogo".into()
             };
             let targets_exclude = targets.clone();
-            let (exclude_doc, exclude_sync) = (document.clone(), sync.clone());
+            let (exclude_doc, exclude_sync, exclude_refresh) =
+                (document.clone(), sync.clone(), refresh_base.clone());
             super::file_actions::menu_item(
                 &menu,
                 &pop,
@@ -1012,6 +1058,7 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
                         exclude_doc.set_included(index, false);
                     }
                     exclude_sync();
+                    exclude_refresh();
                 },
             );
             super::file_actions::menu_separator(&menu);
@@ -1096,15 +1143,25 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
         window.add_controller(keys);
     }
     {
-        let (document, sync, refresh_base) = (document.clone(), sync.clone(), refresh_base.clone());
-        price_row.connect_changed(move |row| match parse_price(row.text().as_str()) {
-            Ok(price) => {
-                row.remove_css_class("error");
-                document.set_price_per_thousand(price);
-                sync();
-                refresh_base();
+        let (document, updating, sync, refresh_base) = (
+            document.clone(),
+            updating.clone(),
+            sync.clone(),
+            refresh_base.clone(),
+        );
+        price_row.connect_changed(move |row| {
+            if updating.get() {
+                return;
             }
-            Err(()) => row.add_css_class("error"),
+            match parse_price(row.text().as_str()) {
+                Ok(price) => {
+                    row.remove_css_class("error");
+                    document.set_price_per_thousand(price);
+                    sync();
+                    refresh_base();
+                }
+                Err(()) => row.add_css_class("error"),
+            }
         });
     }
     {
@@ -1148,6 +1205,17 @@ fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document
             refresh_base();
         });
     }
+    bind_switch(
+        &auto_price_row,
+        updating.clone(),
+        {
+            let document = document.clone();
+            move |active| document.set_auto_price_per_thousand(active)
+        },
+        sync_controls.clone(),
+        sync.clone(),
+        refresh_base.clone(),
+    );
     bind_switch(
         &round_price_row,
         updating.clone(),
@@ -1598,6 +1666,10 @@ fn load_image_asset(path: &Path) -> Result<ImageAsset, String> {
         height,
         rgba: Arc::new(rgba),
     })
+}
+
+fn format_price_input(value: f64) -> String {
+    format!("{value:.2}").replace('.', ",")
 }
 
 fn parse_price(text: &str) -> Result<Option<f64>, ()> {

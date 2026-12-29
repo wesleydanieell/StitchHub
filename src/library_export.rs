@@ -125,6 +125,7 @@ pub(crate) struct CatalogOptions {
     pub round_size: bool,
     pub round_price: bool,
     pub show_average_price: bool,
+    pub auto_price_per_thousand: bool,
     pub min_price: Option<f64>,
     pub max_price: Option<f64>,
 }
@@ -137,6 +138,7 @@ impl Default for CatalogOptions {
             round_size: false,
             round_price: false,
             show_average_price: false,
+            auto_price_per_thousand: false,
             min_price: None,
             max_price: None,
         }
@@ -1492,6 +1494,10 @@ impl Document {
         self.update_options(|options| options.round_price = round_price);
     }
 
+    pub(crate) fn set_auto_price_per_thousand(&self, automatic: bool) {
+        self.update_options(|options| options.auto_price_per_thousand = automatic);
+    }
+
     pub(crate) fn set_show_average_price(&self, show: bool) {
         self.update_options(|options| options.show_average_price = show);
     }
@@ -1567,10 +1573,58 @@ impl Document {
         *self.price_per_thousand.lock().ok()?
     }
 
-    fn item_value(&self, item: &Item) -> Option<f64> {
-        let price = self.price_per_thousand()?;
+    fn included_stitch_range(&self) -> Option<(usize, usize)> {
+        let included = self.included_indices();
+        let mut range: Option<(usize, usize)> = None;
+        for index in included {
+            let stitches = self.items[index].stitches;
+            range = Some(match range {
+                Some((min, max)) => (min.min(stitches), max.max(stitches)),
+                None => (stitches, stitches),
+            });
+        }
+        range
+    }
+
+    pub(crate) fn auto_price_per_thousand(&self) -> Option<f64> {
         let options = self.options();
-        let mut value = item.stitches as f64 / 1000.0 * price;
+        if !options.auto_price_per_thousand {
+            return None;
+        }
+        let (min_stitches, max_stitches) = self.included_stitch_range()?;
+        let min_price = options.min_price?;
+        let max_price = options.max_price?;
+        debug_assert!(max_stitches >= min_stitches);
+        let spread = (max_stitches - min_stitches) as f64;
+        (spread > 0.).then_some((max_price - min_price) / (spread / 1000.))
+    }
+
+    pub(crate) fn effective_price_per_thousand(&self) -> Option<f64> {
+        if self.options().auto_price_per_thousand {
+            self.auto_price_per_thousand()
+        } else {
+            self.price_per_thousand()
+        }
+    }
+
+    fn item_value(&self, item: &Item) -> Option<f64> {
+        let options = self.options();
+        let raw = if options.auto_price_per_thousand {
+            let (min_stitches, max_stitches) = self.included_stitch_range()?;
+            let min_price = options.min_price?;
+            let max_price = options.max_price?;
+            if max_stitches > min_stitches {
+                let span = (max_stitches - min_stitches) as f64;
+                let position = item.stitches as f64 - min_stitches as f64;
+                min_price + (max_price - min_price) * (position / span)
+            } else {
+                min_price
+            }
+        } else {
+            let price = self.price_per_thousand()?;
+            item.stitches as f64 / 1000.0 * price
+        };
+        let mut value = raw;
         let (min, max) = match (options.min_price, options.max_price) {
             (Some(min), Some(max)) if min > max => (Some(max), Some(min)),
             (min, max) => (min, max),
@@ -1671,16 +1725,30 @@ impl Document {
     }
 
     pub(crate) fn set_included(&self, index: usize, included: bool) {
-        if let Ok(mut flags) = self.included.lock()
+        let changed = if let Ok(mut flags) = self.included.lock()
             && let Some(flag) = flags.get_mut(index)
         {
+            let changed = *flag != included;
             *flag = included;
+            changed
+        } else {
+            false
+        };
+        if changed {
+            self.invalidate_preview();
         }
     }
 
     pub(crate) fn set_all_included(&self, included: bool) {
-        if let Ok(mut flags) = self.included.lock() {
+        let changed = if let Ok(mut flags) = self.included.lock() {
+            let changed = flags.iter().any(|flag| *flag != included);
             flags.fill(included);
+            changed
+        } else {
+            false
+        };
+        if changed {
+            self.invalidate_preview();
         }
     }
 
@@ -3384,6 +3452,19 @@ mod tests {
             .collect()
     }
 
+    fn write_design_steps(folder: &Path, name: &str, steps: usize) -> PathBuf {
+        let mut builder = Builder::new(0x112233, DecodeMode::Simulation);
+        for step in 0..steps {
+            let dx = if step % 2 == 0 { 40 } else { -40 };
+            let dy = if step % 3 == 0 { 10 } else { 0 };
+            builder.push(Command::Stitch, dx, dy, 0).unwrap();
+        }
+        let design = builder.finish(0).unwrap();
+        let path = folder.join(name);
+        fs::write(&path, crate::pes_writer::encode(&design).unwrap()).unwrap();
+        path
+    }
+
     #[test]
     fn catalog_exports_paginated_pdf_and_image_sets() {
         let source = tempfile::tempdir().unwrap();
@@ -3760,6 +3841,59 @@ mod tests {
         document.set_show_average_price(false);
         let without_average = document.preview_base(layout, 0).unwrap();
         assert_ne!(with_average.as_ref(), without_average.as_ref());
+    }
+
+    #[test]
+    fn automatic_per_thousand_price_derives_from_min_max_and_stitch_range() {
+        let source = tempfile::tempdir().unwrap();
+        let entries = [10usize, 20, 30]
+            .into_iter()
+            .map(|steps| {
+                let path = write_design_steps(source.path(), &format!("passos-{steps}.pes"), steps);
+                Entry::read(path)
+            })
+            .collect::<Vec<_>>();
+        let document = Document::new("Automático", entries).unwrap();
+        let stitches = document
+            .items
+            .iter()
+            .map(|item| item.stitches)
+            .collect::<Vec<_>>();
+        let min_stitches = *stitches.iter().min().unwrap();
+        let max_stitches = *stitches.iter().max().unwrap();
+        assert!(max_stitches > min_stitches);
+        document.set_price_range(Some(10.), Some(30.));
+        document.set_auto_price_per_thousand(true);
+        let expected_rate = 20. / ((max_stitches - min_stitches) as f64 / 1000.);
+        assert_eq!(document.auto_price_per_thousand(), Some(expected_rate));
+        assert_eq!(document.effective_price_per_thousand(), Some(expected_rate));
+        for (item, &stitches) in document.items.iter().zip(&stitches) {
+            let expected = 10.
+                + 20. * (stitches as f64 - min_stitches as f64)
+                    / (max_stitches - min_stitches) as f64;
+            assert!((document.item_value(item).unwrap() - expected).abs() < 1e-9);
+        }
+        document.set_included(2, false);
+        let active_range = document
+            .items
+            .iter()
+            .zip(document.included_flags())
+            .filter(|(_, included)| *included)
+            .map(|(item, _)| item.stitches)
+            .collect::<Vec<_>>();
+        let active_min = *active_range.iter().min().unwrap();
+        let active_max = *active_range.iter().max().unwrap();
+        assert_eq!(
+            document.auto_price_per_thousand(),
+            Some(20. / ((active_max - active_min) as f64 / 1000.))
+        );
+        document.set_auto_price_per_thousand(false);
+        document.set_price_per_thousand(Some(50.));
+        assert_eq!(
+            document.effective_price_per_thousand(),
+            Some(50.),
+            "manual rate remains active when automatic mode is off"
+        );
     }
 
     #[test]
