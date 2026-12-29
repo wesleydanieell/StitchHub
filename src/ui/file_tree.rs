@@ -301,13 +301,10 @@ impl Ui {
                         "document-save-as-symbolic",
                         "Abrir estúdio do catálogo…",
                         move || {
-                            super::library_export::choose(
-                                export_ui.window.upcast_ref::<gtk::Window>(),
-                                super::library_export::Source::Collection {
-                                    root: export_collection.path.clone(),
-                                    name: export_collection.name.clone(),
-                                },
-                            );
+                            export_ui.open_studio(super::library_export::Source::Collection {
+                                root: export_collection.path.clone(),
+                                name: export_collection.name.clone(),
+                            });
                         },
                     );
                     let (rename_ui, collection) = (u.clone(), collection.clone());

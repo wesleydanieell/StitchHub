@@ -3,7 +3,7 @@ use crate::{
     library::{Entry, Library},
     library_export::{
         CardSize, CatalogMode, DecorElement, DecorKind, Document, ImageAsset, Layout, OutputFormat,
-        Preset, Style, export, page_size,
+        Preset, Style, element_bounds, export, page_size,
     },
 };
 use adw::prelude::*;
@@ -29,16 +29,19 @@ pub(super) enum Source {
     Paths { title: String, paths: Vec<PathBuf> },
 }
 
-pub(super) fn choose(window: &gtk::Window, source: Source) {
-    let preview = adw::Window::builder()
-        .title("Estúdio do catálogo")
-        .transient_for(window)
-        .modal(true)
-        .default_width(1280)
-        .default_height(820)
-        .build();
+pub(super) fn open(ui: &super::Ui, source: Source) {
+    super::clear(&ui.studio);
+    ui.studio.set_visible(true);
+    ui.toasts.set_sensitive(false);
     let base = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let header = adw::HeaderBar::new();
+    let back = super::icon("go-previous-symbolic", "Voltar ao catálogo");
+    back.add_css_class("flat");
+    header.pack_start(&back);
+    header.set_title_widget(Some(&adw::WindowTitle::new(
+        "Estúdio do catálogo",
+        "Monte e personalize o catálogo",
+    )));
     let save = gtk::Button::with_label("Exportar…");
     save.add_css_class("suggested-action");
     save.set_sensitive(false);
@@ -47,7 +50,15 @@ pub(super) fn choose(window: &gtk::Window, source: Source) {
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     body.set_vexpand(true);
     base.append(&body);
-    preview.set_content(Some(&base));
+    ui.studio.append(&base);
+    {
+        let (studio, toasts) = (ui.studio.clone(), ui.toasts.clone());
+        back.connect_clicked(move |_| {
+            studio.set_visible(false);
+            toasts.set_sensitive(true);
+            super::clear(&studio);
+        });
+    }
     let loading = gtk::Spinner::new();
     loading.set_hexpand(true);
     loading.set_vexpand(true);
@@ -55,8 +66,7 @@ pub(super) fn choose(window: &gtk::Window, source: Source) {
     loading.set_valign(gtk::Align::Center);
     loading.start();
     body.append(&loading);
-    preview.present();
-    let weak = preview.downgrade();
+    let window = ui.window.clone().upcast::<gtk::Window>();
     work(
         move || {
             let (title, entries) = match source {
@@ -73,12 +83,12 @@ pub(super) fn choose(window: &gtk::Window, source: Source) {
             result(Document::new(title, entries).map(Arc::new))
         },
         move |out| {
-            let Some(preview) = weak.upgrade() else {
+            if body.root().is_none() {
                 return;
-            };
+            }
             body.remove(&loading);
             match out {
-                Ok(document) => configure(&preview, &body, &save, document),
+                Ok(document) => configure(&window, &body, &save, document),
                 Err(e) => {
                     let message = adw::StatusPage::builder()
                         .icon_name("dialog-error-symbolic")
@@ -93,7 +103,7 @@ pub(super) fn choose(window: &gtk::Window, source: Source) {
     );
 }
 
-fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document: Arc<Document>) {
+fn configure(window: &gtk::Window, body: &gtk::Box, save: &gtk::Button, document: Arc<Document>) {
     let pane = gtk::Box::new(gtk::Orientation::Vertical, 8);
     pane.set_hexpand(true);
     pane.set_margin_top(12);
@@ -461,17 +471,24 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     add_row.append(&add_kind);
     add_row.append(&add_element);
     layers_panel.append(&add_row);
+    let add_image = gtk::Button::with_label("Adicionar imagem / SVG…");
+    add_image.add_css_class("flat");
+    layers_panel.append(&add_image);
     let layer_actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     layer_actions.set_halign(gtk::Align::Center);
     let duplicate_element = super::icon("edit-copy-symbolic", "Duplicar elemento");
     let remove_element = super::icon("edit-delete-symbolic", "Remover elemento");
     let raise_element = super::icon("go-up-symbolic", "Subir camada");
     let lower_element = super::icon("go-down-symbolic", "Descer camada");
+    let send_bottom = super::icon("go-bottom-symbolic", "Enviar para o fundo");
+    let send_top = super::icon("go-top-symbolic", "Trazer para o topo");
     for button in [
         &duplicate_element,
         &remove_element,
         &raise_element,
         &lower_element,
+        &send_bottom,
+        &send_top,
     ] {
         button.add_css_class("flat");
         layer_actions.append(button);
@@ -969,58 +986,67 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             sync_element.clone(),
             layers_list.clone(),
         );
-        let (duplicate_element, remove_element, raise_element, lower_element) = (
+        let (
+            duplicate_element,
+            remove_element,
+            raise_element,
+            lower_element,
+            send_bottom,
+            send_top,
+        ) = (
             duplicate_element.clone(),
             remove_element.clone(),
             raise_element.clone(),
             lower_element.clone(),
+            send_bottom.clone(),
+            send_top.clone(),
         );
         let stack = stack.clone();
+        let overlay_area = overlay_area.downgrade();
         let refresh_handle = Rc::downgrade(&refresh_layers_cell);
         Rc::new(move || {
             while let Some(child) = layers_list.first_child() {
                 layers_list.remove(&child);
             }
             let current = style.borrow().clone();
-            let background = adw::ActionRow::builder()
-                .title("Fundo da página")
-                .subtitle(if current.page_image.is_some() {
-                    "Camada de imagem"
-                } else {
-                    "Camada de cor sólida"
-                })
-                .build();
-            background.add_prefix(&gtk::Image::from_icon_name("image-x-generic-symbolic"));
-            layers_list.append(&background);
-            let content = adw::ActionRow::builder()
-                .title("Conteúdo do catálogo")
-                .subtitle("Cabeçalho, matrizes e rodapé")
-                .build();
-            content.add_prefix(&gtk::Image::from_icon_name("view-grid-symbolic"));
-            layers_list.append(&content);
-            for (index, element) in current.elements.iter().enumerate() {
+            let append_heading = |text: &str| {
+                let heading = label(text, "dim-label");
+                heading.set_halign(gtk::Align::Start);
+                heading.set_margin_start(6);
+                heading.set_margin_top(8);
+                layers_list.append(&heading);
+            };
+            let append_element = |index: usize, element: &DecorElement| {
                 let row = adw::ActionRow::builder()
                     .title(element.kind.label())
                     .subtitle(if element.above_content {
                         "Acima do conteúdo"
                     } else {
-                        "Atrás do conteúdo"
+                        "No fundo · atrás do conteúdo"
                     })
                     .build();
                 row.set_activatable(true);
-                row.add_prefix(&element_swatch(element.color));
+                if element.kind == DecorKind::Image {
+                    row.add_prefix(&gtk::Image::from_icon_name("image-x-generic-symbolic"));
+                } else {
+                    row.add_prefix(&element_swatch(element.color));
+                }
                 if selected_element.get() == Some(index) {
                     row.add_suffix(&gtk::Image::from_icon_name("emblem-ok-symbolic"));
                 }
-                let (selected_element, sync_element, stack) = (
+                let (selected_element, sync_element, stack, overlay_area) = (
                     selected_element.clone(),
                     sync_element.clone(),
                     stack.clone(),
+                    overlay_area.clone(),
                 );
                 let refresh_handle = refresh_handle.clone();
                 row.connect_activated(move |_| {
                     selected_element.set(Some(index));
                     sync_element();
+                    if let Some(area) = overlay_area.upgrade() {
+                        area.queue_draw();
+                    }
                     stack.set_visible_child_name("element");
                     let refresh_handle = refresh_handle.clone();
                     glib::idle_add_local_once(move || {
@@ -1032,16 +1058,60 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
                     });
                 });
                 layers_list.append(&row);
+            };
+
+            let above = current
+                .elements
+                .iter()
+                .enumerate()
+                .filter(|(_, element)| element.above_content)
+                .collect::<Vec<_>>();
+            let below = current
+                .elements
+                .iter()
+                .enumerate()
+                .filter(|(_, element)| !element.above_content)
+                .collect::<Vec<_>>();
+            if !above.is_empty() {
+                append_heading("Acima do conteúdo");
+                for (index, element) in above.iter().rev() {
+                    append_element(*index, element);
+                }
             }
+            let content = adw::ActionRow::builder()
+                .title("Conteúdo do catálogo")
+                .subtitle("Cabeçalho, matrizes e rodapé")
+                .build();
+            content.add_prefix(&gtk::Image::from_icon_name("view-grid-symbolic"));
+            layers_list.append(&content);
+            append_heading("Fundo");
+            for (index, element) in below.iter().rev() {
+                append_element(*index, element);
+            }
+            let background = adw::ActionRow::builder()
+                .title("Fundo da página")
+                .subtitle(if current.page_image.is_some() {
+                    "Base do catálogo · imagem"
+                } else {
+                    "Base do catálogo · cor sólida"
+                })
+                .build();
+            background.add_prefix(&gtk::Image::from_icon_name("image-x-generic-symbolic"));
+            layers_list.append(&background);
+
             let selected = selected_element
                 .get()
                 .filter(|index| *index < current.elements.len());
-            for button in [&duplicate_element, &remove_element] {
+            for button in [
+                &duplicate_element,
+                &remove_element,
+                &raise_element,
+                &lower_element,
+                &send_bottom,
+                &send_top,
+            ] {
                 button.set_sensitive(selected.is_some());
             }
-            raise_element.set_sensitive(selected.is_some_and(|index| index > 0));
-            lower_element
-                .set_sensitive(selected.is_some_and(|index| index + 1 < current.elements.len()));
         })
     };
     *refresh_layers_cell.borrow_mut() = Some(refresh_layers_impl);
@@ -1069,6 +1139,71 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             sync();
         });
     }
+    let add_image_element: Rc<dyn Fn()> = {
+        let (style, selected_element, sync_element, refresh_layers, apply_style, stack) = (
+            style.clone(),
+            selected_element.clone(),
+            sync_element.clone(),
+            refresh_layers.clone(),
+            apply_style.clone(),
+            stack.clone(),
+        );
+        let window_weak = window.downgrade();
+        Rc::new(move || {
+            let Some(window) = window_weak.upgrade() else {
+                return;
+            };
+            let dialog = gtk::FileDialog::builder()
+                .title("Adicionar imagem ou SVG")
+                .build();
+            let (style, selected_element, sync_element, refresh_layers, apply_style, stack, window) = (
+                style.clone(),
+                selected_element.clone(),
+                sync_element.clone(),
+                refresh_layers.clone(),
+                apply_style.clone(),
+                stack.clone(),
+                window.clone(),
+            );
+            let parent_window = window.clone();
+            dialog.open(Some(&parent_window), gio::Cancellable::NONE, move |out| {
+                if let Ok(file) = out
+                    && let Some(path) = file.path()
+                {
+                    match load_image_asset(&path) {
+                        Ok(asset) => {
+                            let (page_width, page_height) = page_size();
+                            let mut element = DecorElement::new(
+                                DecorKind::Image,
+                                page_width / 2.,
+                                page_height / 2.,
+                                112.,
+                                style.borrow().accent_color,
+                                1.,
+                                false,
+                            );
+                            element.image = Some(Arc::new(asset));
+                            let index = {
+                                let mut current = style.borrow_mut();
+                                current.elements.push(element);
+                                current.elements.len() - 1
+                            };
+                            selected_element.set(Some(index));
+                            sync_element();
+                            refresh_layers();
+                            apply_style();
+                            stack.set_visible_child_name("element");
+                        }
+                        Err(error) => notice(&window, "Não foi possível carregar a imagem", &error),
+                    }
+                }
+            });
+        })
+    };
+    {
+        let image_callback = add_image_element.clone();
+        add_image.connect_clicked(move |_| image_callback());
+    }
     {
         let (style, selected_element, sync_element, refresh_layers, apply_style, stack) = (
             style.clone(),
@@ -1078,11 +1213,16 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             apply_style.clone(),
             stack.clone(),
         );
+        let image_callback = add_image_element.clone();
         add_element.connect_clicked(move |_| {
             let kind = DecorKind::ALL
                 .get(add_kind.selected() as usize)
                 .copied()
                 .unwrap_or(DecorKind::Star);
+            if kind == DecorKind::Image {
+                image_callback();
+                return;
+            }
             let (page_width, page_height) = page_size();
             let accent = style.borrow().accent_color;
             let mut current = style.borrow_mut();
@@ -1172,17 +1312,48 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             let Some(index) = selected_element.get() else {
                 return;
             };
-            let mut current = style.borrow_mut();
-            let target = index as isize + direction;
-            if target < 0 || target as usize >= current.elements.len() {
-                return;
+            let next = {
+                let mut current = style.borrow_mut();
+                if direction < 0 {
+                    move_element_up(&mut current, index)
+                } else {
+                    move_element_down(&mut current, index)
+                }
+            };
+            if let Some(next) = next {
+                selected_element.set(Some(next));
+                sync_element();
+                refresh_layers();
+                apply_style();
             }
-            current.elements.swap(index, target as usize);
-            drop(current);
-            selected_element.set(Some(target as usize));
-            sync_element();
-            refresh_layers();
-            apply_style();
+        });
+    }
+    for (button, to_top) in [(&send_bottom, false), (&send_top, true)] {
+        let (style, selected_element, sync_element, refresh_layers, apply_style) = (
+            style.clone(),
+            selected_element.clone(),
+            sync_element.clone(),
+            refresh_layers.clone(),
+            apply_style.clone(),
+        );
+        button.connect_clicked(move |_| {
+            let Some(index) = selected_element.get() else {
+                return;
+            };
+            let next = {
+                let mut current = style.borrow_mut();
+                if to_top {
+                    send_element_to_top(&mut current, index)
+                } else {
+                    send_element_to_bottom(&mut current, index)
+                }
+            };
+            if let Some(next) = next {
+                selected_element.set(Some(next));
+                sync_element();
+                refresh_layers();
+                apply_style();
+            }
         });
     }
     {
@@ -1231,6 +1402,15 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             let page_x = (x - offset_x) / scale;
             let page_y = (y - offset_y) / scale;
             if !(0. ..=page_width).contains(&page_x) || !(0. ..=page_height).contains(&page_y) {
+                return;
+            }
+            if let Some((element, _)) =
+                element_selection_hit(&document, selected_element.get(), page_x, page_y)
+            {
+                selected_element.set(Some(element));
+                sync_element();
+                refresh_layers();
+                area.queue_draw();
                 return;
             }
             if let Some(element) = document.element_at(page_x, page_y) {
@@ -1396,7 +1576,7 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
     {
         let drag = gtk::GestureDrag::new();
         drag.set_button(1);
-        let drag_state = Rc::new(RefCell::new(None::<(usize, f64, f64, f64)>));
+        let drag_state = Rc::new(RefCell::new(None::<ElementDragState>));
         drag.connect_drag_begin({
             let (document, area_weak, style, selected_element, sync_element, refresh_layers, stack) = (
                 document.clone(),
@@ -1430,19 +1610,48 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
                 {
                     return;
                 }
-                let Some(index) = document.element_at(page_x, page_y) else {
+                let hit = element_selection_hit(
+                    &document,
+                    selected_element.get(),
+                    page_x,
+                    page_y,
+                )
+                .or_else(|| {
+                    document
+                        .element_at(page_x, page_y)
+                        .map(|index| (index, ElementHandle::Move))
+                });
+                let Some((index, handle)) = hit else {
                     *drag_state.borrow_mut() = None;
                     return;
                 };
-                let origin = style
-                    .borrow()
-                    .elements
-                    .get(index)
-                    .map(|element| (element.x, element.y));
-                let Some((origin_x, origin_y)) = origin else {
+                let Some(element) = style.borrow().elements.get(index).cloned() else {
                     return;
                 };
-                *drag_state.borrow_mut() = Some((index, origin_x, origin_y, scale));
+                let mode = match handle {
+                    ElementHandle::Move => ElementDragMode::Move {
+                        origin_x: element.x,
+                        origin_y: element.y,
+                    },
+                    ElementHandle::Resize => ElementDragMode::Resize {
+                        origin_size: element.size,
+                        start_distance: (page_x - element.x)
+                            .abs()
+                            .max((page_y - element.y).abs())
+                            .max(1.),
+                    },
+                    ElementHandle::Rotate => ElementDragMode::Rotate {
+                        origin_rotation: element.rotation,
+                        start_angle: (page_y - element.y).atan2(page_x - element.x),
+                    },
+                };
+                *drag_state.borrow_mut() = Some(ElementDragState {
+                    index,
+                    mode,
+                    start_x: page_x,
+                    start_y: page_y,
+                    scale,
+                });
                 selected_element.set(Some(index));
                 sync_element();
                 refresh_layers();
@@ -1458,17 +1667,43 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
                 apply_style.clone(),
             );
             move |_, offset_x, offset_y| {
-                let Some((index, origin_x, origin_y, scale)) = *drag_state.borrow() else {
+                let Some(state) = *drag_state.borrow() else {
                     return;
                 };
+                let dx = offset_x / state.scale;
+                let dy = offset_y / state.scale;
+                let current_x = state.start_x + dx;
+                let current_y = state.start_y + dy;
                 let (page_width, page_height) = page_size();
-                let next_x = (origin_x + offset_x / scale).clamp(4., page_width - 4.);
-                let next_y = (origin_y + offset_y / scale).clamp(4., page_height - 4.);
                 let changed = {
                     let mut current = style.borrow_mut();
-                    if let Some(element) = current.elements.get_mut(index) {
-                        element.x = next_x;
-                        element.y = next_y;
+                    if let Some(element) = current.elements.get_mut(state.index) {
+                        match state.mode {
+                            ElementDragMode::Move { origin_x, origin_y } => {
+                                element.x = (origin_x + dx).clamp(4., page_width - 4.);
+                                element.y = (origin_y + dy).clamp(4., page_height - 4.);
+                            }
+                            ElementDragMode::Resize {
+                                origin_size,
+                                start_distance,
+                            } => {
+                                let distance = (current_x - element.x)
+                                    .abs()
+                                    .max((current_y - element.y).abs())
+                                    .max(1.);
+                                element.size =
+                                    (origin_size * distance / start_distance).clamp(8., 180.);
+                            }
+                            ElementDragMode::Rotate {
+                                origin_rotation,
+                                start_angle,
+                            } => {
+                                let angle = (current_y - element.y).atan2(current_x - element.x);
+                                element.rotation = (origin_rotation
+                                    + (angle - start_angle).to_degrees())
+                                .rem_euclid(360.);
+                            }
+                        }
                         true
                     } else {
                         false
@@ -1814,10 +2049,11 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         });
     }
     {
-        let (style, selected_element, updating_element, apply_style, refresh_layers) = (
+        let (style, selected_element, updating_element, sync_element, apply_style, refresh_layers) = (
             style.clone(),
             selected_element.clone(),
             updating_element.clone(),
+            sync_element.clone(),
             apply_style.clone(),
             refresh_layers.clone(),
         );
@@ -1828,13 +2064,13 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
             let Some(index) = selected_element.get() else {
                 return;
             };
-            let changed = if let Some(element) = style.borrow_mut().elements.get_mut(index) {
-                element.above_content = row.is_active();
-                true
-            } else {
-                false
+            let next = {
+                let mut current = style.borrow_mut();
+                set_element_layer(&mut current, index, row.is_active())
             };
-            if changed {
+            if let Some(next) = next {
+                selected_element.set(Some(next));
+                sync_element();
                 apply_style();
                 refresh_layers();
             }
@@ -1949,7 +2185,7 @@ fn configure(window: &adw::Window, body: &gtk::Box, save: &gtk::Button, document
         let (Some(window), Some(layout)) = (weak.upgrade(), selected_layout()) else {
             return;
         };
-        let window = window.upcast::<gtk::Window>();
+        let window = window;
         let format = selected_format(&format);
         let name = name_row.text().to_string();
         let picker = gtk::FileDialog::builder().title("Pasta de destino").build();
@@ -2020,6 +2256,211 @@ fn element_swatch(color: u32) -> gtk::DrawingArea {
     swatch
 }
 
+#[derive(Clone, Copy)]
+enum ElementHandle {
+    Move,
+    Resize,
+    Rotate,
+}
+
+#[derive(Clone, Copy)]
+enum ElementDragMode {
+    Move {
+        origin_x: f64,
+        origin_y: f64,
+    },
+    Resize {
+        origin_size: f64,
+        start_distance: f64,
+    },
+    Rotate {
+        origin_rotation: f64,
+        start_angle: f64,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct ElementDragState {
+    index: usize,
+    mode: ElementDragMode,
+    start_x: f64,
+    start_y: f64,
+    scale: f64,
+}
+
+fn element_selection_hit(
+    document: &Document,
+    selected: Option<usize>,
+    x: f64,
+    y: f64,
+) -> Option<(usize, ElementHandle)> {
+    let index = selected?;
+    let elements = document.style().elements;
+    let element = elements.get(index)?;
+    let (left, top, right, bottom) = element_bounds(element);
+    let pad = 4.;
+    let (left, top, right, bottom) = (left - pad, top - pad, right + pad, bottom + pad);
+    let rotate_x = (left + right) / 2.;
+    let rotate_y = top - 20.;
+    if (x - rotate_x).powi(2) + (y - rotate_y).powi(2) <= 11. * 11. {
+        return Some((index, ElementHandle::Rotate));
+    }
+    for (corner_x, corner_y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+        if (x - corner_x).abs() <= 8. && (y - corner_y).abs() <= 8. {
+            return Some((index, ElementHandle::Resize));
+        }
+    }
+    if x >= left && x <= right && y >= top && y <= bottom {
+        return Some((index, ElementHandle::Move));
+    }
+    None
+}
+
+fn join_layers(below: Vec<DecorElement>, above: Vec<DecorElement>) -> Vec<DecorElement> {
+    below.into_iter().chain(above).collect()
+}
+
+fn locate_element(
+    elements: &[DecorElement],
+    index: usize,
+) -> (Vec<DecorElement>, Vec<DecorElement>, bool, usize) {
+    let mut below = Vec::new();
+    let mut above = Vec::new();
+    let mut layer_above = false;
+    let mut position = 0;
+    for (current, element) in elements.iter().enumerate() {
+        if element.above_content {
+            if current == index {
+                layer_above = true;
+                position = above.len();
+            }
+            above.push(element.clone());
+        } else {
+            if current == index {
+                layer_above = false;
+                position = below.len();
+            }
+            below.push(element.clone());
+        }
+    }
+    (below, above, layer_above, position)
+}
+
+fn move_element_up(style: &mut Style, index: usize) -> Option<usize> {
+    if index >= style.elements.len() {
+        return None;
+    }
+    let (mut below, mut above, in_above, position) = locate_element(&style.elements, index);
+    let selected = if in_above {
+        if position + 1 < above.len() {
+            above.swap(position, position + 1);
+            below.len() + position + 1
+        } else {
+            style.elements = join_layers(below, above);
+            return None;
+        }
+    } else if position + 1 < below.len() {
+        below.swap(position, position + 1);
+        position + 1
+    } else {
+        let mut moved = below.remove(position);
+        moved.above_content = true;
+        above.insert(0, moved);
+        below.len()
+    };
+    style.elements = join_layers(below, above);
+    Some(selected)
+}
+
+fn move_element_down(style: &mut Style, index: usize) -> Option<usize> {
+    if index >= style.elements.len() {
+        return None;
+    }
+    let (mut below, mut above, in_above, position) = locate_element(&style.elements, index);
+    let selected = if in_above {
+        if position > 0 {
+            above.swap(position, position - 1);
+            below.len() + position - 1
+        } else {
+            let mut moved = above.remove(position);
+            // Cross the content boundary downwards: this element becomes the
+            // topmost element of the background layer.
+            moved.above_content = false;
+            below.push(moved);
+            below.len() - 1
+        }
+    } else if position > 0 {
+        below.swap(position, position - 1);
+        position - 1
+    } else {
+        style.elements = join_layers(below, above);
+        return None;
+    };
+    style.elements = join_layers(below, above);
+    Some(selected)
+}
+
+fn send_element_to_bottom(style: &mut Style, index: usize) -> Option<usize> {
+    if index >= style.elements.len() {
+        return None;
+    }
+    let (below, above, in_above, position) = locate_element(&style.elements, index);
+    let (mut below, mut above) = (below, above);
+    let removed = if in_above {
+        above.remove(position)
+    } else {
+        below.remove(position)
+    };
+    let mut removed = removed;
+    removed.above_content = false;
+    below.insert(0, removed);
+    style.elements = join_layers(below, above);
+    Some(0)
+}
+
+fn send_element_to_top(style: &mut Style, index: usize) -> Option<usize> {
+    if index >= style.elements.len() {
+        return None;
+    }
+    let (below, above, in_above, position) = locate_element(&style.elements, index);
+    let (mut below, mut above) = (below, above);
+    let removed = if in_above {
+        above.remove(position)
+    } else {
+        below.remove(position)
+    };
+    let mut removed = removed;
+    removed.above_content = true;
+    above.push(removed);
+    let selected = below.len() + above.len() - 1;
+    style.elements = join_layers(below, above);
+    Some(selected)
+}
+
+fn set_element_layer(style: &mut Style, index: usize, above_content: bool) -> Option<usize> {
+    if index >= style.elements.len() {
+        return None;
+    }
+    let (below, above, in_above, position) = locate_element(&style.elements, index);
+    let (mut below, mut above) = (below, above);
+    let mut removed = if in_above {
+        above.remove(position)
+    } else {
+        below.remove(position)
+    };
+    removed.above_content = above_content;
+    let selected = if above_content {
+        above.insert(0, removed);
+        below.len()
+    } else {
+        let selected = below.len();
+        below.push(removed);
+        selected
+    };
+    style.elements = join_layers(below, above);
+    Some(selected)
+}
+
 fn hex_to_rgba(color: u32) -> gdk::RGBA {
     gdk::RGBA::new(
         f64::from((color >> 16) & 255) as f32 / 255.,
@@ -2067,7 +2508,7 @@ fn image_row(title: &str) -> (adw::ActionRow, gtk::Button, gtk::Button) {
 }
 
 fn choose_image<F: Fn() + 'static, G: Fn() + 'static>(
-    window: &glib::WeakRef<adw::Window>,
+    window: &glib::WeakRef<gtk::Window>,
     style: Rc<RefCell<Style>>,
     updating: Rc<Cell<bool>>,
     sync_controls: Rc<F>,
@@ -2106,6 +2547,13 @@ fn choose_image<F: Fn() + 'static, G: Fn() + 'static>(
 }
 
 fn load_image_asset(path: &Path) -> Result<ImageAsset, String> {
+    if path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+    {
+        return crate::library_export::load_svg_image(path);
+    }
     let pixbuf = gdk_pixbuf::Pixbuf::from_file(path).map_err(|error| error.to_string())?;
     let width = pixbuf.width() as u32;
     let height = pixbuf.height() as u32;
@@ -2269,5 +2717,35 @@ mod tests {
         assert_eq!(parse_price("35.50"), Ok(Some(35.5)));
         assert!(parse_price("-2").is_err());
         assert!(parse_price("abc").is_err());
+    }
+
+    #[test]
+    fn layer_reordering_crosses_content_boundary_and_sends_to_edges() {
+        let mut style = Style {
+            elements: vec![
+                DecorElement::new(DecorKind::Star, 10., 10., 20., 1, 1., false),
+                DecorElement::new(DecorKind::Heart, 20., 20., 20., 2, 1., false),
+                DecorElement::new(DecorKind::Moon, 30., 30., 20., 3, 1., true),
+            ],
+            ..Style::default()
+        };
+        let next = move_element_up(&mut style, 1).unwrap();
+        assert_eq!(next, 1);
+        assert!(style.elements[1].above_content);
+        assert_eq!(style.elements[1].kind, DecorKind::Heart);
+        let next = move_element_down(&mut style, 1).unwrap();
+        assert_eq!(next, 1);
+        assert!(!style.elements[1].above_content);
+        let next = send_element_to_bottom(&mut style, 1).unwrap();
+        assert_eq!(next, 0);
+        assert_eq!(style.elements[0].kind, DecorKind::Heart);
+        assert!(!style.elements[0].above_content);
+        let next = send_element_to_top(&mut style, 0).unwrap();
+        assert_eq!(next, style.elements.len() - 1);
+        assert!(style.elements[next].above_content);
+        assert_eq!(style.elements[next].kind, DecorKind::Heart);
+        let next = set_element_layer(&mut style, next, false).unwrap();
+        assert!(!style.elements[next].above_content);
+        assert_eq!(style.elements[next].kind, DecorKind::Heart);
     }
 }

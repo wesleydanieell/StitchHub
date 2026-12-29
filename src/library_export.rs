@@ -78,10 +78,11 @@ pub(crate) enum DecorKind {
     Tree,
     Moon,
     Corner,
+    Image,
 }
 
 impl DecorKind {
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Star,
         Self::Sparkle,
         Self::Snowflake,
@@ -95,6 +96,7 @@ impl DecorKind {
         Self::Tree,
         Self::Moon,
         Self::Corner,
+        Self::Image,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -112,6 +114,7 @@ impl DecorKind {
             Self::Tree => "Árvore",
             Self::Moon => "Lua",
             Self::Corner => "Canto decorativo",
+            Self::Image => "Imagem / SVG",
         }
     }
 }
@@ -126,6 +129,7 @@ pub(crate) struct DecorElement {
     pub color: u32,
     pub opacity: f64,
     pub above_content: bool,
+    pub image: Option<Arc<ImageAsset>>,
 }
 
 impl DecorElement {
@@ -147,6 +151,7 @@ impl DecorElement {
             color,
             opacity,
             above_content,
+            image: None,
         }
     }
 }
@@ -166,6 +171,24 @@ pub(crate) struct ImageAsset {
     pub width: u32,
     pub height: u32,
     pub rgba: Arc<Vec<u8>>,
+}
+
+impl std::fmt::Debug for ImageAsset {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ImageAsset")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish()
+    }
+}
+
+impl PartialEq for ImageAsset {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && Arc::ptr_eq(&self.rgba, &other.rgba)
+    }
 }
 
 fn same_image(left: &Option<Arc<ImageAsset>>, right: &Option<Arc<ImageAsset>>) -> bool {
@@ -2127,6 +2150,37 @@ fn draw_element(cr: &Context, element: &DecorElement) -> Result<()> {
             cr.arc(-half, -half, half * 0.15, 0., 2. * PI);
             cr.fill()?;
         }
+        DecorKind::Image => {
+            if let Some(image) = element.image.as_deref() {
+                paint_image_fit(
+                    cr,
+                    image,
+                    ImageFit {
+                        x: -half,
+                        y: -half,
+                        width: half * 2.,
+                        height: half * 2.,
+                        alpha: element.opacity.clamp(0., 1.),
+                        cover: false,
+                        radius: 0.,
+                    },
+                )?;
+            } else {
+                cr.set_line_width((half * 0.1).clamp(1., 3.));
+                cr.rectangle(-half * 0.85, -half * 0.72, half * 1.7, half * 1.44);
+                cr.stroke()?;
+                cr.new_sub_path();
+                cr.arc(-half * 0.34, -half * 0.26, half * 0.12, 0., 2. * PI);
+                cr.fill()?;
+                cr.move_to(-half * 0.72, half * 0.52);
+                cr.line_to(-half * 0.18, -half * 0.04);
+                cr.line_to(half * 0.12, half * 0.24);
+                cr.line_to(half * 0.4, -half * 0.02);
+                cr.line_to(half * 0.72, half * 0.52);
+                cr.close_path();
+                cr.fill()?;
+            }
+        }
     }
     cr.restore()?;
     Ok(())
@@ -2150,6 +2204,18 @@ fn draw_element_selection(cr: &Context, element: &DecorElement) -> Result<()> {
         set_color(cr, 0x3584e4, 0.95);
         cr.stroke()?;
     }
+    let rotate_x = (left + right) / 2.;
+    let rotate_y = top - 20.;
+    cr.move_to(rotate_x, top);
+    cr.line_to(rotate_x, rotate_y + 6.);
+    set_color(cr, 0x3584e4, 0.95);
+    cr.stroke()?;
+    cr.new_sub_path();
+    cr.arc(rotate_x, rotate_y, 6., 0., 2. * PI);
+    cr.set_source_rgb(1., 1., 1.);
+    cr.fill_preserve()?;
+    set_color(cr, 0x3584e4, 0.95);
+    cr.stroke()?;
     cr.restore()?;
     Ok(())
 }
@@ -2236,6 +2302,40 @@ fn image_surface(image: &ImageAsset) -> Result<ImageSurface> {
         .map_err(Into::into)
 }
 
+pub(crate) fn load_svg_image(path: &Path) -> std::result::Result<ImageAsset, String> {
+    let data = std::fs::read(path).map_err(|error| error.to_string())?;
+    let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default())
+        .map_err(|error| error.to_string())?;
+    let size = tree.size();
+    if size.width() <= 0. || size.height() <= 0. {
+        return Err("SVG vazio.".into());
+    }
+    let scale = (512. / size.width().max(size.height())).min(1.);
+    let width = (size.width() * scale).round().max(1.) as u32;
+    let height = (size.height() * scale).round().max(1.) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
+        .ok_or_else(|| "Não foi possível renderizar o SVG.".to_string())?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    let mut rgba = pixmap.take();
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(pixel[3]);
+        if alpha > 0 && alpha < 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha) as u8;
+            }
+        }
+    }
+    Ok(ImageAsset {
+        width,
+        height,
+        rgba: Arc::new(rgba),
+    })
+}
+
 fn paint_image_cover(
     cr: &Context,
     image: &ImageAsset,
@@ -2245,10 +2345,50 @@ fn paint_image_cover(
     height: f64,
     radius: f64,
 ) -> Result<()> {
+    paint_image_fit(
+        cr,
+        image,
+        ImageFit {
+            x,
+            y,
+            width,
+            height,
+            alpha: 1.,
+            cover: true,
+            radius,
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+struct ImageFit {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    alpha: f64,
+    cover: bool,
+    radius: f64,
+}
+
+fn paint_image_fit(cr: &Context, image: &ImageAsset, fit: ImageFit) -> Result<()> {
+    let ImageFit {
+        x,
+        y,
+        width,
+        height,
+        alpha,
+        cover,
+        radius,
+    } = fit;
     let surface = image_surface(image)?;
     let image_width = f64::from(surface.width());
     let image_height = f64::from(surface.height());
-    let scale = (width / image_width).max(height / image_height);
+    let scale = if cover {
+        (width / image_width).max(height / image_height)
+    } else {
+        (width / image_width).min(height / image_height)
+    };
     let drawn_width = image_width * scale;
     let drawn_height = image_height * scale;
     cr.save()?;
@@ -2264,7 +2404,7 @@ fn paint_image_cover(
     );
     cr.scale(scale, scale);
     cr.set_source_surface(&surface, 0., 0.)?;
-    cr.paint()?;
+    cr.paint_with_alpha(alpha.clamp(0., 1.))?;
     cr.restore()?;
     Ok(())
 }
@@ -2278,12 +2418,11 @@ fn paint_card(
     height: f64,
     radius: f64,
 ) -> Result<()> {
+    set_color(cr, style.card_background, 1.);
+    rounded_rectangle(cr, x, y, width, height, radius);
+    cr.fill()?;
     if let Some(image) = style.card_image.as_deref() {
         paint_image_cover(cr, image, x, y, width, height, radius)?;
-    } else {
-        set_color(cr, style.card_background, 1.);
-        rounded_rectangle(cr, x, y, width, height, radius);
-        cr.fill()?;
     }
     set_color(cr, style.muted_color, 0.30);
     cr.set_line_width(0.7);
@@ -2915,5 +3054,21 @@ mod tests {
         recolored.accent_color = 0x123456;
         assert!(document.set_style(recolored));
         assert_ne!(generation, document.preview_generation());
+    }
+
+    #[test]
+    fn svg_images_load_with_transparency_and_aspect_ratio() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("star.svg");
+        fs::write(
+            &path,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><rect width="64" height="32" fill="#ff0000" fill-opacity="0.5"/></svg>"##,
+        )
+        .unwrap();
+        let asset = load_svg_image(&path).unwrap();
+        assert_eq!((asset.width, asset.height), (64, 32));
+        assert_eq!(asset.rgba.len(), 64 * 32 * 4);
+        assert!(asset.rgba[3] > 0 && asset.rgba[3] < 255);
+        assert!(asset.rgba[0] > 200);
     }
 }

@@ -192,6 +192,7 @@ struct Ui {
     heading: gtk::Label,
     status: gtk::Label,
     toasts: adw::ToastOverlay,
+    studio: gtk::Box,
     machines: MachinePanel,
     inspector: hoop_preview::Inspector,
     inspector_toggle: gtk::ToggleButton,
@@ -227,6 +228,13 @@ struct Ui {
 impl Ui {
     fn report(&self, text: &str) {
         self.status.set_text(text);
+    }
+    pub(super) fn open_studio(&self, source: library_export::Source) {
+        if self.state.borrow().busy {
+            self.report("Aguarde a operação atual antes de abrir o estúdio.");
+            return;
+        }
+        library_export::open(self, source);
     }
     fn transfer_toast(&self, message: &str, symbol: &str, class: &str, timeout: u32) {
         let toast = adw::Toast::new(message);
@@ -1054,7 +1062,7 @@ impl Ui {
                     && selection.iter().any(|p| crate::pes_writer::supported(p));
                 file_actions::menu_separator(menu);
                 if !selection.is_empty() {
-                    let window = u.window.clone().upcast::<gtk::Window>();
+                    let studio_ui = u.clone();
                     let paths = selection.clone();
                     file_actions::menu_item(
                         menu,
@@ -1062,13 +1070,10 @@ impl Ui {
                         "document-save-as-symbolic",
                         "Abrir estúdio da seleção…",
                         move || {
-                            library_export::choose(
-                                &window,
-                                library_export::Source::Paths {
-                                    title: "Seleção de matrizes".into(),
-                                    paths: paths.clone(),
-                                },
-                            );
+                            studio_ui.open_studio(library_export::Source::Paths {
+                                title: "Seleção de matrizes".into(),
+                                paths: paths.clone(),
+                            });
                         },
                     );
                 }
@@ -1139,10 +1144,7 @@ impl Ui {
         if self.search.text().is_empty()
             && let Source::Fixed(Some(root)) = source
         {
-            library_export::choose(
-                self.window.upcast_ref::<gtk::Window>(),
-                library_export::Source::Collection { root, name: title },
-            );
+            self.open_studio(library_export::Source::Collection { root, name: title });
             return;
         }
         let entries = {
@@ -1153,10 +1155,7 @@ impl Ui {
                 .filter_map(|&index| state.entries.get(index).cloned())
                 .collect()
         };
-        library_export::choose(
-            self.window.upcast_ref::<gtk::Window>(),
-            library_export::Source::Entries { title, entries },
-        );
+        self.open_studio(library_export::Source::Entries { title, entries });
     }
 
     fn export_pes(&self, source: PathBuf) {
@@ -2337,7 +2336,15 @@ fn build(app: &adw::Application) {
     root.append(&footer);
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&root));
-    window.set_content(Some(&toasts));
+    let studio = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    studio.add_css_class("studio");
+    studio.set_hexpand(true);
+    studio.set_vexpand(true);
+    studio.set_visible(false);
+    let host = gtk::Overlay::new();
+    host.set_child(Some(&toasts));
+    host.add_overlay(&studio);
+    window.set_content(Some(&host));
     let start =
         glib::user_special_dir(glib::UserDirectory::Documents).unwrap_or_else(glib::home_dir);
     let ui = Ui {
@@ -2380,6 +2387,7 @@ fn build(app: &adw::Application) {
         heading,
         status,
         toasts,
+        studio,
         machines,
         inspector,
         inspector_toggle: inspector_toggle.clone(),
@@ -2578,6 +2586,9 @@ fn build(app: &adw::Application) {
     {
         let u = ui.clone();
         keys.connect_key_pressed(move |_, key, _, mods| {
+            if u.studio.is_visible() {
+                return glib::Propagation::Proceed;
+            }
             let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
             let editing = gtk::prelude::GtkWindowExt::focus(&u.window)
                 .is_some_and(|w| w.is::<gtk::Text>() || w.is::<gtk::Entry>());
@@ -2858,7 +2869,7 @@ pub fn run() -> std::process::ExitCode {
     app.connect_startup(|_|{
         gtk::Window::set_default_icon_name("io.github.stitchhub.StitchHub");
         let css=gtk::CssProvider::new();
-        css.load_from_data(".inspector { border-left: 1px solid @borders; } .inspector-documents row:selected { background: alpha(@accent_bg_color,0.18); color: @view_fg_color; } .inspector-summary { background: @card_bg_color; padding: 10px; border-radius: 9px; } .hoop-cell { background: alpha(@view_fg_color,0.04); padding: 4px 5px; border-radius: 5px; } .inspector .success { color: @success_color; } .inspector .warning { color: @warning_color; } .inspector .error { color: @error_color; } .sidebar { padding: 12px; background: @sidebar_bg_color; } .workspace { padding: 14px; } .queue-drop { border: 1px dashed @borders; border-radius: 10px; padding: 6px; transition: background-color 100ms ease-out; } .queue-drop.drop-active { border-color: @accent_color; background: alpha(@accent_bg_color,0.14); } .queue-card { padding: 6px; border-radius: 8px; background: @card_bg_color; } .queue-card.queue-insert-before { box-shadow: inset 3px 0 @accent_color; } .queue-card.queue-insert-after { box-shadow: inset -3px 0 @accent_color; } .queue-card.queue-dragging { opacity: 0.55; } .queue-action { padding: 2px; min-width: 24px; min-height: 24px; } .queue-card .success { color: @success_color; } .queue-card .warning { color: @warning_color; } .queue-card .error { color: @error_color; } .queue-panel { padding: 12px; background: @view_bg_color; border-top: 1px solid @borders; } .statusbar { padding: 6px 12px; border-top: 1px solid @borders; } .tree-expander { min-width: 22px; min-height: 26px; padding: 0; } .context-action { padding: 3px 7px; min-height: 24px; } .favorite-star { padding: 2px; min-width: 22px; min-height: 22px; } .tree-button { min-height: 26px; padding: 2px 5px; transition: background-color 100ms ease-out; } .folder-drop-active { box-shadow: inset 0 0 0 2px @accent_color; background: alpha(@accent_bg_color,0.24); } .tree-current { background: alpha(@accent_bg_color,0.23); } .breadcrumb { padding: 4px 7px; } .machine-card image.success { color: @success_color; } .machine-card image.error { color: @error_color; } .machine-card { padding: 10px; border-radius: 12px; background: @card_bg_color; } .design-placeholder { background: @card_bg_color; border-radius: 6px; padding: 6px; } .design-card { padding: 8px; border-radius: 9px; } flowboxchild { border-radius: 10px; } gridview > child { margin: 4px; border-radius: 10px; }");
+        css.load_from_data(".inspector { border-left: 1px solid @borders; } .inspector-documents row:selected { background: alpha(@accent_bg_color,0.18); color: @view_fg_color; } .inspector-summary { background: @card_bg_color; padding: 10px; border-radius: 9px; } .hoop-cell { background: alpha(@view_fg_color,0.04); padding: 4px 5px; border-radius: 5px; } .inspector .success { color: @success_color; } .inspector .warning { color: @warning_color; } .inspector .error { color: @error_color; } .sidebar { padding: 12px; background: @sidebar_bg_color; } .studio { background: @window_bg_color; } .workspace { padding: 14px; } .queue-drop { border: 1px dashed @borders; border-radius: 10px; padding: 6px; transition: background-color 100ms ease-out; } .queue-drop.drop-active { border-color: @accent_color; background: alpha(@accent_bg_color,0.14); } .queue-card { padding: 6px; border-radius: 8px; background: @card_bg_color; } .queue-card.queue-insert-before { box-shadow: inset 3px 0 @accent_color; } .queue-card.queue-insert-after { box-shadow: inset -3px 0 @accent_color; } .queue-card.queue-dragging { opacity: 0.55; } .queue-action { padding: 2px; min-width: 24px; min-height: 24px; } .queue-card .success { color: @success_color; } .queue-card .warning { color: @warning_color; } .queue-card .error { color: @error_color; } .queue-panel { padding: 12px; background: @view_bg_color; border-top: 1px solid @borders; } .statusbar { padding: 6px 12px; border-top: 1px solid @borders; } .tree-expander { min-width: 22px; min-height: 26px; padding: 0; } .context-action { padding: 3px 7px; min-height: 24px; } .favorite-star { padding: 2px; min-width: 22px; min-height: 22px; } .tree-button { min-height: 26px; padding: 2px 5px; transition: background-color 100ms ease-out; } .folder-drop-active { box-shadow: inset 0 0 0 2px @accent_color; background: alpha(@accent_bg_color,0.24); } .tree-current { background: alpha(@accent_bg_color,0.23); } .breadcrumb { padding: 4px 7px; } .machine-card image.success { color: @success_color; } .machine-card image.error { color: @error_color; } .machine-card { padding: 10px; border-radius: 12px; background: @card_bg_color; } .design-placeholder { background: @card_bg_color; border-radius: 6px; padding: 6px; } .design-card { padding: 8px; border-radius: 9px; } flowboxchild { border-radius: 10px; } gridview > child { margin: 4px; border-radius: 10px; }");
         if let Some(display)=gdk::Display::default(){gtk::style_context_add_provider_for_display(&display,&css,gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);}
     });
     app.connect_activate(|app| {
